@@ -115,7 +115,6 @@ describe("sendUsageNotices", () => {
     expect(listOrganizations).toHaveBeenCalledWith(since);
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith("org-out", null, {
-      refreshSlackChannels: undefined,
       usage: { balance: "usage_credit", investigations: true, modelRunsOnly: true },
       usageBased: true,
     });
@@ -139,7 +138,6 @@ describe("sendUsageNotices", () => {
 
     expect(checked).toEqual(["org-out", "org-retry"]);
     expect(notify).toHaveBeenCalledWith("org-retry", null, {
-      refreshSlackChannels: undefined,
       usage: { balance: "usage_credit", investigations: false, modelRunsOnly: true },
       usageBased: true,
     });

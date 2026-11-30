@@ -4,7 +4,6 @@ import {
   admitInvestigationRetry,
 } from "../../../../packages/core/src/billing/investigation-access.js";
 import { notifyBillingLimitReached } from "../../../../packages/core/src/billing/notifications.js";
-import { refreshSlackChannelResources } from "../integrations/slack-resources.js";
 import { captureAnalyticsEvent } from "../../../../packages/core/src/analytics.js";
 import {
   beginInvestigation,
@@ -110,7 +109,6 @@ export async function queueInvestigation(
         result.config.organizationId,
         access.nextResetAt,
         {
-          refreshSlackChannels: refreshSlackChannelResources,
           usage: access.usageLimit,
           usageBased: access.usageBased,
         },
@@ -198,7 +196,6 @@ export async function queueSlackThreadInvestigation(
         result.config.organizationId,
         access.nextResetAt,
         {
-          refreshSlackChannels: refreshSlackChannelResources,
           usage: access.usageLimit,
           usageBased: access.usageBased,
         },
@@ -297,7 +294,6 @@ export async function queueInvestigationRetry(input: {
         input.organizationId,
         reservation.nextResetAt,
         {
-          refreshSlackChannels: refreshSlackChannelResources,
           usage: reservation.usageLimit,
           usageBased: reservation.usageBased,
         },
