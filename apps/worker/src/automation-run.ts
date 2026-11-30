@@ -51,7 +51,6 @@ import {
 import { checkWorkAllowance, trackBilledRun } from "@responder/core/billing/autumn";
 import { notifyBillingLimitReached } from "@responder/core/billing/notifications";
 import { usageLimitFromAllowance } from "@responder/core/billing/usage-limit";
-import { refreshSlackChannelResources } from "@responder/core/integrations/slack-channels";
 import { usageWaiverStart, waiveAutomationRunUsage } from "@responder/core/billing/usage-waivers";
 import { getOrganizationModelCredential, selectOrganizationModelCredential } from "@responder/core/db/automation-model-credentials";
 import type { RunBillingAccount } from "@responder/core/db/run-billing-accounts";
@@ -1047,7 +1046,6 @@ export async function processAutomationRun(
       await dependencies.hasCapability(run.organizationId, "simplified_navigation")
         .catch(() => false)
         .then((investigations) => dependencies.notifyLimitReached(run.organizationId, access.nextResetAt, {
-          refreshSlackChannels: (organizationId) => refreshSlackChannelResources(organizationId),
           usage: usageLimitFromAllowance(access, investigations),
           usageBased: true,
         })).catch((error: unknown) => {

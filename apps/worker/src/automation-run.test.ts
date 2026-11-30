@@ -1747,7 +1747,6 @@ describe("automation run processor", () => {
         organizationId,
         1_800_000_000,
         {
-          refreshSlackChannels: expect.any(Function),
           usage: { balance: "usage_credit", investigations: false, modelRunsOnly: true },
           usageBased: true,
         },
