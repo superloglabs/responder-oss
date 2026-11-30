@@ -97,6 +97,7 @@ import {
   configureSandbox,
   createSandboxClient,
   createSandboxSession,
+  pausedSandboxExpired,
   resumedSameSandbox,
   resumeSandbox,
   serializeSandboxSession,
@@ -1035,13 +1036,20 @@ export async function runInvestigationAgent(
       try {
         session = await resumeSandbox(client, persistedState, sandbox.config);
       } catch (error) {
-        // Daytona deletes a paused thread sandbox after a day; the thread
+        // A paused thread sandbox is deleted after a day; the thread
         // continues in a fresh one.
-        console.error(JSON.stringify({
-          errorCode: error instanceof Error ? error.name : typeof error,
-          event: "investigation_sandbox_resume_failed",
-          investigationId: job.investigationId,
-        }));
+        if (pausedSandboxExpired(error)) {
+          console.log(JSON.stringify({
+            event: "investigation_sandbox_resume_expired",
+            investigationId: job.investigationId,
+          }));
+        } else {
+          console.error(JSON.stringify({
+            errorCode: error instanceof Error ? error.name : typeof error,
+            event: "investigation_sandbox_resume_failed",
+            investigationId: job.investigationId,
+          }));
+        }
       }
     }
     session ??= await createSandboxSession(
