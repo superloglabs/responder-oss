@@ -1,4 +1,6 @@
 import { ideHandoffRoutes } from "./ide-handoff.js";
+import { createHandoffSettingsRoutes } from "./handoff-settings-routes.js";
+import { createPullRequestApprovalRoutes } from "./pull-request-approval-routes.js";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import * as Sentry from "@sentry/hono/node";
@@ -34,6 +36,7 @@ import { agentRoutes } from "./agents/routes.js";
 import {
   authHandlerErrorMessage,
   canImpersonateSupportUser,
+  configuredAuthTrustedOrigins,
   configuredSuperuserEmails,
   getAuth,
   platformRoleForIdentity,
@@ -60,6 +63,7 @@ import { createIngestRoutes } from "./telemetry/ingest-routes.js";
 import { createSourceRoutes } from "./telemetry/source-routes.js";
 import { createTelemetryRoutes } from "./telemetry/routes.js";
 import { queueInvestigation } from "./investigations/queue.js";
+import { extensionProxy } from "./extensions.js";
 import { getActiveTenant } from "./tenant.js";
 import { githubWebhookRoutes } from "./webhooks/github.js";
 import { sentryWebhookRoutes } from "./webhooks/sentry.js";
@@ -90,6 +94,8 @@ import { managementApiRoutes } from "./management/routes.js";
 import { sourceMapRoutes } from "./source-maps/routes.js";
 import { oauthMetadataRoutes } from "./oauth-metadata-routes.js";
 import { requestMetrics } from "./request-metrics.js";
+import { rejectDotSegments } from "./request-target.js";
+import { cookieWriteOriginGuard } from "./cookie-write-origin.js";
 
 const sessionCookiePattern =
   /(?:^|[;,]\s*)(?:__Secure-)?(?:better-auth|responder-auth)\.session_token=/;
@@ -326,6 +332,7 @@ const githubWebhookPaths = new Set([
 ]);
 // Sentry names each middleware span after its function, so middleware here
 // and in mounted routers are named functions rather than arrows.
+instrumentedApp.use("*", rejectDotSegments());
 instrumentedApp.use("*", function bodyLimitByPath(context, next) {
   return githubWebhookPaths.has(context.req.path)
     ? githubWebhookBodyLimit(context, next)
@@ -348,6 +355,9 @@ if (Sentry.isInitialized()) {
   });
 }
 instrumentedApp.use("/api/*", requestMetrics());
+// Writes that carry a session cookie must come from a trusted origin. See
+// cookie-write-origin.ts.
+instrumentedApp.use("*", cookieWriteOriginGuard(configuredAuthTrustedOrigins()));
 // After the body limits and monitoring, before the webhook and OAuth callback
 // handlers.
 instrumentedApp.use("/api/webhooks/*", legacyWebhookForwarder());
@@ -609,6 +619,8 @@ export const app = instrumentedApp
   .route("/api/synthetic-checks", createSyntheticRoutes())
   .route("/api/terraform", terraformRoutes)
   .route("/api/error-notifications", createErrorNotificationRoutes())
+  .route("/api/handoff-settings", createHandoffSettingsRoutes())
+  .route("/api/pull-request-approval", createPullRequestApprovalRoutes())
   .route("/api/sandbox-network", createSandboxNetworkRoutes())
   .route("/api/sandbox-settings", createSandboxImageRoutes())
   .route("/api/error-issues", createErrorIssueRoutes())
@@ -676,6 +688,9 @@ export const app = instrumentedApp
         503,
       );
     }
-  });
+  })
+  // Last, so the application's own routes always take precedence over an
+  // extension's prefix.
+  .all("/api/*", extensionProxy());
 
 export type AppType = typeof app;

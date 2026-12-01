@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import {
   assertRailwayGrant,
   callRailwayTool,
+  isRailwayWriteTool,
   parseRailwayCredentials,
   RAILWAY_GRAPHQL_URL,
   railwayAccessTokenIsFresh,
+  railwayEnvironments,
   railwayOAuthScope,
   RailwayScopeError,
   railwaySharedWorkspaces,
@@ -28,30 +30,30 @@ const readOnly: RailwayToolConnection = {
 };
 
 describe("Railway access", () => {
-  it("requests viewer access to read and member access to redeploy", () => {
-    expect(railwayOAuthScope("read_only")).toBe("openid email profile offline_access workspace:viewer");
-    expect(railwayOAuthScope("redeploy")).toBe("openid email profile offline_access workspace:member");
+  it("requests member access, which Railway needs to read logs", () => {
+    expect(railwayOAuthScope()).toBe("openid email profile offline_access workspace:member");
   });
 
-  it("refuses a read-only grant that can change resources", () => {
+  it("accepts viewer or member grants and refuses anything more", () => {
     expect(() => assertRailwayGrant(
       { access_token: "t", scope: "openid offline_access workspace:viewer", token_type: "bearer" },
-      "read_only",
     )).not.toThrow();
     expect(() => assertRailwayGrant(
-      { access_token: "t", scope: "openid workspace:member", token_type: "bearer" },
-      "read_only",
-    )).toThrow("workspace:member");
-    expect(() => assertRailwayGrant(
-      { access_token: "t", scope: "openid workspace:member", token_type: "bearer" },
-      "redeploy",
+      { access_token: "t", scope: "openid offline_access workspace:member", token_type: "bearer" },
     )).not.toThrow();
     expect(() => assertRailwayGrant(
       { access_token: "t", scope: "openid workspace:admin", token_type: "bearer" },
-      "redeploy",
     )).toThrow(RailwayScopeError);
-    expect(() => assertRailwayGrant({ access_token: "t", token_type: "bearer" }, "read_only"))
+    expect(() => assertRailwayGrant({ access_token: "t", token_type: "bearer" }))
       .toThrow("did not report the granted scopes");
+  });
+
+  it("offers write tools only to a redeploy connection that allows writes", () => {
+    const tools = (accessLevel: "read_only" | "redeploy", allowWrites: boolean) =>
+      railwayToolNames({ ...readOnly, accessLevel }, allowWrites).filter(isRailwayWriteTool);
+    expect(tools("read_only", true)).toEqual([]);
+    expect(tools("redeploy", false)).toEqual([]);
+    expect(tools("redeploy", true).length).toBeGreaterThan(0);
   });
 
   it("keeps the checked scope when a refresh leaves it out", () => {
@@ -207,6 +209,37 @@ describe("Railway tools", () => {
     expect(text).not.toContain("railway-access-token");
   });
 
+  it("lists a shared workspace's projects without reading the workspace itself", async () => {
+    const fetch = graphqlFetch(({ query, variables }) => {
+      expect(query).not.toContain("workspace(");
+      expect(variables).toEqual({ workspaceId: "w1" });
+      return { data: { projects: { edges: [{ node: {
+        id: "p1",
+        name: "shop",
+        services: { edges: [{ node: { id: "s1", name: "api" } }] },
+        environments: { edges: [{ node: { id: "e1", name: "production", serviceInstances: { edges: [{ node: {
+          serviceId: "s1",
+          serviceName: "api",
+          latestDeployment: { createdAt: "2026-11-19T10:00:00.000Z", id: "d1", status: "SUCCESS" },
+        } }] } } }] },
+      } }] } } };
+    });
+
+    const text = await callRailwayTool({
+      allowWrites: false,
+      args: {},
+      connection: readOnly,
+      name: "list_railway_projects",
+      options: { fetch },
+    });
+
+    expect(JSON.parse(text)).toMatchObject({ workspaces: [{ id: "w1", name: "Acme", projects: [{
+      id: "p1",
+      name: "shop",
+      environments: [{ id: "e1", name: "production", services: [{ name: "api", latestDeployment: { status: "SUCCESS" } }] }],
+    }] }] });
+  });
+
   it("redeploys a deployment with redeploy access", async () => {
     const fetch = graphqlFetch(() => ({
       data: {
@@ -239,12 +272,79 @@ describe("Railway workspaces", () => {
       if (query.includes("me {")) {
         return { data: { me: { workspaces: [{ id: "w1", name: "Acme" }, { id: "w2", name: "Personal" }] } } };
       }
+      // OAuth tokens read a shared workspace's projects, never
+      // `workspace(workspaceId)`.
+      expect(query).not.toContain("workspace(");
       return variables.workspaceId === "w1"
-        ? { data: { workspace: { id: "w1" } } }
+        ? { data: { projects: { edges: [] } } }
         : { data: null, errors: [{ message: "Not Authorized" }] };
     });
 
     await expect(railwaySharedWorkspaces({ accessToken: "t", fetch }))
       .resolves.toEqual([{ id: "w1", name: "Acme" }]);
+  });
+});
+
+describe("railwayEnvironments", () => {
+  const environments = (ids: string[], next: string | null = null) => ({
+    edges: ids.map((id) => ({ node: { id, name: id } })),
+    pageInfo: { endCursor: next, hasNextPage: next !== null },
+  });
+
+  it("lists every persistent environment of every project, page by page", async () => {
+    const fetch = graphqlFetch(({ query, variables }) => {
+      expect(query).toContain("isEphemeral: false");
+      expect(query).not.toContain("workspace(");
+      if (query.includes("projects(workspaceId")) {
+        return variables.after === null
+          ? { data: { projects: {
+              edges: [{ node: { environments: environments(["production"], "env-page-2"), id: "p1", name: "shop" } }],
+              pageInfo: { endCursor: "project-page-2", hasNextPage: true },
+            } } }
+          : { data: { projects: {
+              edges: [{ node: { environments: environments(["staging"]), id: "p2", name: "blog" } }],
+              pageInfo: { endCursor: null, hasNextPage: false },
+            } } };
+      }
+      expect(variables).toEqual({ after: "env-page-2", projectId: "p1" });
+      return { data: { project: { environments: environments(["preview-main"]) } } };
+    });
+
+    const listed = await railwayEnvironments({ accessToken: "t", workspaces: [{ id: "w1", name: "Acme" }] }, { fetch });
+
+    expect(listed.map((item) => `${item.projectName} · ${item.environmentName}`)).toEqual([
+      "shop · production",
+      "shop · preview-main",
+      "blog · staging",
+    ]);
+    expect(listed[0]).toEqual({
+      environmentId: "production",
+      environmentName: "production",
+      projectId: "p1",
+      projectName: "shop",
+      workspaceId: "w1",
+      workspaceName: "Acme",
+    });
+  });
+
+  it("reads the shared workspaces when none were stored, and skips one that fails", async () => {
+    const fetch = graphqlFetch(({ query, variables }) => {
+      if (query.includes("me {")) return { data: { me: { workspaces: [{ id: "w1", name: "Acme" }, { id: "w2", name: "Gone" }] } } };
+      if (query.includes("first: 1)")) return { data: { projects: { edges: [] } } };
+      if (variables.workspaceId === "w2") return { errors: [{ message: "Not Authorized" }] };
+      return { data: { projects: {
+        edges: [{ node: { environments: environments(["production"]), id: "p1", name: "shop" } }],
+        pageInfo: { endCursor: null, hasNextPage: false },
+      } } };
+    });
+
+    const listed = await railwayEnvironments({ accessToken: "t", workspaces: [] }, { fetch });
+    expect(listed.map((item) => item.workspaceName)).toEqual(["Acme"]);
+  });
+
+  it("fails when no workspace can be read", async () => {
+    const fetch = graphqlFetch(() => ({ errors: [{ message: "Not Authorized" }] }));
+    await expect(railwayEnvironments({ accessToken: "t", workspaces: [{ id: "w1", name: "Acme" }] }, { fetch }))
+      .rejects.toThrow("Not Authorized");
   });
 });

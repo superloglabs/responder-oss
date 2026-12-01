@@ -52,6 +52,7 @@ const routes = new Hono()
   );
 
 for (const operation of managementOperations) {
+  if (operation.mcpOnly) continue;
   routes.on(operation.method, honoPath(operation.path), async (context) => {
     const caller = await authenticateManagementRequest(context.req.raw.headers, "api");
     if (!caller) {
@@ -66,7 +67,7 @@ for (const operation of managementOperations) {
       );
     }
     const result = await executeOperation(operation, caller, input.input);
-    return context.json(result.body, result.status as 200);
+    return context.json(result.body, result.status as 200, result.headers);
   });
 }
 

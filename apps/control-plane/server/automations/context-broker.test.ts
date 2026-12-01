@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { encryptCredentials } from "../../../../packages/core/src/credentials/encryption.js";
+import { decryptCredentials, encryptCredentials } from "../../../../packages/core/src/credentials/encryption.js";
 import { McpOAuthRefreshError } from "../../../../packages/core/src/integrations/custom-mcp.js";
 import {
   POSTHOG_MCP_URL,
@@ -61,7 +61,7 @@ function appFor(activeClaim: ReturnType<typeof claim> | null) {
     gcp: {
       authHeaders: vi.fn(async () => new Headers({
         authorization: "Bearer google-federated-token",
-        "x-goog-user-project": "konex-prod",
+        "x-goog-user-project": "northwind-prod",
       })),
       now: () => Date.now(),
     },
@@ -135,7 +135,7 @@ function appFor(activeClaim: ReturnType<typeof claim> | null) {
 
 function gcpClaim(sessionSuffix: string) {
   return claim("gcp", {
-    projectId: "konex-prod",
+    projectId: "northwind-prod",
     projectNumber: "123456789012",
     sessionName: `responder-gcp-${sessionSuffix.padEnd(32, "x")}`,
   });
@@ -355,7 +355,7 @@ describe("automation context broker", () => {
       expect(url).toBe("https://logging.googleapis.com/mcp");
       const headers = new Headers(init.headers);
       expect(headers.get("authorization")).toBe("Bearer google-federated-token");
-      expect(headers.get("x-goog-user-project")).toBe("konex-prod");
+      expect(headers.get("x-goog-user-project")).toBe("northwind-prod");
       expect(headers.get("mcp-session-id")).toBe("run-session");
     });
 
@@ -601,13 +601,14 @@ describe("automation context broker", () => {
         expect(dependencies.refreshCustomMcp).toHaveBeenCalledWith(expect.objectContaining({
           mcpUrl: "https://backboard.railway.com",
           redirectUrl: expect.stringMatching(/\/api\/integrations\/railway\/callback$/u),
+          resourceIndicator: false,
         }));
       } finally {
         vi.unstubAllGlobals();
       }
     });
 
-    it("refuses calls when a read-only grant gained member access", async () => {
+    it("refuses calls when a grant gained more than member access", async () => {
       const fetchMock = vi.fn();
       vi.stubGlobal("fetch", fetchMock);
       const { app, dependencies } = appFor(railwayClaim("read_only", 0));
@@ -615,7 +616,7 @@ describe("automation context broker", () => {
         tokens: {
           access_token: "fresh-railway-token",
           expires_in: 3600,
-          scope: "openid workspace:member",
+          scope: "openid workspace:admin",
           token_type: "bearer",
         },
       });
@@ -974,6 +975,30 @@ describe("automation context broker", () => {
         mcpUrl: POSTHOG_MCP_URL,
         redirectUrl: expect.stringMatching(/\/api\/integrations\/posthog\/callback$/u),
       }));
+    });
+
+    it("records when a refreshed token was issued", async () => {
+      const { app, dependencies } = appFor(postHogClaim());
+      dependencies.providerFetch.mockImplementation(fakePostHogMcp());
+      dependencies.posthog.now = () => 1_794_823_200_000;
+      const stored: string[] = [];
+      const lease = dependencies.withCredentialLease.getMockImplementation()!;
+      dependencies.withCredentialLease.mockImplementation(async (input: Parameters<typeof lease>[0]) => lease({
+        ...input,
+        operation: async (encrypted: string) => {
+          const result = await input.operation(encrypted);
+          if (result.encryptedCredentials) stored.push(result.encryptedCredentials);
+          return result;
+        },
+      }));
+
+      expect((await callTool(app, "query-run")).status).toBe(200);
+      expect(dependencies.refreshCustomMcp).toHaveBeenCalled();
+      expect(dependencies.withCredentialLease).toHaveBeenCalled();
+      expect(stored).not.toHaveLength(0);
+      expect(decryptCredentials<Record<string, unknown>>(stored.at(-1)!)).toEqual(
+        expect.objectContaining({ tokenIssuedAt: 1_794_823_200_000 }),
+      );
     });
 
     it("serves every tool on a read-write connection", async () => {

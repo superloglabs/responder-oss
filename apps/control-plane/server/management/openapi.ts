@@ -15,6 +15,7 @@ const tagDescriptions: Record<ManagementTag, string> = {
   Models: "Model API keys, subscriptions, and available models.",
   Runs: "Start, follow, and cancel automation runs.",
   Secrets: "Credentials agents can use without seeing them.",
+  Signal: "Problems Signal investigated and confirmed in the workspace.",
   Synthetics: "HTTP checks that request a URL on a schedule and post failures to Slack.",
   "Tag mode": "What Superlog can use and change when someone mentions it in Slack.",
   Telemetry: "Read the workspace's logs, traces, and metrics.",
@@ -136,6 +137,7 @@ function openApiOperation(operation: ManagementOperation) {
       ...(operation.effect !== "read"
         ? { "409": errorResponse("The request conflicts with the current state, such as a name already in use.") }
         : {}),
+      "429": errorResponse("The workspace has too many requests in progress (`workspace_busy`). Retry after the `Retry-After` header's seconds."),
     },
     security: [{ bearerAuth: [] }],
     summary: operation.summary,
@@ -148,12 +150,14 @@ export function buildOpenApiDocument(
   operations: ManagementOperation[],
   origin: string,
 ) {
+  // MCP-only tools have no REST route.
+  const routed = operations.filter((operation) => !operation.mcpOnly);
   const paths: Record<string, Record<string, unknown>> = {};
-  for (const operation of operations) {
+  for (const operation of routed) {
     paths[operation.path] ??= {};
     paths[operation.path]![operation.method.toLowerCase()] = openApiOperation(operation);
   }
-  const tags = [...new Set(operations.map((operation) => operation.tag))];
+  const tags = [...new Set(routed.map((operation) => operation.tag))];
   return {
     components: {
       schemas: { Error: jsonSchema(errorSchema, "output") },

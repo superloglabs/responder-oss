@@ -30,16 +30,23 @@ import {
   type SandboxImageBase,
   type SandboxImageRecord,
 } from "@responder/core/sandbox-image";
+import { checkWorkAllowance } from "@responder/core/billing/autumn";
 import { Sandbox, Snapshot } from "@vercel/sandbox";
+import { randomUUID } from "node:crypto";
+import { UsageAllowanceExhaustedError } from "./agent-usage.js";
+import { startSandboxMeter } from "./sandbox-metering.js";
 import type { SandboxSession } from "./sandbox-session.js";
 import { sandboxSnapshotResources } from "./sandbox-snapshot.js";
+import { runVercelCommand } from "./vercel-sandbox.js";
 
 // The sandbox a workspace's run starts with: its snapshot when one has built,
-// its size, and the start command that goes with the snapshot. Workspace sandbox
+// its size, the start command that goes with the snapshot, and whether to
+// install each repository's dependencies after checkout. Workspace sandbox
 // settings apply on Vercel only, so Daytona sandboxes have no size here and
 // are metered as before.
 export interface WorkspaceSandbox<Config extends SandboxConfig = SandboxConfig> {
   config: Config;
+  installDependencies: boolean;
   resources?: { cpu: number; disk: number; memory: number };
   startCommand: string;
 }
@@ -64,7 +71,7 @@ export async function workspaceSandbox<Config extends SandboxConfig>(
   dependencies: WorkspaceSandboxDependencies = defaultWorkspaceDependencies,
 ): Promise<WorkspaceSandbox<Config>> {
   if (!config.vercel) {
-    return { config, startCommand: "" };
+    return { config, installDependencies: false, startCommand: "" };
   }
   const settings = await dependencies.getSettings(organizationId);
   const image = sandboxImageRequired(settings)
@@ -86,6 +93,7 @@ export async function workspaceSandbox<Config extends SandboxConfig>(
       sandboxSnapshotName: snapshotId ?? config.sandboxSnapshotName,
       vcpus: settings.vcpus,
     },
+    installDependencies: settings.installDependencies,
     resources: {
       ...sandboxSnapshotResources,
       cpu: settings.vcpus,
@@ -143,9 +151,14 @@ export type SandboxImageBuildOutcome =
   | "unsupported";
 
 interface BuildDependencies {
+  checkAllowance(
+    organizationId: string,
+    options: { responderModels: boolean },
+  ): Promise<{ allowed: boolean; exhausted: "machine_hours" | "usage_credit" | null }>;
   clear: typeof clearSandboxImage;
   complete: typeof completeSandboxImageBuild;
   createSandbox: typeof Sandbox.create;
+  meter: typeof startSandboxMeter;
   fail: typeof failSandboxImageBuild;
   getImage: typeof getSandboxImage;
   getRebuildRequestedAt: typeof getSandboxImageRebuildRequestedAt;
@@ -156,9 +169,11 @@ interface BuildDependencies {
 }
 
 const defaultBuildDependencies: BuildDependencies = {
+  checkAllowance: checkWorkAllowance,
   clear: clearSandboxImage,
   complete: completeSandboxImageBuild,
   createSandbox: (...args) => Sandbox.create(...args),
+  meter: startSandboxMeter,
   fail: failSandboxImageBuild,
   getImage: getSandboxImage,
   getRebuildRequestedAt: getSandboxImageRebuildRequestedAt,
@@ -228,6 +243,19 @@ export async function buildSandboxImage(
     await dependencies.recordLog(organizationId, key, log);
   };
   if (options.signal?.aborted) return "interrupted";
+  // A build runs the workspace's own script, so it needs machine time left
+  // like any other work, and its sandbox time is charged.
+  const access = await dependencies.checkAllowance(organizationId, { responderModels: false });
+  if (options.signal?.aborted) return "interrupted";
+  if (!access.allowed) {
+    await dependencies.fail(
+      organizationId,
+      key,
+      new UsageAllowanceExhaustedError(access.exhausted).message,
+      log,
+    );
+    return "failed";
+  }
   let sandbox: Sandbox;
   try {
     sandbox = await dependencies.createSandbox({
@@ -244,6 +272,18 @@ export async function buildSandboxImage(
     await dependencies.fail(organizationId, key, "Could not start a sandbox to build in", log);
     throw error;
   }
+  const meter = dependencies.meter({
+    billable: true,
+    organizationId,
+    resources: {
+      ...sandboxSnapshotResources,
+      cpu: settings.vcpus,
+      memory: settings.vcpus * sandboxMemoryGiBPerVcpu,
+    },
+    snapshot: true,
+    workload: "sandbox_image",
+    workloadId: randomUUID(),
+  });
   // Stopping the sandbox ends the command it is running.
   const stop = () => void sandbox.stop().catch(() => undefined);
   options.signal?.addEventListener("abort", stop, { once: true });
@@ -252,10 +292,11 @@ export async function buildSandboxImage(
     const run = async (label: string, command: string) => {
       options.signal?.throwIfAborted();
       await append(`$ ${label}\n`);
-      const result = await sandbox.runCommand({
+      const result = await runVercelCommand(sandbox, {
         args: ["-lc", command],
         cmd: "/bin/bash",
         cwd: sandboxHome,
+        ...(options.signal ? { signal: options.signal } : {}),
       });
       await append(`${await result.output("both")}\n`);
       options.signal?.throwIfAborted();
@@ -304,6 +345,7 @@ export async function buildSandboxImage(
     throw error;
   } finally {
     options.signal?.removeEventListener("abort", stop);
+    await meter.stop();
   }
 }
 

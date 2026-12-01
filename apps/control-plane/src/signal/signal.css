@@ -1,0 +1,590 @@
+.signal {
+  --signal-accent: var(--ds-info);
+  /* Evidence charts, as in the Signal designs. */
+  --signal-chart: #4e58f9;
+  --signal-neutral: #cecece;
+  --signal-grid: #f0f0f0;
+  color: #121212;
+  font: 400 13px/20px var(--ds-font-sans);
+  min-width: 0;
+}
+.signal :is(h1,h2,h3,p) { margin: 0; }
+.signal h1 { font-size: 15px; font-weight: 600; line-height: 23px; }
+.signal h2 { font-size: 14px; font-weight: 600; line-height: 23px; }
+.signal h3 { font-size: 13px; font-weight: 500; line-height: 20px; }
+.signal p { color: #444; }
+.signal a { color: inherit; }
+.appShell--signal .primaryNav svg { opacity: 1; }
+.appShell--signal .workspaceContent { max-width: calc(1024px + 80px); }
+.signal .dsButton {
+  height: 28px; min-height: 28px; padding: 3px 9px; gap: 6px; border: 0; border-radius: 4px;
+  font: 600 13px/20px var(--ds-font-sans); color: #161616; background: #fff;
+  box-shadow: 0 1px 1.5px #0000001a, 0 0 0 .5px #00000024;
+}
+.signal .dsButton--primary { color: #fdfdfd; background: linear-gradient(#fff3, #fff0), #242424; box-shadow: inset 0 1px 2px #ffffff24, inset 0 -1px 2px #0000000f, 0 1px 1.5px #0003, 0 0 0 .5px #3a3a3a; }
+.signal .dsButton--primary:hover:not(:disabled) { background: #3a3a3a; }
+.signal .dsButton:disabled { opacity: .4; cursor: not-allowed; }
+.signal :is(button, input, select, a):focus-visible { outline: 2px solid var(--signal-accent); outline-offset: 3px; }
+.signalPreviewNote { margin: 0; font-size: 11px; line-height: 16px; color: #777; }
+.signalSetup { width: 100%; margin: 24px auto 0; display: flex; flex-direction: column; gap: 24px; }
+.signalSetup--repositories { gap: 16px; }
+.signalSetup--repositories .signalWelcome { padding-bottom: 8px; }
+.signalWelcome, .signalIntro { display: flex; flex-direction: column; gap: 4px; }
+.signalWelcome p, .signalIntro p { font-size: 12px; line-height: 22px; }
+.signalConnections { border: .5px solid #00000014; border-radius: 6px; overflow: hidden; background: #fafafa; }
+.signalConnection { display: flex; align-items: center; gap: 16px; min-height: 84px; padding: 20px; }
+.signalConnection + .signalConnection { border-top: .5px solid #00000014; }
+.signalConnections--compact .signalConnection { min-height: 64px; padding-block: 10px; }
+.signalTelemetry .signalConnection__label { color: #000; }
+.signalLogoSlot { width: 32px; flex: 0 0 32px; display: flex; justify-content: center; align-items: center; }
+.signal .signalLogo, .signal .signalLogo > svg { width: 28px; height: 28px; flex-shrink: 0; object-fit: contain; }
+.signal .signalLogo { color: #444; }
+.signal .providerGlyph--datadog { color: #632ca6; }
+.signal .providerGlyph--sentry { color: #362d59; }
+.signal .providerGlyph--grafana { color: #f46800; }
+.signal .providerGlyph--linear { color: #5e6ad2; }
+.signal .providerGlyph--github { color: #24292f; }
+.signalConnection__label { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 4px; font-weight: 500; }
+.signalContext .signalConnection__label { gap: 2px; }
+.signalConnection__label small { color: #666; font-size: 11px; font-weight: 400; }
+.signalConnection__label p { color: #666; font-size: 12px; font-weight: 400; }
+.signalConnection__actions { display: flex; align-items: center; justify-content: flex-end; gap: 16px; flex-shrink: 0; }
+.signalConnected { display: flex; align-items: center; gap: 4px; color: #168255; font-weight: 400; }
+.signalSetupActions { display: flex; align-items: center; justify-content: space-between; }
+.signalSetupActions--inline { justify-content: flex-start; gap: 11px; }
+.signal .signalGithubButton .signalLogo, .signal .signalGithubButton .signalLogo > svg { width: 16px; height: 16px; color: #fff; }
+.signalRepositories { display: flex; flex-direction: column; gap: 12px; padding: 10px 0; }
+.signalRepoSearch { display: flex; justify-content: space-between; align-items: center; gap: 16px; font-size: 12px; color: #666; }
+.signalRepoSearch .signalSearch { width: 280px; border-radius: 6px; font-size: 13px; }
+.signalRepoSearch > span { flex-shrink: 0; }
+.signalRepoList { border: .5px solid #00000024; border-radius: 6px; overflow: hidden; background: #fff; }
+.signalRepoList [data-slot="scroll-area-viewport"] { max-height: 380px; }
+.signalRepoList [data-slot="scroll-area-scrollbar"] { width: 12px; padding: 4px; border: 0; }
+.signalRepoList [data-slot="scroll-area-thumb"] { border-radius: 999px; background: #0000002e; }
+.signalSearch { display: flex; align-items: center; gap: 8px; height: 28px; min-width: 0; padding: 0 9px; background: #fff; border: .5px solid #ddd; border-radius: 4px; box-shadow: 0 1px 1px #0000000d; color: #777; }
+.signalSearch input { border: 0; border-radius: 0; padding: 0; width: 100%; min-width: 0; height: 24px; background: transparent; color: #202020; font: inherit; }
+.signalSearch svg { flex-shrink: 0; }
+.signalSearch:focus-within { outline: 2px solid var(--signal-accent); outline-offset: 2px; }
+.signalSearch input:focus-visible { outline: none; }
+.signalRepoRow { min-height: 40px; display: flex; align-items: center; gap: 12px; padding: 9px 20px; color: #202020; cursor: pointer; }
+.signalRepoRow + .signalRepoRow { border-top: .5px solid #00000014; }
+.signalRepoRow:hover { background: #f5f5f5; }
+.signalRepoCheckbox { display: flex; position: relative; width: 14px; height: 14px; flex-shrink: 0; }
+.signalRepoCheckbox input { appearance: none; margin: 0; padding: 0; width: 14px; height: 14px; border: 1px solid #ddd; border-radius: 3px; background: #fff; cursor: pointer; }
+.signalRepoCheckbox input:checked { background: var(--signal-accent); border-color: var(--signal-accent); }
+.signalRepoCheckbox svg { display: none; position: absolute; inset: 1px; color: #fff; pointer-events: none; }
+.signalRepoCheckbox input:checked + svg { display: block; }
+.signalRepoCheckbox input:disabled { opacity: .45; cursor: not-allowed; }
+.signalRepoList--more::after { content: ""; position: absolute; inset: auto 0 0; height: 48px; background: linear-gradient(#fff0, #fff); pointer-events: none; }
+.signalGcpProjectName { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #666; font-size: 12px; }
+.signal .signalGcpNote { max-width: 640px; font-size: 12px; color: #666; }
+.signalSlack .signalConnection { border-bottom: .5px solid #00000014; }
+.signalSlack .signalConnection__label { gap: 2px; min-height: 44px; font-weight: 600; }
+.signalSlackFields { padding: 0 20px; }
+.signalSlackChannels { display: flex; flex-direction: column; gap: 12px; padding-bottom: 20px; border-top: .5px solid #00000014; }
+.signalSlackChannels > .signalSettingsRow { padding-bottom: 0; }
+.signalSlackChannels .signalRepositories { padding: 0; }
+.signalSlackChannels:not(:has(> .signalSettingsRow)) { padding-top: 16px; }
+.signalSlackChannels .signalRepoList [data-slot="scroll-area-viewport"] { max-height: 280px; }
+.signalChipMore { color: #666; font-size: 12px; }
+.signalField { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 20px 0; }
+.signalField > label { display: flex; flex: 1; flex-direction: column; gap: 4px; }
+.signalField strong { font-weight: 600; }
+.signalField label > span { color: #666; font-size: 12px; }
+.signal .signalField select { width: 240px; flex-shrink: 0; border-radius: 6px; }
+.signalChannelPicker { display: flex; align-items: center; gap: 4px; width: 240px; height: 28px; flex-shrink: 0; padding: 0 2px 0 8px; background: #fff; border: .5px solid #ddd; border-radius: 6px; box-shadow: 0 1px 1px #0000000d; color: #777; }
+.signalChannelPicker:focus-within { outline: 2px solid var(--signal-accent); outline-offset: 2px; }
+.signalChannelPicker:has(input:disabled) { opacity: .45; }
+.signal .signalChannelPicker input { flex: 1; width: 100%; min-width: 0; height: 24px; padding: 0; border: 0; border-radius: 0; background: transparent; color: #161616; font: 500 13px/20px var(--ds-font-sans); }
+.signal .signalChannelPicker input:focus-visible { outline: none; }
+.signal .signalChannelPicker__trigger { display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: #666; cursor: pointer; }
+.signalChannelPicker__trigger:hover:not(:disabled) { background: #ededed; }
+.signalChannelPicker__trigger:disabled { cursor: not-allowed; }
+.signalChannelPicker__positioner { z-index: 10; width: var(--anchor-width); max-width: var(--available-width); }
+.signalChannelPicker__popup { overflow: hidden; border: .5px solid #ddd; border-radius: 6px; background: #fff; box-shadow: 0 8px 24px #0000001f, 0 1px 2px #0000000d; color: #161616; font: 500 13px/20px var(--ds-font-sans); }
+.signalChannelPicker__list { max-height: min(240px, var(--available-height)); overflow-y: auto; overscroll-behavior-y: contain; padding: 4px; }
+.signalChannelPicker__option { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; padding: 4px 8px; border-radius: 4px; cursor: pointer; }
+.signalChannelPicker__option > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.signalChannelPicker__option[data-highlighted] { background: #f0f0f0; }
+.signalChannelPicker__option svg { flex-shrink: 0; color: var(--signal-accent); }
+.signalChannelPicker__empty:empty { display: none; }
+.signalChannelPicker__empty { padding: 12px; color: #777; font-weight: 400; text-align: center; }
+.signalChannelField { display: flex; flex-direction: column; gap: 6px; width: 240px; flex-shrink: 0; }
+.signal .signalChannelHint { color: #666; font-size: 12px; line-height: 16px; }
+.signal select { appearance: auto; border: .5px solid #ddd; border-radius: 4px; height: 28px; background: #fff; padding: 3px 8px; color: #161616; font: 500 13px/20px var(--ds-font-sans); box-shadow: 0 1px 1px #0000000d; }
+.signal select:disabled { opacity: .45; }
+.signalPlans { display: flex; gap: 16px; }
+.signalPlan { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 9px; padding: 24px; border: .5px solid #00000014; border-radius: 6px; background: #fafafa; }
+.signalPlan h3 { margin: 0; color: #202020; font-size: 13px; font-weight: 600; line-height: 20px; }
+.signal .signalPlanPrice { margin: 0; color: #121212; font-size: 24px; font-weight: 600; letter-spacing: -.02em; line-height: 32px; }
+.signalPlanPrice span { color: #666; font-size: 12px; font-weight: 400; letter-spacing: 0; }
+.signalPlanTerms { display: flex; flex-direction: column; gap: 4px; padding-top: 9px; }
+.signal .signalPlanTerms p { margin: 0; color: #202020; font-size: 13px; line-height: 20px; }
+.signal .signalPlanTerms p:first-child { color: #666; }
+.signalPlanAction { display: flex; padding-block: 9px; }
+.signalDialog { width: min(440px, calc(100vw - 32px)); padding: 24px; border: 1px solid #e3e3e3; border-radius: 8px; background: #fcfcfc; box-shadow: 0 12px 48px #0003; }
+.signalDialog::backdrop { background: #0004; }
+.signalDialog > header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.signalDialogActions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
+.signalPlainButton { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: none; border-radius: 4px; background: transparent; color: #666; cursor: pointer; }
+.signalPlainButton:hover { background: #ededed; }
+.signalPageHeader { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.signalPageHeader p { margin-top: 4px; font-size: 12px; }
+.signalUsage, .signalFindings { display: flex; flex-direction: column; gap: 24px; }
+.signalFindings { margin-top: 24px; }
+.signalListHeading { display: flex; align-items: center; gap: 8px; }
+.signalFilters { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.signalFilters .signalSearch { width: 230px; border: 0; box-shadow: 0 1px 1.5px #0000001a, 0 0 0 .5px #00000024; }
+.signalFilters .signalSearch input::placeholder { color: #666; opacity: 1; }
+.signalFindingGroup { display: flex; flex-direction: column; gap: 8px; }
+.signalFindingGroup h2 { font-size: 12px; line-height: 16px; font-weight: 500; color: #444; }
+.signalTableSurface { overflow: auto; border-radius: var(--ds-radius-table); background: #f5f5f5; box-shadow: 0 0 0 .5px #00000014, 0 1px 2px #0000000d; }
+.signalTableSurface table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+.signalTableSurface col { width: 16%; }
+.signalTableSurface .signalFindingTitleColumn { width: 68%; }
+.signalTableSurface th { font-weight: 400; text-align: left; padding: 7px 12px; }
+.signalTableSurface td { padding: 9px 12px; background: #fff; border-top: .5px solid #f5f5f5; }
+.signalTableSurface :is(th,td):not(:last-child) { border-right: .5px solid #f0f0f0; }
+.signalTableSurface td:first-child { padding: 0; }
+.signalTableSurface td a { display: block; padding: 9px 12px; text-decoration: none; }
+.signalTableSurface tbody tr:first-child td:first-child { border-top-left-radius: var(--ds-radius-table); }
+.signalTableSurface tbody tr:first-child td:last-child { border-top-right-radius: var(--ds-radius-table); }
+.signalTableSurface tr:hover td { background: #fafafa; }
+.signalTableSurface td:last-child { color: #666; }
+.signalSeverity { display: inline-flex; align-items: center; gap: 6px; color: #974a20; font-size: 12px; white-space: nowrap; }
+.signalSeverity i { width: 5px; height: 5px; background: #e58a50; border-radius: 50%; }
+.signalSeverity--3 { color: #806c0b; }
+.signalSeverity--3 i { background: #ddbe36; }
+.signalSeverity--1 { color: #a61b1b; }
+.signalSeverity--1 i { background: #e04848; }
+/* Matches the specificity of .signal p, which would otherwise win. */
+.signal .signalLoading { color: #666; font-size: 13px; padding: 24px 0; }
+.signal .signalError { color: #a61b1b; font-size: 13px; margin: 0; }
+.signal .signalNote { color: #666; font-size: 12px; margin: 0; }
+.signalPrompt summary { cursor: pointer; font-size: 13px; font-weight: 500; }
+.signalPrompt pre { margin: 8px 0 0; padding: 12px 14px; border: 1px solid #e5e5e5; border-radius: 6px; background: #fafafa; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 12px/20px ui-monospace, "SFMono-Regular", Consolas, monospace; }
+.signalListFooter { display: flex; justify-content: space-between; align-items: center; color: #666; font-size: 12px; }
+.signalEmpty { padding: 40px 16px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.signalEmpty--waiting { padding-top: 16px; gap: 4px; }
+.signalEmpty--waiting h2 { color: #666; }
+.signal .signalEmpty--waiting p { max-width: 360px; color: #777; }
+.signalComputer { display: block; max-width: 100%; height: auto; }
+.signalComputer__logs { animation: signal-computer-logs 12s linear infinite; }
+.signalComputer__scan { animation: signal-computer-scan 3.6s cubic-bezier(.45, 0, .55, 1) infinite alternate; }
+.signalComputer__light { animation: signal-computer-light 1.8s ease-in-out infinite; }
+@keyframes signal-computer-logs { to { transform: translateY(-60px); } }
+@keyframes signal-computer-scan { to { transform: translateY(34px); } }
+@keyframes signal-computer-light { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) {
+  .signalComputer__logs, .signalComputer__scan, .signalComputer__light { animation: none; }
+}
+.signalDetail { display: flex; flex-direction: column; gap: 32px; }
+.signalDetailHeader { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; margin-top: 12px; }
+.signalDetailHeader > div:first-child { max-width: 619px; flex: 1; }
+.signalDetailHeader p { margin-top: 4px; }
+.signalDetailActions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.signalCopyStatus { display: block; margin-top: 4px; font-size: 12px; color: #666; }
+.signalCopyStatus:empty { display: none; }
+.signalDetailColumns { display: flex; align-items: flex-start; gap: 7.5%; }
+.signalDetailMain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 24px; }
+.signalDetailMain > section > p { margin-top: 16px; line-height: 23px; }
+.signalDetail h2 { color: #444; }
+.signalProperties { flex: 0 0 25.5%; }
+.signalProperties dl { display: grid; grid-template-columns: 80px minmax(0,1fr); gap: 10px 8px; margin-top: 16px; }
+.signalProperties dt { color: #666; }
+.signalProperties dd { margin: 0; overflow-wrap: anywhere; }
+.signalEvidence, .signalCharts { display: flex; flex-direction: column; gap: 16px; }
+.signalChart { border: 1px solid #e5e5e5; border-radius: 6px; overflow: hidden; background: #fcfcfc; }
+.signalChart h2 { padding: 8px 14px; font-size: 13px; font-weight: 500; line-height: 20px; color: #121212; }
+.signalChartPlot { height: 116px; display: flex; padding: 0 28px 0 14px; gap: 12px; }
+.signalChartAxis { flex: 0 0 28px; display: flex; flex-direction: column; justify-content: space-between; height: 88px; color: #777; font-size: 11px; line-height: 16px; text-align: right; }
+.signalChartCanvas { position: relative; flex: 1; min-width: 0; }
+.signalChartCanvas > svg { display: block; width: 100%; height: 88px; overflow: visible; }
+.signalChartDates { display: flex; padding-top: 4px; color: #777; font-size: 11px; line-height: 16px; }
+.signalChartDates span { flex: 1; text-align: center; white-space: nowrap; min-width: 0; }
+.signalChartTargets { display: flex; position: absolute; inset: 0 0 auto; height: 88px; }
+.signalChartTargets button { flex: 1; min-width: 0; padding: 0; border: 0; border-radius: 0; background: transparent; }
+.signalChartTargets button:hover, .signalChartTargets button:focus-visible { background: #00000004; outline-offset: -2px; }
+.signalChartTooltip { pointer-events: none; position: absolute; z-index: 2; top: 0; width: min(202px, 100%); border: .5px solid #dcdcdc; border-radius: 6px; background: #fafafa; box-shadow: 0 1px 2px #0000001a; font-size: 11px; color: #666; }
+.signalChartTooltip > div { display: flex; align-items: center; gap: 8px; padding: 4px 8px; }
+.signalChartTooltip strong { margin-left: auto; font-weight: 400; color: #121212; }
+.signalChartTooltip > small { display: block; border-top: .5px solid #e8e8e8; padding: 3px 8px; font-size: 10px; }
+.signalChartFooter { display: flex; min-height: 32px; background: #f8f8f8; border-top: .5px solid #e9e9e9; }
+.signalLegend { flex: 1; display: flex; align-items: center; gap: 7px; padding: 5px 14px; font-size: 12px; color: #444; min-width: 0; }
+.signalLegend + .signalLegend { border-left: .5px solid #e9e9e9; }
+.signalLegend strong { margin-left: auto; color: #121212; font-size: 12px; font-weight: 400; white-space: nowrap; }
+.signalLegend small { color: #888; font-size: 12px; }
+.signalSwatch { display: inline-block; width: 8px; height: 8px; flex: 0 0 8px; background: var(--signal-accent); }
+.signalSwatch--neutral { background: var(--signal-neutral); }
+.signalChartNote { display: flex; align-items: center; padding: 5px 14px; color: #888; font-size: 12px; }
+.signalPeriod header { display: flex; align-items: center; justify-content: space-between; padding: 8px 0; }
+.signalPeriod header > span { padding-right: 14px; color: #444; font-size: 12px; }
+.signalPeriodBar { display: flex; height: 18px; margin: 4px 14px 22px; }
+.signalPeriodBar > span { background: var(--signal-neutral); }
+.signalPeriodBar > span + span { background: var(--signal-accent); }
+.signalCode { border: 1px solid #e5e5e5; border-radius: 6px; overflow: hidden; }
+.signalCode header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px; }
+.signalCode header span { font-size: 12px; color: #444; }
+.signalCodeBody { display: flex; gap: 16px; padding: 12px 14px; background: #f8f8f8; border-top: .5px solid #e9e9e9; overflow: auto; }
+.signalCode pre { margin: 0; font: 400 12px/22px ui-monospace, "SFMono-Regular", Consolas, monospace; }
+.signalCodeBody pre:first-child { color: #999; text-align: right; width: 20px; flex-shrink: 0; user-select: none; }
+.signalCode b { color: var(--signal-accent); font-weight: 400; }
+.signalCode em { color: #b33d43; font-style: normal; }
+.signalCode .signalLog { padding: 12px 14px; border-top: .5px solid #e9e9e9; background: #f8f8f8; white-space: pre-wrap; overflow-wrap: anywhere; color: #444; }
+@media (max-width: 1200px) {
+  .signalDetailHeader { flex-direction: column; gap: 16px; }
+  .signalChartNote { display: none; }
+}
+@media (max-width: 800px) {
+  .signalPlans { flex-direction: column; }
+  .signalDetailColumns { flex-direction: column-reverse; gap: 24px; }
+  .signalProperties { width: 100%; }
+  .signalProperties dl { grid-template-columns: 80px 1fr; }
+  .signalDetailMain { width: 100%; }
+}
+@media (max-width: 600px) {
+  .appShell--signal .workspaceContent { max-width: none; }
+  .signalSetup, .signalFindings { margin-top: 8px; }
+  .signalField { align-items: stretch; flex-direction: column; gap: 12px; }
+  .signal .signalField select { width: 100%; }
+  .signalChannelField, .signalChannelPicker { width: 100%; }
+  .signalConnection { padding: 16px 12px; gap: 12px; flex-wrap: wrap; }
+  .signalConnection__actions { margin-left: auto; }
+  .signalConnected { font-size: 12px; }
+  .signalFilters { align-items: stretch; flex-wrap: wrap; }
+  .signalFilters .signalSearch { flex: 1; }
+  .signalTableSurface table { min-width: 480px; }
+  .signalPageHeader { align-items: flex-start; flex-wrap: wrap; }
+  .signalLegend { padding: 5px 8px; gap: 5px; font-size: 11px; }
+  .signalLegend small { display: none; }
+  .signalChartPlot { padding-right: 20px; gap: 8px; }
+  .signalChartDates { font-size: 9px; }
+  .signalChartTooltip { width: 160px; left: auto !important; right: 0; }
+  .signalCode header { align-items: flex-start; flex-direction: column; gap: 0; }
+  .signalDetailActions { flex-wrap: wrap; }
+}
+
+
+.signal .signalAws { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; font-size: 16px; font-weight: 600; letter-spacing: -.05em; line-height: 18px; }
+.signal .signalAws > svg { height: 8px; width: 28px; }
+.signalSetupChoice { display: flex; gap: 8px; }
+
+/* Connect pages: one integration per page inside setup. */
+.signalConnectForm { display: contents; }
+.signal .signalConnectTitle { display: flex; align-items: center; gap: 8px; }
+.signalTitleLogo { display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex-shrink: 0; }
+.signal .signalTitleLogo .signalLogo, .signal .signalTitleLogo .signalLogo > svg { width: 18px; height: 18px; }
+.signal .signalTitleLogo .signalAws { font-size: 10px; line-height: 11px; }
+.signal .signalTitleLogo .signalAws > svg { width: 16px; height: 5px; }
+.signalAccess { display: flex; flex-direction: column; gap: 8px; max-width: 640px; }
+.signal .signalAccess h3, .signalFieldset legend, .signalInput > label, .signalChoice > span { font-size: 12px; font-weight: 500; line-height: 20px; color: #444; }
+.signalAccess ul, .signalSteps, .signalInstructions { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 20px; color: #202020; }
+.signalAccess li { display: flex; align-items: center; gap: 8px; }
+.signalAccess__yes { color: #168255; flex-shrink: 0; }
+.signalAccess li.signalAccess__no { color: #666; }
+.signalAccess__no svg { color: #777; flex-shrink: 0; }
+.signal .signalAccess > p { font-size: 12px; color: #666; }
+.signalAccess a, .signalInstructions a { color: #3039bd; font-weight: 600; text-decoration: none; }
+.signalSteps, .signalInstructions { counter-reset: signal-step; }
+.signalSteps li, .signalInstructions li { display: flex; gap: 10px; counter-increment: signal-step; }
+.signalSteps li::before, .signalInstructions li::before { content: counter(signal-step); width: 14px; flex-shrink: 0; color: #666; font-weight: 600; }
+.signalInstructions { max-width: 640px; padding: 14px 16px; border-radius: 6px; background: #fafafa; box-shadow: 0 0 0 .5px #00000014; gap: 8px; }
+.signalChoice { display: flex; flex-direction: column; gap: 8px; }
+.signalSegmented { display: flex; gap: 2px; width: fit-content; padding: 2px; border-radius: 6px; background: #0000000a; }
+.signalSegmented button { height: 24px; padding: 0 12px; border: 0; border-radius: 4px; background: transparent; color: #666; font: 500 12px/20px var(--ds-font-sans); cursor: pointer; }
+.signalSegmented button[aria-checked="true"] { background: #fff; color: #121212; box-shadow: 0 1px 1.5px #0000001a, 0 0 0 .5px #00000024; }
+.signalCard { margin: 0; padding: 0; list-style: none; border: .5px solid #00000014; border-radius: 6px; overflow: hidden; background: #fafafa; }
+.signalCard__header { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 20px; }
+.signalCard__header > div { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+.signal .signalCard__header p { font-size: 12px; color: #666; }
+.signalCard__header--success { gap: 16px; padding: 16px 20px; background: #f2f8f1; }
+.signal .signalCard__header--success h3 { color: #38643b; }
+.signalPromptBody { margin: 0; padding: 16px 20px; border-top: .5px solid #00000014; background: #fff; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 12px/20px ui-monospace, "SFMono-Regular", Consolas, monospace; color: #202020; }
+.signalCard__footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 20px; border-top: .5px solid #00000014; font-size: 12px; color: #666; }
+.signalCard__footer .signalConnected { font-size: 13px; flex-shrink: 0; }
+.signalWaiting { display: flex; align-items: center; gap: 8px; flex-shrink: 0; color: #666; font-size: 13px; }
+.signalWaiting i, .signalStepMarker--current { width: 14px; height: 14px; border: 2px solid #0000001a; border-top-color: #666; border-radius: 50%; animation: signal-spin .8s linear infinite; }
+@keyframes signal-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .signalWaiting i, .signalStepMarker--current { animation: none; } }
+.signalServices { width: 100%; border-collapse: collapse; border-top: .5px solid #00000014; background: #fff; font-size: 12px; }
+.signalServices th { height: 32px; padding: 0 20px; text-align: right; font-size: 11px; font-weight: 500; letter-spacing: .02em; color: #666; }
+.signalServices td { height: 36px; padding: 0 20px; text-align: right; border-top: .5px solid #00000014; color: #373636; }
+.signalServices :is(th, td):first-child { text-align: left; }
+.signalServices td:first-child { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; color: #202020; }
+.signalServices td svg { color: #168255; vertical-align: middle; }
+.signalServices td span { color: #777; }
+.signalFieldset { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.signalFieldset legend { padding: 0; margin-bottom: 8px; }
+.signalOptions { display: flex; gap: 12px; max-width: 640px; }
+.signalOption { display: flex; flex: 1; gap: 12px; padding: 14px 16px; border-radius: 6px; background: #fafafa; box-shadow: 0 0 0 .5px #00000024; cursor: pointer; }
+.signalOption:has(input:checked) { background: #fff; box-shadow: 0 0 0 1px var(--signal-accent), 0 0 0 3px color-mix(in srgb, var(--signal-accent) 12%, transparent); }
+.signalOption input { appearance: none; width: 16px; height: 16px; margin: 2px 0 0; flex-shrink: 0; border-radius: 50%; background: #fff; box-shadow: inset 0 0 0 1px #00000040; cursor: pointer; }
+.signalOption input:checked { background: var(--signal-accent); box-shadow: inset 0 0 0 5px var(--signal-accent), inset 0 0 0 16px #fff; }
+.signalOption > span { display: flex; flex-direction: column; gap: 2px; }
+.signalOption strong { font-weight: 500; color: #000; }
+.signalOption small { font-size: 12px; color: #666; }
+.signalInput { display: flex; flex-direction: column; gap: 8px; max-width: 640px; }
+.signalInput > input, .signalSecret, .signal .signalInput > select { width: 100%; height: 28px; padding: 0 10px; border: 0; border-radius: 4px; background: #fff; box-shadow: 0 0 0 .5px #00000024, inset 0 1px 1px #0000000d; color: #202020; font: 400 13px/20px var(--ds-font-sans); }
+.signal .signalInput > select { appearance: auto; padding: 0 6px; }
+.signalInput > input:focus-visible, .signalSecret:focus-within { outline: none; box-shadow: 0 0 0 1px #a5a9ed, 0 0 0 3px #4e58f91a; }
+.signalSecret { display: flex; align-items: center; gap: 8px; }
+.signalSecret input { flex: 1; min-width: 0; height: 26px; padding: 0; border: 0; background: transparent; font: inherit; color: inherit; }
+.signalSecret input:focus-visible { outline: none; }
+.signalSecret button { display: flex; padding: 2px; border: 0; background: transparent; color: #666; cursor: pointer; }
+.signal .signalInput > p { font-size: 12px; color: #666; }
+.signalInput--error :is(input, .signalSecret) { box-shadow: 0 0 0 1px #b33d43, 0 0 0 3px #b33d431a; }
+.signal .signalFieldError, .signal .signalInput > .signalFieldError { display: flex; align-items: center; gap: 6px; color: #b33d43; }
+.signalStepCard li { display: flex; align-items: center; gap: 16px; padding: 16px 20px; }
+.signalStepCard li + li { border-top: .5px solid #00000014; }
+.signalStepCard li > div { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+.signal .signalStepCard p { font-size: 12px; color: #666; }
+.signalStepCard li.isPending { opacity: .5; }
+.signalStepCard a.dsButton { text-decoration: none; }
+.signalStepMarker { display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex-shrink: 0; margin-inline: 7px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 .5px #00000024; font-size: 11px; font-weight: 600; line-height: 16px; color: #444; }
+.signalStepMarker--done { background: #f2f8f1; box-shadow: 0 0 0 .5px #d4e4d4; color: #168255; }
+.signalStepMarker--failed { background: #fdebec; box-shadow: none; color: #b33d43; }
+.signalStepMarker--current { width: 16px; height: 16px; margin-inline: 8px; background: transparent; box-shadow: none; }
+.signalStepMarker--success { width: 24px; height: 24px; margin-inline: 4px; background: #168255; box-shadow: none; color: #fff; }
+.signalDetails { margin: 0; }
+.signalDetails > div { display: flex; gap: 16px; padding: 12px 20px 12px 68px; border-top: .5px solid #00000014; font-size: 12px; }
+.signalDetails dt { width: 120px; flex-shrink: 0; color: #666; }
+.signalDetails dd { margin: 0; min-width: 0; overflow-wrap: anywhere; color: #202020; }
+.signalDetails code { font: 400 12px/20px ui-monospace, "SFMono-Regular", Consolas, monospace; }
+.signalLinkButton { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+@media (max-width: 600px) {
+  .signalOptions { flex-direction: column; }
+  .signalCard__header { flex-wrap: wrap; }
+  .signalDetails > div { padding-left: 20px; flex-direction: column; gap: 2px; }
+}
+
+/* Manage pages: a connected source's status, details, and how to remove it. */
+.signalStatus { display: flex; align-items: center; gap: 12px; }
+.signalStatus > div { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+.signal .signalStatus h3 { color: #38643b; }
+.signal .signalStatus p { font-size: 12px; color: #666; }
+.signalStatus__icon { display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; flex-shrink: 0; border-radius: 50%; background: #168255; color: #fff; }
+.signalStatus--failed .signalStatus__icon { background: #b33d43; }
+.signal .signalStatus--failed h3 { color: #b33d43; }
+.signalManageRows > div { display: flex; align-items: center; gap: 16px; min-height: 48px; padding: 10px 20px; font-size: 12px; }
+.signalManageRows > div + div { border-top: .5px solid #00000014; }
+.signalManageRows__label { width: 120px; flex-shrink: 0; color: #666; }
+.signalManageRows__value { flex: 1; min-width: 0; overflow-wrap: anywhere; color: #202020; }
+.signalManageRows__value > span { color: #666; }
+.signalManageRows code { font: 400 12px/20px ui-monospace, "SFMono-Regular", Consolas, monospace; }
+.signalManageRows .dsButton { flex-shrink: 0; }
+.signalCloudStream { display: flex; flex-direction: column; gap: 4px; padding: 16px 20px; border: .5px solid #00000014; border-radius: 6px; }
+.signal .signalCloudStream > p { font-size: 12px; color: #666; }
+.signalCloudStream .telemetrySetup { margin-top: 8px; }
+.signalDisconnect { display: flex; align-items: center; gap: 16px; padding: 14px 20px; border: .5px solid #00000014; border-radius: 6px; background: #fafafa; }
+.signalDisconnect > div:first-child { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+.signal .signalDisconnect p { font-size: 12px; color: #666; }
+.signal .signalDisconnect .signalError { color: #a61b1b; }
+.signal .signalDisconnect__start { color: #b33d43; }
+.signalDisconnect--confirm { background: #fdebec; border-color: #b33d434d; }
+.signal .signalDisconnect--confirm h3 { color: #b33d43; }
+.signal .signalDisconnect--confirm p:not(.signalError) { color: #444; }
+.signalDisconnect__actions { display: flex; gap: 8px; flex-shrink: 0; }
+.signal .dsButton--danger { color: #fff; background: linear-gradient(#ffffff26, #fff0), #b33d43; box-shadow: inset 0 1px 2px #ffffff24, 0 1px 1.5px #0003, 0 0 0 .5px #8e2c31; }
+.signal .dsButton--danger:hover:not(:disabled) { background: #9f3439; }
+@media (max-width: 600px) {
+  .signalStatus, .signalDisconnect { flex-wrap: wrap; }
+  .signalManageRows > div { flex-wrap: wrap; gap: 2px 16px; }
+  .signalManageRows__label { width: 100%; }
+}
+
+/* Settings: setup once Signal has been turned on. */
+.signalSettings { display: flex; flex-direction: column; gap: 36px; margin-top: 24px; }
+.signalSettingsHeader { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.signalStatusPill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px; background: #f5f5f5; box-shadow: inset 0 0 0 .5px #00000024; color: #444; font-size: 12px; font-weight: 500; line-height: 20px; white-space: nowrap; }
+.signalStatusPill i { width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: #999; }
+.signalStatusPill--on { background: #f2f8f1; box-shadow: inset 0 0 0 .5px #d4e4d4; color: #38643b; }
+.signalStatusPill--on i { background: #168255; }
+.signalSettingsColumns { display: flex; align-items: flex-start; gap: 64px; }
+.signalSettingsNav { display: flex; flex-direction: column; gap: 2px; width: 200px; flex-shrink: 0; padding-top: 2px; }
+.signalSettingsNav a { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: 6px; color: #5d5d5d; font-weight: 500; text-decoration: none; white-space: nowrap; }
+.signalSettingsNav a svg { flex-shrink: 0; color: #666; }
+.signalSettingsNav a:hover { background: #ededed; }
+.signalSettingsNav a.active { background: #e3e3e3; color: #121212; font-weight: 600; }
+.signalSettingsNav a.active svg { color: #444; }
+.signalSettingsContent { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 16px; }
+.signalSettingsPage { display: flex; flex-direction: column; gap: 32px; }
+.signalSettingsSource { display: flex; flex-direction: column; gap: 24px; }
+.signalSettingsPage__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding-bottom: 8px; }
+.signalSettingsPage__head > div { display: flex; flex-direction: column; gap: 4px; }
+.signal .signalSettingsPage__head h2 { font-size: 15px; color: #121212; }
+.signal .signalSettingsPage__head p { font-size: 13px; line-height: 20px; color: #444; }
+.signalSaveStatus { flex-shrink: 0; color: #666; font-size: 12px; line-height: 23px; }
+.signalSettingsGroup { display: flex; flex-direction: column; gap: 12px; }
+.signalSettingsGroup__head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; }
+.signal .signalSettingsGroup__head h3 { color: #121212; font-size: 14px; font-weight: 600; line-height: 23px; }
+.signalSettingsCard { border: .5px solid #00000014; border-radius: 6px; overflow: hidden; background: #fafafa; }
+.signalSettingsCard--rows { padding: 0 20px; }
+.signal .signalSettingsEmpty { padding: 20px; color: #666; }
+.signalSettingsRow { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 20px 0; }
+.signalSettingsRow + .signalSettingsRow { border-top: .5px solid #00000014; }
+.signalSettingsRow--stacked { flex-direction: column; align-items: stretch; gap: 10px; }
+.signalSettingsRow--stacked .signalSettingsRow__label { flex: none; }
+.signalSettingsRow__label { display: flex; flex: 1 1 240px; min-width: 0; flex-direction: column; gap: 2px; }
+.signalSettingsRow__label strong { color: #161616; font-weight: 600; }
+.signalSettingsRow__label span { color: #666; }
+.signalSettingsRow__label a { color: #3039bd; font-weight: 600; text-decoration: none; }
+.signal .signalSettingsSelect { width: 240px; flex-shrink: 0; border-radius: 6px; }
+.signal .signalSettingsGroup__description { margin: -6px 0 0; color: #666; }
+.signalAgents { margin: 0; padding: 0 20px 0 8px; list-style: none; }
+.signalAgent { display: flex; align-items: center; gap: 12px; padding: 16px 0; }
+.signalAgent + .signalAgent { border-top: .5px solid #00000014; }
+.signalAgent--dragging { opacity: .5; }
+.signalAgent__handle { display: flex; width: 20px; flex-shrink: 0; justify-content: center; }
+.signalAgent__handle button { display: flex; padding: 2px; border: 0; border-radius: 4px; background: none; color: #a0a0a0; cursor: grab; touch-action: none; }
+.signalAgent__handle button:hover, .signalAgent__handle button:focus-visible { color: #444; }
+.signalAgent__logo { width: 24px; height: 24px; flex-shrink: 0; border-radius: 5px; object-fit: contain; }
+.signal .signalAgent__surface { width: 140px; }
+.signal .signalTestResult { display: flex; align-items: center; gap: 6px; margin: -4px 0 0; color: #444; }
+.signal .signalTestResult svg { flex-shrink: 0; color: #168255; }
+.signal .signalTestResult--error { color: #b33d43; }
+.signalSettingsActions { display: flex; justify-content: flex-end; gap: 8px; }
+.signalSourceRow + .signalSourceRow, .signalSourceRow + .signalSettingsCard--rows { border-top: .5px solid #00000014; }
+.signalSourceRow__main { display: flex; align-items: center; gap: 16px; padding: 20px; }
+.signalSourceRow:has(.signalSourceRow__more) .signalSourceRow__main { padding-bottom: 12px; }
+.signalSourceRow__label { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+.signalSourceRow__label strong { color: #202020; font-weight: 600; }
+.signalSourceRow__label span { color: #666; overflow-wrap: anywhere; }
+.signalSourceRow__meta { flex-shrink: 0; color: #666; text-align: right; }
+.signalSourceRow__main > .dsButton { flex-shrink: 0; }
+.signalSourceRow__more { padding: 0 20px 20px 68px; }
+.signalSourceRow__more .signalRepositories { padding: 0 0 12px; }
+.signalChips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.signalChip { display: inline-flex; max-width: 100%; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 4px; background: #fff; box-shadow: inset 0 0 0 .5px #00000020; color: #444; font: 400 12px/18px ui-monospace, "SFMono-Regular", Consolas, monospace; }
+.signalChip:has(button) { padding-right: 6px; }
+.signalChip code { min-width: 0; font: inherit; overflow-wrap: anywhere; }
+.signalChip button { display: flex; padding: 0; border: 0; background: none; color: #777; cursor: pointer; }
+.signalChip button:hover { color: #202020; }
+.signalSkipped { display: flex; flex: 0 1 360px; min-width: 0; flex-direction: column; align-items: flex-end; gap: 6px; }
+.signalSkipped .signalChips { justify-content: flex-end; }
+.signalChipAdd { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 6px; border: 0; border-radius: 4px; background: none; color: #666; font: 500 12px/18px var(--ds-font-sans); cursor: pointer; }
+.signalChipAdd:hover { background: #ededed; color: #202020; }
+.signalChipForm { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+.signalChipForm input { width: 160px; max-width: 100%; min-width: 0; height: 24px; padding: 0 8px; border: 0; border-radius: 4px; background: #fff; box-shadow: 0 0 0 .5px #00000024, inset 0 1px 1px #0000000d; color: #202020; font: 400 12px/18px ui-monospace, "SFMono-Regular", Consolas, monospace; }
+.signalChipForm input[aria-invalid="true"] { box-shadow: 0 0 0 1px #b33d43; }
+.signal .signalChipForm .dsButton { height: 24px; min-height: 24px; padding: 2px 8px; font-size: 12px; }
+.signalNotes { min-height: 76px; padding: 8px 10px; border: 0; border-radius: 6px; background: #fff; box-shadow: 0 1px 1.5px #0000001a, 0 0 0 .5px #00000024; color: #202020; font: 400 13px/20px var(--ds-font-sans); resize: vertical; }
+.signal .signalNotes:focus-visible { outline: 2px solid var(--signal-accent); outline-offset: 2px; }
+.signalReplicasForm { display: flex; flex-direction: column; gap: 8px; }
+.signalReplicasActions { display: flex; flex-shrink: 0; justify-content: flex-end; gap: 8px; }
+.signalNotesActions { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #777; font-size: 12px; }
+.signal .signalSwitch { width: auto; flex-shrink: 0; gap: 8px; }
+.signal .signalSwitch .dsSwitch__copy { order: 1; }
+.signal .signalSwitch .dsSwitch__copy strong { color: #202020; font-size: 13px; font-weight: 400; line-height: 20px; }
+.signal .signalSwitch .dsSwitch__track { width: 24px; height: 16px; padding: 2px; border: 0; border-radius: 4px; background: #d6d6d6; box-shadow: inset 0 1px 1px #0000001a, inset 0 0 0 .5px #00000033; }
+.signal .signalSwitch .dsSwitch__track > span { width: 12px; height: 12px; border: .5px solid #fff; border-radius: 2px; background: linear-gradient(#fff, #fff0), #eee; box-shadow: 0 .5px .5px #00000066; }
+.signal .signalSwitch[aria-checked="true"] .dsSwitch__track { border: 0; background: linear-gradient(#fff0, #ffffff1a), var(--signal-accent); }
+.signal .signalSwitch[aria-checked="true"] .dsSwitch__track > span { background: linear-gradient(#fff, #fff0), #eee; transform: translateX(8px); }
+.signalSeverityChoice { flex-shrink: 0; }
+.signal .signalSeverityChoice .dsSegmentedControl { height: 28px; padding: 0; gap: 0; border: 0; border-radius: 4px; overflow: hidden; background: #fff; box-shadow: 0 1px 1.5px #0000001a, 0 0 0 .5px #00000024; }
+.signal .signalSeverityChoice .dsSegmentedControl__option { min-height: 28px; padding: 0 10px; border-radius: 0; color: #000; font: 600 13px/20px var(--ds-font-sans); }
+.signal .signalSeverityChoice .dsSegmentedControl__option + .dsSegmentedControl__option { border-left: .5px solid #00000024; }
+.signal .signalSeverityChoice .dsSegmentedControl__option[aria-checked="true"] { background: #f5f5f5; box-shadow: none; color: #000; }
+.signal .signalSeverityChoice .dsSegmentedControl__option:focus-visible { outline-offset: -2px; }
+.signalCurrentPlan { display: flex; flex-direction: column; gap: 14px; padding: 20px; }
+.signalCurrentPlan__summary { display: flex; align-items: center; gap: 8px; }
+.signalCurrentPlan__summary > div { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; margin-right: 16px; }
+.signal .signalCurrentPlan p { color: #666; }
+.signalCurrentPlan strong { color: #202020; font-weight: 600; }
+.signalCurrentPlan p:first-child strong { margin-right: 8px; }
+.signalMeter { height: 6px; border-radius: 999px; overflow: hidden; background: #e6e6e6; }
+.signalMeter span { display: block; height: 100%; background: var(--signal-accent); }
+@media (max-width: 800px) {
+  .signalSettingsColumns { flex-direction: column; gap: 24px; }
+  .signalSettingsNav { width: 100%; flex-direction: row; overflow-x: auto; }
+}
+@media (max-width: 600px) {
+  .signalSettings { margin-top: 8px; gap: 24px; }
+  .signalSettingsRow, .signalCurrentPlan__summary { flex-wrap: wrap; }
+  .signal .signalSettingsSelect, .signalSkipped { width: 100%; }
+  .signalAgent { flex-wrap: wrap; }
+  .signalAgent .signalSettingsRow__label { flex: 1 1 160px; }
+  .signal .signalAgent__surface { width: 140px; margin-left: auto; }
+  .signalSkipped { align-items: flex-start; }
+  .signalSkipped .signalChips { justify-content: flex-start; }
+  .signalSourceRow__main { flex-wrap: wrap; gap: 12px; padding: 16px 12px; }
+  .signalSourceRow__more { padding: 0 12px 16px; }
+}
+
+/* Where findings go: Slack or Discord, one option open at a time. */
+.signalDestinations { border: .5px solid #00000014; border-radius: 6px; overflow: hidden; background: #fafafa; }
+.signalDestination + .signalDestination { border-top: .5px solid #00000014; }
+.signalDestination--selected { background: #fff; }
+.signalDestination__option { display: flex; align-items: center; gap: 16px; width: 100%; padding: 20px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.signalDestination--selected .signalDestination__option { cursor: default; }
+.signalDestination__option:has(input:focus-visible) { box-shadow: inset 0 0 0 2px #a5a9ed; }
+.signalRadio { width: 16px; height: 16px; flex: 0 0 16px; border-radius: 999px; background: #fff; box-shadow: 0 1px 1.5px #0000001a, 0 0 0 .5px #00000033; }
+.signalDestination--selected .signalRadio { box-shadow: inset 0 0 0 5px #4e58f9; }
+.signalDestination__label { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+.signalDestination__label strong { color: #202020; font-size: 13px; font-weight: 600; line-height: 20px; }
+.signalDestination__label span { color: #666; font-size: 12px; line-height: 20px; }
+.signalDestination__details { padding: 0 20px 8px 100px; }
+.signalDestination__details > .signalSettingsRow { padding: 14px 0; border-top: .5px solid #00000014; }
+.signalDestination__details > .signalSettingsRow--stacked { padding-bottom: 12px; }
+.signalRowActions { display: flex; flex-shrink: 0; align-items: center; gap: 8px; }
+.signalRowActions .signalConnected { margin-right: 4px; font-size: 13px; }
+.signalRowError { display: flex; align-items: flex-start; gap: 6px; }
+.signalRowError svg { flex-shrink: 0; margin-top: 3px; }
+.signalSettingsRow__label .signalRowError, .signalRowError { color: #b33d43; }
+.signalWebhookForm { display: flex; flex-direction: column; gap: 6px; }
+.signalWebhookForm__field { display: flex; align-items: center; gap: 8px; }
+.signalWebhookForm__field .signalSecret { flex: 1; min-width: 0; }
+.signal .signalSecret--error, .signal .signalSecret--error:focus-within { box-shadow: 0 0 0 1px #b33d43, 0 0 0 3px #b33d431a; }
+.signal .signalWebhookForm__note { margin: 0; color: #666; font-size: 12px; line-height: 20px; }
+.signalWebhookForm .signalRowError { font-size: 12px; line-height: 20px; }
+.signalSetupHint { align-self: center; color: #666; font-size: 12px; line-height: 20px; }
+@media (max-width: 720px) {
+  .signalDestination__details { padding-left: 20px; }
+}
+.signalEvidenceItem { background: #fcfcfc; }
+.signalEvidenceItem > header { min-height: 36px; }
+.signalEvidenceItem h3 { font-size: 13px; font-weight: 500; line-height: 20px; color: #121212; }
+.signalCode .signalEvidenceSource { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; color: #666; font-size: 12px; line-height: 20px; }
+.signal .signalEvidenceLink { display: inline-flex; align-items: center; gap: 2px; color: inherit; text-decoration: none; }
+.signal .signalEvidenceLink:hover { color: var(--signal-accent); }
+.signalEvidenceChart { margin: 0; }
+.signalEvidenceChart + .signalEvidenceChart { border-top: .5px solid #e9e9e9; padding-top: 8px; }
+.signalEvidenceChart figcaption { padding: 0 14px 6px; color: #666; font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+.signalEvidenceChart .signalChartAxis { flex-basis: 34px; }
+.signalEvidenceDates { position: relative; height: 20px; color: #777; font-size: 11px; line-height: 16px; }
+.signalEvidenceDates span { position: absolute; top: 4px; transform: translateX(-50%); white-space: nowrap; }
+.signalEvidenceDates span:first-child { transform: none; }
+.signalEvidenceDates span:last-child { transform: translateX(-100%); }
+.signalEvidenceChart__target { position: absolute; inset: 0 0 auto; height: 88px; cursor: crosshair; }
+.signal .signalEvidenceChart__target:focus-visible { outline: 2px solid var(--signal-chart); outline-offset: 2px; }
+.signalEvidenceChart__live .signalChartTooltip { top: 0; }
+.signalEvidenceTooltipName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.signalEvidenceLegend { flex-wrap: wrap; }
+.signalEvidenceLegend .signalLegend { flex: 1 1 40%; min-width: 0; }
+.signalEvidenceLegend .signalLegend strong { margin-left: 0; }
+.signalEvidenceLegend__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.signalEvidenceLegend .signalChartNote { display: flex; }
+.signalEvidenceLines { display: flex; flex-direction: column; gap: 2px; padding: 10px 6px; background: #f8f8f8; border-top: .5px solid #e9e9e9; max-height: 340px; overflow: auto; }
+.signal .signalEvidenceLine { display: flex; flex-direction: column; align-items: stretch; width: 100%; padding: 2px 8px; border: 0; border-radius: 4px; background: transparent; text-align: left; font: 400 12px/22px var(--ds-font-mono, ui-monospace, "SFMono-Regular", Consolas, monospace); cursor: pointer; }
+.signal .signalEvidenceLine:hover { background: #efefef; }
+.signal .signalEvidenceLine:focus-visible { background: #efefef; outline: 2px solid var(--signal-chart); outline-offset: -2px; }
+.signalEvidenceLine__main { color: #121212; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.signalEvidenceLine__fields { color: #666; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.signalEvidenceLine__fields:empty { display: none; }
+.signalEvidenceLine__time { margin-right: 8px; color: #888; }
+.signalEvidenceLine__duration { margin-left: 8px; color: #666; }
+.signalEvidenceLevel { margin-right: 8px; font-weight: 500; }
+.signalEvidenceLevel--error { color: #bc4040; }
+.signalEvidenceLevel--warning { color: #a16207; }
+.signalEvidenceLevel--plain { color: #666; }
+.signalEvidenceTable { max-height: 320px; overflow: auto; background: #f8f8f8; border-top: .5px solid #e9e9e9; }
+.signalEvidenceTable table { width: 100%; border-collapse: collapse; font-size: 12px; line-height: 20px; }
+.signalEvidenceTable th { position: sticky; top: 0; z-index: 1; padding: 6px 14px; background: #f8f8f8; border-bottom: .5px solid #e9e9e9; color: #666; font-weight: 400; text-align: left; white-space: nowrap; }
+.signalEvidenceTable td { max-width: 320px; padding: 4px 14px; color: #121212; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.signalEvidenceTable__number { font-variant-numeric: tabular-nums; }
+.signalEvidenceTable tbody tr { cursor: pointer; }
+.signalEvidenceTable tbody tr:hover, .signalEvidenceTable tbody tr:focus-within { background: #efefef; }
+.signal .signalEvidenceTable__open { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.signal .signalEvidenceTable__open:focus-visible { outline: 2px solid var(--signal-chart); outline-offset: 2px; }
+.signalEvidenceNote { padding: 10px 14px; border-top: .5px solid #e9e9e9; color: #666; font-size: 12px; line-height: 20px; overflow-wrap: anywhere; }
+.signalEvidenceDrawer__title { font-size: 13px; font-weight: 500; }
+.signalEvidenceMessage { white-space: pre-wrap; overflow-wrap: anywhere; }

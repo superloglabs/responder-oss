@@ -1,14 +1,17 @@
 import { apiErrorMessage } from "./agents-api";
-import type { TelemetrySourceSummary } from "../../../packages/core/src/db/telemetry-sources";
+import type { TelemetrySourceAccountProvider, TelemetrySourceSummary } from "../../../packages/core/src/db/telemetry-sources";
+import type { PostHogProject } from "../../../packages/core/src/integrations/posthog-api";
+import type { RenderReadable } from "../../../packages/core/src/integrations/render";
+import { telemetryUnavailableCode } from "../../../packages/core/src/telemetry/sources/availability";
 
 export type { TelemetrySourceSummary };
 
 const base = "/api/telemetry/sources";
 
 export type TelemetrySourceOverview = {
-  accounts: Array<{ displayName: string; id: string; provider: "gcp" | "vercel" }>;
+  accounts: Array<{ displayName: string; id: string; provider: TelemetrySourceAccountProvider }>;
   // Whether this installation can connect each provider.
-  providers: { gcp: boolean; vercel: boolean };
+  providers: { gcp: boolean; posthog?: boolean; railway?: boolean; vercel: boolean };
   sources: TelemetrySourceSummary[];
 };
 
@@ -47,6 +50,73 @@ export function connectGcpSource(integrationAccountId: string): Promise<{ source
   return request("/gcp", { body: JSON.stringify({ integrationAccountId }), method: "POST" });
 }
 
+export type RailwayEnvironmentOption = {
+  environmentId: string;
+  environmentName: string;
+  projectId: string;
+  projectName: string;
+  workspaceId: string;
+  workspaceName: string;
+};
+
+// The environments one Railway connection shares, and the ones Superlog
+// reads. Null when this workspace or cell cannot receive telemetry.
+export type RailwayLogReading = {
+  environments: RailwayEnvironmentOption[];
+  sources: TelemetrySourceSummary[];
+};
+
+export async function fetchRailwayLogReading(integrationAccountId: string): Promise<RailwayLogReading | null> {
+  const response = await fetch(`${base}/railway/${encodeURIComponent(integrationAccountId)}`);
+  const body = (await response.json().catch(() => null)) as (RailwayLogReading & { code?: string; error?: string }) | null;
+  if (response.status === 404 && body?.code === telemetryUnavailableCode) return null;
+  if (!response.ok || !body) throw new Error(apiErrorMessage(body, response.status));
+  return { environments: body.environments ?? [], sources: body.sources ?? [] };
+}
+
+export function readRailwayEnvironment(integrationAccountId: string, environmentId: string): Promise<{ sourceId: string }> {
+  return request("/railway", { body: JSON.stringify({ environmentId, integrationAccountId }), method: "POST" });
+}
+
+// The Render workspaces and services one connection's key reads, and the
+// ones whose logs Superlog reads. Null when this workspace or cell cannot
+// receive telemetry.
+export type RenderLogReading = {
+  readables: RenderReadable[];
+  sources: TelemetrySourceSummary[];
+};
+
+export async function fetchRenderLogReading(integrationAccountId: string): Promise<RenderLogReading | null> {
+  const response = await fetch(`${base}/render/${encodeURIComponent(integrationAccountId)}`);
+  const body = (await response.json().catch(() => null)) as (RenderLogReading & { code?: string; error?: string }) | null;
+  if (response.status === 404 && body?.code === telemetryUnavailableCode) return null;
+  if (!response.ok || !body) throw new Error(apiErrorMessage(body, response.status));
+  return { readables: body.readables ?? [], sources: body.sources ?? [] };
+}
+
+export function readRenderResource(integrationAccountId: string, resourceId: string): Promise<{ sourceId: string }> {
+  return request("/render", { body: JSON.stringify({ integrationAccountId, resourceId }), method: "POST" });
+}
+
+// The projects one PostHog connection reads, and the ones whose error logs
+// Superlog reads. Null when this workspace or cell cannot receive telemetry.
+export type PostHogLogReading = {
+  projects: PostHogProject[];
+  sources: TelemetrySourceSummary[];
+};
+
+export async function fetchPostHogLogReading(integrationAccountId: string): Promise<PostHogLogReading | null> {
+  const response = await fetch(`${base}/posthog/${encodeURIComponent(integrationAccountId)}`);
+  const body = (await response.json().catch(() => null)) as (PostHogLogReading & { code?: string; error?: string }) | null;
+  if (response.status === 404 && body?.code === telemetryUnavailableCode) return null;
+  if (!response.ok || !body) throw new Error(apiErrorMessage(body, response.status));
+  return { projects: body.projects ?? [], sources: body.sources ?? [] };
+}
+
+export function readPostHogProject(integrationAccountId: string, projectId: string): Promise<{ sourceId: string }> {
+  return request("/posthog", { body: JSON.stringify({ integrationAccountId, projectId }), method: "POST" });
+}
+
 export function createAwsStack(region: string): Promise<AwsStackLaunch> {
   return request("/aws", { body: JSON.stringify({ region }), method: "POST" });
 }
@@ -72,36 +142,6 @@ export function sourceHealth(
   return { label: "Waiting for data", tone: "neutral" };
 }
 
-// Regions offered for the AWS stack, most used first.
-export const awsRegions = [
-  "us-east-1",
-  "us-east-2",
-  "us-west-1",
-  "us-west-2",
-  "eu-west-1",
-  "eu-west-2",
-  "eu-west-3",
-  "eu-central-1",
-  "eu-central-2",
-  "eu-north-1",
-  "eu-south-1",
-  "eu-south-2",
-  "ap-south-1",
-  "ap-south-2",
-  "ap-southeast-1",
-  "ap-southeast-2",
-  "ap-southeast-3",
-  "ap-southeast-4",
-  "ap-northeast-1",
-  "ap-northeast-2",
-  "ap-northeast-3",
-  "ap-east-1",
-  "ca-central-1",
-  "ca-west-1",
-  "sa-east-1",
-  "me-south-1",
-  "me-central-1",
-  "il-central-1",
-  "af-south-1",
-  "mx-central-1",
-] as const;
+// Regions offered for the AWS stack, shared with the log subscription
+// picker so the two cannot drift.
+export { awsRegions } from "../../../packages/core/src/integrations/aws-regions";

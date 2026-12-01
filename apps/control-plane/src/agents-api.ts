@@ -149,15 +149,48 @@ export interface IntegrationSummary {
   state: "available" | "coming_soon" | "connected" | "setup_required";
   accountCount: number;
   resourceCount: number;
-  accounts?: Array<{
-    id: string;
-    displayName: string;
-    status: "connected" | "error" | "pending";
-    resourceCount: number;
-    updatedAt: string;
-  }>;
+  accounts?: IntegrationAccount[];
   connectUrl: string | null;
   configurationUrl: string | null;
+}
+
+export interface IntegrationAccount {
+  id: string;
+  displayName: string;
+  status: "connected" | "error" | "pending";
+  resourceCount: number;
+  updatedAt: string;
+  projectId?: string;
+  // What the account is, from the metadata saved when it connected.
+  details?: {
+    site?: string;
+    siteName?: string;
+    userHandle?: string;
+    serviceAccount?: boolean;
+    deployment?: "cloud" | "self_hosted";
+    url?: string;
+    organizationName?: string;
+    organizationSlug?: string;
+    awsAccountId?: string;
+    roleName?: string;
+    projectName?: string;
+    serviceAccountEmail?: string;
+    roles?: string[];
+    accessLevel?: string;
+    // A Vercel installation on a team or a personal account.
+    scope?: string;
+  };
+}
+
+export async function removeIntegrationAccount(provider: string, accountId: string) {
+  const response = await fetch(
+    `/api/integrations/${encodeURIComponent(provider)}/accounts/${encodeURIComponent(accountId)}`,
+    { method: "DELETE" },
+  );
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error ?? "Could not disconnect.");
+  }
 }
 
 export interface AgentDetail {
@@ -707,6 +740,27 @@ export async function fetchIntegrations(): Promise<IntegrationSummary[]> {
   // These editors can only offer providers with supported context metadata.
   return response.integrations.filter((integration) =>
     Object.hasOwn(contextProviderMetadata, integration.id),
+  );
+}
+
+// Signal also files findings in Jira and reads Render logs, which
+// automations do not use.
+const signalOnlyProviders: readonly string[] = ["jira", "render"];
+
+export type SignalIntegrationSummary = Omit<IntegrationSummary, "id"> & {
+  id: IntegrationSummary["id"] | "jira" | "render";
+  // Jira only: Atlassian sign-in, when its OAuth app is configured.
+  oauthConnectUrl?: string | null;
+};
+
+// The integrations Signal's pages offer: the ones above, Jira, and Render.
+export async function fetchSignalIntegrations(): Promise<SignalIntegrationSummary[]> {
+  const response = await apiJson<{ integrations: SignalIntegrationSummary[] }>(
+    "/api/integrations",
+  );
+  return response.integrations.filter((integration) =>
+    Object.hasOwn(contextProviderMetadata, integration.id) ||
+    signalOnlyProviders.includes(integration.id),
   );
 }
 

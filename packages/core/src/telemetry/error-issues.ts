@@ -2,19 +2,28 @@ import type { TelemetryClient } from "./client.js";
 import {
   type Fingerprint,
   fingerprint,
+  fingerprintFailedRequest,
   fingerprintLog,
   pythonTracebackException,
   stripNullBytes,
   previousFingerprint,
   previousFingerprintLog,
 } from "./fingerprint.js";
+import {
+  failedRequestMessage,
+  failedRequestOf,
+  failedRequestRouteAttributes,
+  failedRequestStatusAttributes,
+} from "./failed-requests.js";
 import { fingerprintLogV1, fingerprintV1 } from "./fingerprint-v1.js";
 import { decodeReactError, minifiedMessageAttribute } from "./react-errors.js";
+import { structuredLogLine } from "./structured-log.js";
 
 // Error issues group a workspace's exceptions by fingerprint. Exceptions are
-// span events named "exception" and logs at ERROR severity or above. The
-// worker reads them from ClickHouse in arrival order and keeps one issue per
-// fingerprint in Postgres.
+// span events named "exception", logs at ERROR severity or above, and request
+// log lines at any level that record a server error status. The worker reads
+// them from ClickHouse in arrival order and keeps one issue per fingerprint
+// in Postgres.
 
 export const errorIssueKinds = ["span", "log"] as const;
 export type ErrorIssueKind = (typeof errorIssueKinds)[number];
@@ -108,6 +117,8 @@ export type ErrorCandidate = {
   seen_ms: number | string;
   service: string;
   severity: string;
+  // The log's severity number, 17 and above for ERROR. Absent on a span.
+  severity_number?: number | string;
   span_id: string;
   span_name: string;
   trace_id: string;
@@ -149,6 +160,14 @@ export const zeroCandidateId = "00000000-0000-0000-0000-000000000000";
 export const errorCandidateWindowMs = 5 * 60_000;
 export const errorCandidateSettleMs = 30_000;
 
+// A log is at error level by its severity number, 17 and above, or by its
+// severity text when a source sets only that.
+const errorSeverityNumber = 17;
+const errorSeverityTexts = new Set(["ERROR", "FATAL", "CRITICAL", "ALERT", "EMERGENCY"]);
+// A log is a warning by its severity number, 13 to 16, or by its severity
+// text when a source sets only that.
+const warningSeverityNumber = 13;
+const warningSeverityTexts = new Set(["WARN", "WARNING"]);
 const maximumMessageLength = 4_000;
 const maximumStacktraceLength = 16_000;
 const maximumTitleLength = 200;
@@ -199,12 +218,20 @@ export function nextErrorCandidateCursor(
   return { candidateId: zeroCandidateId, discoveredAt: window.until };
 }
 
+// The projection holds every workspace's warnings. A warning is read only
+// for a workspace that makes warnings issues, or when it is a failed request,
+// so the other workspaces' warnings are not read only to be dropped.
+//
+// ClickHouse skips no parts or granules for a tuple comparison, so the plain
+// lower bound on discovered_at is what limits the read to the window. Without
+// it each pass reads the whole table.
 export async function errorCandidates(
   client: TelemetryClient,
   input: {
     kind: ErrorIssueKind;
     limit: number;
     organizationIds: string[];
+    warningOrganizationIds: string[];
     window: { cursor: ErrorCandidateCursor; until: Date };
   },
 ): Promise<ErrorCandidate[]> {
@@ -218,12 +245,22 @@ export async function errorCandidates(
         toUnixTimestamp64Milli(Timestamp) AS seen_ms,
         kind, project_id, service, span_name, trace_id, span_id,
         exception_type, exception_message, exception_stacktrace,
-        attrs, resource_attrs, body, severity
+        attrs, resource_attrs, body, severity, severity_number
       FROM otel_issue_candidates
       WHERE kind = {kind:String}
         AND project_id IN {organizationIds:Array(String)}
+        AND discovered_at >= fromUnixTimestamp64Milli({fromMs:Int64}, 'UTC')
         AND (discovered_at, candidate_id) > (fromUnixTimestamp64Milli({fromMs:Int64}, 'UTC'), toUUID({fromId:String}))
         AND discovered_at < fromUnixTimestamp64Milli({untilMs:Int64}, 'UTC')
+        AND (
+          (severity_number < {warningSeverity:UInt8} AND upper(trimBoth(severity)) NOT IN {warningTexts:Array(String)})
+          OR severity_number >= {errorSeverity:UInt8}
+          OR project_id IN {warningOrganizationIds:Array(String)}
+          OR (
+            arrayExists(name -> match(trimBoth(attrs[name]), '^5[0-9][0-9]$'), {statusAttributes:Array(String)})
+            AND arrayExists(name -> trimBoth(attrs[name]) != '', {routeAttributes:Array(String)})
+          )
+        )
       ORDER BY discovered_at, candidate_id
       LIMIT {limit:UInt32}
     `,
@@ -232,8 +269,14 @@ export async function errorCandidates(
       fromMs: input.window.cursor.discoveredAt.getTime(),
       kind: input.kind,
       limit: input.limit,
+      errorSeverity: errorSeverityNumber,
       organizationIds: input.organizationIds,
+      routeAttributes: [...failedRequestRouteAttributes],
+      statusAttributes: [...failedRequestStatusAttributes],
       untilMs: input.window.until.getTime(),
+      warningOrganizationIds: input.warningOrganizationIds,
+      warningSeverity: warningSeverityNumber,
+      warningTexts: [...warningSeverityTexts],
     },
   });
   return result.json<ErrorCandidate>();
@@ -259,6 +302,12 @@ export function errorIssueTitle(fp: Pick<Fingerprint, "exceptionType" | "topFram
     : fp.topFrame
       ? `${fp.exceptionType} in ${fp.topFrame}`
       : fp.exceptionType;
+  return shortTitle(title);
+}
+
+// One line, cut to the length a list shows.
+function shortTitle(text: string): string {
+  const title = text.split("\n").find((line) => line.trim())?.trim() ?? "";
   return title.length > maximumTitleLength ? `${title.slice(0, maximumTitleLength - 1)}…` : title;
 }
 
@@ -283,13 +332,52 @@ function withReactMessage(candidate: ErrorCandidate): ErrorCandidate {
   };
 }
 
+function isWarning(candidate: ErrorCandidate): boolean {
+  const number = Number(candidate.severity_number);
+  if (number >= warningSeverityNumber && number < errorSeverityNumber) return true;
+  return number === 0 && warningSeverityTexts.has(candidate.severity.trim().toUpperCase());
+}
+
+// A JSON log line is grouped and titled by what it says and the error it
+// carries. Its other fields, such as its time, process, and trace, change
+// with each line, and the names of all its fields are shared by every line a
+// logger writes, so neither tells one error from another.
+function withStructuredLog(candidate: ErrorCandidate): ErrorCandidate {
+  if (candidate.kind !== "log") return candidate;
+  const line = structuredLogLine(candidate.body);
+  if (!line) return candidate;
+  return {
+    ...candidate,
+    body: line.message,
+    exception_message: candidate.exception_message || line.errorMessage || "",
+    exception_stacktrace: candidate.exception_stacktrace || line.stacktrace || "",
+    exception_type: candidate.exception_type || line.errorType || "",
+  };
+}
+
 // Fingerprints each candidate and collapses those with the same workspace and
 // fingerprint, so an exception storm is one write per issue. The newest
 // occurrence becomes the sample.
-export function groupErrorCandidates(candidates: ErrorCandidate[]): ErrorOccurrences[] {
+export function groupErrorCandidates(
+  candidates: ErrorCandidate[],
+  options: { warningOrganizationIds?: ReadonlySet<string> } = {},
+): ErrorOccurrences[] {
   const groups = new Map<string, ErrorOccurrences>();
   for (const received of candidates) {
-    const candidate = withReactMessage(received);
+    const decoded = withReactMessage(received);
+    // A log below error level is here as a failed request, or as a warning
+    // of a workspace that makes warnings issues. A failed request's issue is
+    // the request's status, route, and error text; the line around them is
+    // not an error message. A warning's issue is its own message. Any other
+    // line is not an error.
+    const belowError = decoded.kind === "log" && decoded.severity_number !== undefined &&
+      Number(decoded.severity_number) < errorSeverityNumber &&
+      !errorSeverityTexts.has(decoded.severity.trim().toUpperCase());
+    const failedRequest = belowError ? failedRequestOf(decoded.attrs) : null;
+    const warning = belowError && !failedRequest && isWarning(decoded) &&
+      (options.warningOrganizationIds?.has(decoded.project_id) ?? false);
+    if (belowError && !failedRequest && !warning) continue;
+    const candidate = withStructuredLog(decoded);
     // A log whose body is a Python traceback has its stack there.
     const bodyTraceback = candidate.kind === "log" && !candidate.exception_stacktrace
       ? pythonTracebackException(candidate.body)
@@ -306,15 +394,24 @@ export function groupErrorCandidates(candidates: ErrorCandidate[]): ErrorOccurre
       severity: candidate.severity,
       stacktrace: bodyTraceback ? null : stacktrace,
     };
-    const fp = candidate.kind === "span" ? fingerprint(spanInput) : fingerprintLog(logInput);
-    const previousFingerprints = candidate.kind === "span"
-      ? [previousFingerprint(spanInput), fingerprintV1(spanInput)]
-      : [previousFingerprintLog(logInput), fingerprintLogV1(logInput)];
+    const fp = failedRequest
+      ? fingerprintFailedRequest({ ...failedRequest, service: candidate.service })
+      : candidate.kind === "span" ? fingerprint(spanInput) : fingerprintLog(logInput);
+    // A failed request has no earlier fingerprint to take an issue over from.
+    const previousFingerprints = failedRequest
+      ? []
+      : candidate.kind === "span"
+        ? [previousFingerprint(spanInput), fingerprintV1(spanInput)]
+        : [previousFingerprintLog(logInput), fingerprintLogV1(logInput)];
     const message = stripNullBytes(
-      candidate.kind === "span"
-        ? candidate.exception_message
-        : candidate.exception_message || (bodyTraceback ? bodyTraceback.message : candidate.body),
+      failedRequest
+        ? failedRequestMessage(failedRequest)
+        : candidate.kind === "span"
+          ? candidate.exception_message
+          : candidate.exception_message || (bodyTraceback ? bodyTraceback.message : candidate.body),
     ) || null;
+    // A failed request's message already starts with its status.
+    const title = failedRequest ? shortTitle(message ?? fp.exceptionType) : errorIssueTitle(fp, message);
     const seenAt = new Date(Number(candidate.seen_ms));
     const key = `${candidate.project_id}:${fp.hash}`;
     const sample: ErrorIssueSample = {
@@ -349,7 +446,7 @@ export function groupErrorCandidates(candidates: ErrorCandidate[]): ErrorOccurre
         previousFingerprints,
         sample,
         service,
-        title: errorIssueTitle(fp, message),
+        title,
         topFrame: fp.topFrame,
       });
       continue;
@@ -366,7 +463,7 @@ export function groupErrorCandidates(candidates: ErrorCandidate[]): ErrorOccurre
       existing.message = sample.message;
       existing.sample = sample;
       existing.service = service ?? existing.service;
-      existing.title = errorIssueTitle(fp, message);
+      existing.title = title;
     }
   }
   return [...groups.values()];

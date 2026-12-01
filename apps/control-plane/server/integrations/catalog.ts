@@ -23,6 +23,8 @@ export const productIntegrationIds = [
   "signoz",
   "honeycomb",
   "betterstack",
+  "jira",
+  "render",
 ] as const;
 
 export type ProductIntegrationId = (typeof productIntegrationIds)[number];
@@ -34,6 +36,12 @@ export const automationOnlyIntegrationIds: ReadonlySet<ProductIntegrationId> = n
   "signoz",
   "honeycomb",
   "betterstack",
+]);
+
+// Only Signal uses these, so they are offered only with Signal on.
+export const signalOnlyIntegrationIds: ReadonlySet<ProductIntegrationId> = new Set([
+  "jira",
+  "render",
 ]);
 
 interface IntegrationDefinition {
@@ -181,6 +189,13 @@ export const integrationCatalog: IntegrationDefinition[] = [
     requiredEnvironment: [],
   },
   {
+    id: "render",
+    name: "Render",
+    description: "Service logs read with an API key, so Signal sees each new error.",
+    implemented: true,
+    requiredEnvironment: [],
+  },
+  {
     id: "axiom",
     name: "Axiom",
     description: "OAuth-connected logs, traces, metrics, and event context.",
@@ -240,6 +255,13 @@ export const integrationCatalog: IntegrationDefinition[] = [
     description: "Issue and project context with optional ticket creation.",
     implemented: true,
     requiredEnvironment: ["LINEAR_CLIENT_ID", "LINEAR_CLIENT_SECRET"],
+  },
+  {
+    id: "jira",
+    name: "Jira",
+    description: "Jira Cloud issues for Signal findings, and known issues as context.",
+    implemented: true,
+    requiredEnvironment: [],
   },
 ];
 

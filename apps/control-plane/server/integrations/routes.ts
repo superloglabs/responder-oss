@@ -1,5 +1,15 @@
+import { integrationAccountDetails } from "./account-details.js";
 import { chatConnectionRoutes } from "./chat-connection.js";
 import { customMcpToolRoutes } from "./custom-mcp-tools.js";
+import { awsLogSubscriptionRoutes, removeAwsLogSubscriptionsBeforeDisconnect, restoreAwsLogSubscriptions } from "./aws-log-subscriptions.js";
+import { renderConnectionRoutes } from "./render.js";
+import { createVercelSourceAfterConnect, removeVercelSourcesBeforeDisconnect } from "../telemetry/vercel-sources.js";
+import { awsLogSubscriptionPrincipalArnForStacks } from "../../../../packages/core/src/integrations/aws-log-subscriptions.js";
+import {
+  AWS_REGISTRATION_UNAVAILABLE_ERROR,
+  awsRegistrationRoutes,
+  startAwsRegistration,
+} from "./aws-registration.js";
 import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -9,6 +19,7 @@ import {
   encryptCredentials,
 } from "../../../../packages/core/src/credentials/encryption.js";
 import {
+  connectSlackTeamAccount,
   consumeIntegrationConnectionState,
   createIntegrationConnectionState,
   deleteIntegrationAccount,
@@ -55,6 +66,7 @@ import {
   parsePostHogCredentials,
   postHogAccessLevelSchema,
   postHogMcpUrl,
+  postHogOAuthScope,
 } from "../../../../packages/core/src/integrations/posthog.js";
 import {
   assertCloudflareReadOnlyGrant,
@@ -67,6 +79,7 @@ import {
   assertRailwayGrant,
   parseRailwayCredentials,
   RAILWAY_API_ORIGIN,
+  RAILWAY_RESOURCE_INDICATOR,
   railwayAccessLevelSchema,
   railwayOAuthScope,
   RailwayScopeError,
@@ -85,16 +98,25 @@ import {
   integrationCatalog,
   integrationIsConfigured,
   productIntegrationIds,
+  signalOnlyIntegrationIds,
 } from "./catalog.js";
 import {
   exchangeGitHubCode,
+  GitHubInstallationAccessError,
+  githubInstallationAccessProblem,
   GitHubOAuthError,
   githubAuthorizeUrl,
   githubInstallUrl,
+  listGitHubUserInstallationRepositoryAccess,
   listGitHubUserInstallations,
   listGitHubRepositories,
   verifyGitHubUserInstallation,
 } from "./github.js";
+import {
+  connectionStartConfirmation,
+  openedFromSameOrigin,
+  postedFromSameOrigin,
+} from "./start-confirmation.js";
 import {
   completeGitHubPullRequestAuthorConnection,
   GitHubPullRequestAuthorError,
@@ -148,6 +170,18 @@ import {
   getDevRevOrganization,
   parseDevRevCredentials,
 } from "../../../../packages/core/src/integrations/devrev.js";
+import {
+  exchangeJiraOAuthCode,
+  getJiraAccount,
+  JiraApiError,
+  jiraAuthorizeUrl,
+  jiraOAuthConfigured,
+  jiraOAuthCredentials,
+  listJiraAccessibleSites,
+  parseJiraSiteUrl,
+  type JiraOAuthTokens,
+  type JiraSite,
+} from "../../../../packages/core/src/integrations/jira.js";
 import {
   AXIOM_MCP_URL,
   AXIOM_WEBHOOK_BODY_TEMPLATE,
@@ -255,7 +289,11 @@ import {
   gcpSetupStateSchema,
   startGcpProjectSetup,
 } from "../../../../packages/core/src/integrations/gcp-setup-job.js";
-import { queueGcpProjectSetup } from "../investigations/queue.js";
+import {
+  queueGcpProjectSetup,
+  queueSlackConnect,
+} from "../investigations/queue.js";
+import { slackConnectConfig } from "../../../../packages/core/src/integrations/slack-connect.js";
 import {
   hasRequiredSupabaseTools,
   parseSupabaseProjects,
@@ -272,8 +310,10 @@ import {
 } from "../../../../packages/core/src/integrations/supabase.js";
 
 const providerSchema = z.enum(productIntegrationIds);
+// Without an account ID, the connection starts one-click setup and the stack
+// reports its account.
 const awsConnectionSchema = z.object({
-  accountId: awsAccountIdSchema,
+  accountId: awsAccountIdSchema.optional(),
   returnTo: z.string().max(2_048).optional(),
 });
 const awsVerificationSchema = z.object({
@@ -281,7 +321,7 @@ const awsVerificationSchema = z.object({
   returnTo: z.string().max(2_048).optional(),
 });
 const gcpProjectSelectionSchema = z.object({
-  projectId: gcpProjectIdSchema,
+  projectIds: z.array(gcpProjectIdSchema).min(1).max(50),
   selectionState: z.string().min(1).max(512),
 });
 const gcpSelectionCredentialsSchema = z.object({
@@ -411,6 +451,25 @@ const upstashConnectionSchema = z.object({
   email: z.string().trim().email().max(320),
   returnTo: z.string().max(2_048).optional(),
 });
+const jiraSiteSelectionSchema = z.object({
+  cloudId: z.string().min(1).max(256),
+  selectionState: z.string().min(1).max(512),
+});
+const jiraSelectionSchema = z.object({
+  tokens: z.object({
+    accessToken: z.string().min(1),
+    refreshToken: z.string().min(1),
+    expiresAt: z.number().int().positive(),
+    scope: z.string(),
+  }),
+  sites: z.array(z.object({ cloudId: z.string().min(1), siteUrl: z.string().url(), name: z.string() })).min(1),
+});
+const jiraConnectionSchema = z.object({
+  email: z.string().trim().email().max(320),
+  returnTo: z.string().max(2_048).optional(),
+  siteUrl: z.string().trim().min(1).max(2_048),
+  token: z.string().trim().min(1).max(4_096),
+});
 const devrevConnectionSchema = z.object({
   returnTo: z.string().max(2_048).optional(),
   token: z.string().trim().min(1).max(4_096),
@@ -492,6 +551,7 @@ type BrowserOAuthProvider =
   | "gcp"
   | "github"
   | "grafana"
+  | "jira"
   | "linear"
   | "posthog"
   | "railway"
@@ -532,6 +592,7 @@ async function consumeBrowserOAuthConnectionState(input: {
 
 function callbackErrorReason(error: unknown): string {
   if (error instanceof GitHubPullRequestAuthorError) return error.reason;
+  if (error instanceof GitHubInstallationAccessError) return error.reason;
   if (error instanceof GitHubOAuthError) {
     if (error.githubCode === "incorrect_client_credentials") {
       return "integration_misconfigured";
@@ -891,8 +952,35 @@ export async function startIntegrationConnection(input: {
   ) {
     return Response.json({ error: "Unknown integration provider" }, { status: 404 });
   }
+  if (
+    signalOnlyIntegrationIds.has(parsedProvider.data) &&
+    !(await organizationHasCapability(tenant.organizationId, "signal"))
+  ) {
+    return Response.json({ error: "Unknown integration provider" }, { status: 404 });
+  }
   if (!integrationIsConfigured(definition)) {
     return Response.json({ error: "Integration application is not configured" }, { status: 503 });
+  }
+  // Jira connects through Atlassian's consent screen when the OAuth app is
+  // configured, and with an API token otherwise.
+  if (parsedProvider.data === "jira" && jiraOAuthConfigured()) {
+    try {
+      const state = await createIntegrationConnectionState({
+        organizationId: tenant.organizationId,
+        userId: tenant.user.id,
+        provider: "jira",
+        returnTo: input.returnTo,
+        routingUrl: cellCallbackUrl("jira"),
+      });
+      return Response.redirect(
+        jiraAuthorizeUrl({ redirectUri: integrationCallbackUrl("jira"), state }),
+      );
+    } catch (error) {
+      logCallbackError("Jira", error, { organizationId: tenant.organizationId, stage: "start" });
+      return Response.redirect(
+        settingsRedirect(input.returnTo ?? jiraSetupPath, "jira", "error", "connection_failed"),
+      );
+    }
   }
   if (
     parsedProvider.data === "aws" ||
@@ -906,7 +994,9 @@ export async function startIntegrationConnection(input: {
     parsedProvider.data === "supabase" ||
     parsedProvider.data === "signoz" ||
     parsedProvider.data === "honeycomb" ||
-    parsedProvider.data === "betterstack"
+    parsedProvider.data === "betterstack" ||
+    parsedProvider.data === "jira" ||
+    parsedProvider.data === "render"
   ) {
     return Response.json({ error: `Use the ${definition.name} connection endpoint` }, { status: 405 });
   }
@@ -1075,8 +1165,9 @@ export async function startIntegrationConnection(input: {
   }
   if (parsedProvider.data === "posthog") {
     // `mode=read_write` lets automations make changes too. Without it the
-    // connection only reads.
-    const accessLevel = postHogAccessLevelSchema.catch("read_only").parse(input.mode);
+    // connection only reads. `mode=signal` reads only what Signal uses.
+    const signal = input.mode === "signal";
+    const accessLevel = signal ? "read_only" : postHogAccessLevelSchema.catch("read_only").parse(input.mode);
     const mcpUrl = postHogMcpUrl(accessLevel);
     try {
       // Keep incomplete OAuth credentials in the expiring flow, not an account.
@@ -1094,6 +1185,7 @@ export async function startIntegrationConnection(input: {
         connectionState,
         mcpUrl,
         redirectUrl: integrationCallbackUrl("posthog"),
+        scope: postHogOAuthScope(signal ? "signal" : accessLevel),
       });
       const updated = await updateIntegrationConnectionStateMetadata({
         metadata: { encryptedCredentials: encryptCredentials({
@@ -1145,8 +1237,9 @@ export async function startIntegrationConnection(input: {
     }
   }
   if (parsedProvider.data === "railway") {
-    // `mode=redeploy` asks for member access, which can also redeploy and
-    // restart. Without it the connection only reads.
+    // Both modes ask Railway for member access, which logs need. With
+    // `mode=redeploy`, tag mode and automations may also redeploy and
+    // restart; without it the connection only reads.
     const accessLevel = railwayAccessLevelSchema.catch("read_only").parse(input.mode);
     try {
       const connectionState = await createIntegrationConnectionState({
@@ -1160,8 +1253,9 @@ export async function startIntegrationConnection(input: {
         clientMetadataUrl: railwayClientMetadataUrl(),
         connectionState,
         mcpUrl: RAILWAY_API_ORIGIN,
+        resourceIndicator: RAILWAY_RESOURCE_INDICATOR,
         redirectUrl: integrationCallbackUrl("railway"),
-        scope: railwayOAuthScope(accessLevel),
+        scope: railwayOAuthScope(),
       });
       const updated = await updateIntegrationConnectionStateMetadata({
         metadata: { encryptedCredentials: encryptCredentials({
@@ -1183,6 +1277,9 @@ export async function startIntegrationConnection(input: {
     organizationId: tenant.organizationId,
     userId: tenant.user.id,
     provider: parsedProvider.data,
+    // `mode=drains` (Signal setup) creates a Vercel connection's drains as
+    // soon as it connects.
+    ...(parsedProvider.data === "vercel" && input.mode === "drains" ? { metadata: { createDrains: true } } : {}),
     returnTo: input.returnTo,
     routingUrl: cellCallbackUrl(parsedProvider.data),
   });
@@ -1209,25 +1306,168 @@ export async function startIntegrationConnection(input: {
   return Response.json({ error: "Integration is not available yet" }, { status: 501 });
 }
 
+// Signal's Jira page. The context step works during Signal's setup and once
+// it is complete.
+const jiraSetupPath = "/signal/setup/context/jira";
+
+// Where a member picks one of several granted Jira sites: Signal's Jira page,
+// which returns to the notifications settings when they started there.
+function jiraSiteSelectionPath(returnTo: string): string {
+  return returnTo === "/signal/setup/notifications" ? `${jiraSetupPath}?next=notifications` : jiraSetupPath;
+}
+
+// One connection per site, so an OAuth connection replaces an API token
+// connection to the same site. Only the site is kept, not the Atlassian
+// account that granted it.
+async function saveJiraOAuthConnection(input: {
+  organizationId: string;
+  site: JiraSite;
+  tokens: JiraOAuthTokens;
+  userId: string;
+}): Promise<string> {
+  const accountId = await upsertIntegrationAccount({
+    organizationId: input.organizationId,
+    provider: "jira",
+    externalAccountId: new URL(input.site.siteUrl).hostname,
+    displayName: input.site.name,
+    encryptedCredentials: encryptCredentials(jiraOAuthCredentials(input.tokens, input.site)),
+    credentialKeyVersion: 1,
+    metadata: { authType: "jira_oauth", cloudId: input.site.cloudId, siteUrl: input.site.siteUrl },
+    status: "connected",
+  });
+  await captureAnalyticsEvent({
+    distinctId: input.userId,
+    event: "integration connected",
+    organizationId: input.organizationId,
+    properties: { auth_type: "oauth", integration_account_id: accountId, provider: "jira" },
+  });
+  console.info(JSON.stringify({ accountId, authType: "oauth", event: "jira_connected", organizationId: input.organizationId, provider: "jira" }));
+  return accountId;
+}
+
+// Connections Signal setup can remove. Removing one deletes the stored
+// credentials; it does not revoke access on the provider's side.
+const removableProviderSchema = z.enum(["aws", "axiom", "datadog", "gcp", "grafana", "jira", "langfuse", "linear", "posthog", "railway", "render", "sentry", "vercel"]);
+
+async function removeIntegrationAccount(input: {
+  headers: Headers;
+  provider: z.infer<typeof removableProviderSchema>;
+  integrationAccountId: string | undefined;
+  // What people call the account, e.g. "project" or "connection".
+  noun: string;
+  invalid: string;
+  notFound: string;
+}) {
+  const tenant = await getActiveTenant(input.headers);
+  if (tenant.ok === false) {
+    return Response.json({ error: tenant.error }, { status: tenant.status });
+  }
+  const accountId = z.uuid().safeParse(input.integrationAccountId);
+  if (!accountId.success) {
+    return Response.json({ error: input.invalid }, { status: 400 });
+  }
+  const target = {
+    integrationAccountId: accountId.data,
+    organizationId: tenant.organizationId,
+    provider: input.provider,
+  };
+  const blocked = (removal: Awaited<ReturnType<typeof deleteIntegrationAccount>>) => {
+    if (removal.status === "not_found") {
+      return Response.json({ error: input.notFound }, { status: 404 });
+    }
+    if (removal.status === "has_linear_tickets") {
+      return Response.json(
+        {
+          error: `Linear ticket records use this ${input.noun}, so it can't be removed. Reconnect it instead.`,
+        },
+        { status: 409 },
+      );
+    }
+    if (removal.status === "in_use") {
+      const one = removal.automationNames.length === 1;
+      const names = removal.automationNames.map((name) => `"${name}"`).join(", ");
+      return Response.json(
+        {
+          error: `This ${input.noun} is used by ${one ? "the automation" : "the automations"} ${names}. Remove it from ${one ? "that automation" : "those automations"} first.`,
+        },
+        { status: 409 },
+      );
+    }
+    return null;
+  };
+  // An AWS connection's log subscriptions are deleted before it is removed,
+  // once nothing else blocks the removal. If some cannot be deleted, the
+  // connection stays, so Superlog keeps the credentials to retry.
+  let restoreRegions: string[] = [];
+  if (input.provider === "aws") {
+    const check = blocked(await deleteIntegrationAccount({ ...target, dryRun: true }));
+    if (check) return check;
+    let cleanup: Awaited<ReturnType<typeof removeAwsLogSubscriptionsBeforeDisconnect>>;
+    try {
+      cleanup = await removeAwsLogSubscriptionsBeforeDisconnect({
+        integrationAccountId: accountId.data,
+        organizationId: tenant.organizationId,
+      });
+    } catch (error) {
+      logCallbackError("AWS", error, { accountId: accountId.data, organizationId: tenant.organizationId, stage: "log_subscription_cleanup" });
+      return Response.json({ error: "Superlog could not remove this account's log subscriptions. Try again." }, { status: 502 });
+    }
+    if (!cleanup.ok) return Response.json({ error: cleanup.error }, { status: 409 });
+    restoreRegions = cleanup.removed;
+  }
+  // A Vercel connection's drains are deleted first, for the same reason.
+  // Drains cannot be put back without a new key, so a removal blocked after
+  // this leaves the connection without them; its manage page creates them
+  // again.
+  if (input.provider === "vercel") {
+    const check = blocked(await deleteIntegrationAccount({ ...target, dryRun: true }));
+    if (check) return check;
+    let cleanup: Awaited<ReturnType<typeof removeVercelSourcesBeforeDisconnect>>;
+    try {
+      cleanup = await removeVercelSourcesBeforeDisconnect({
+        integrationAccountId: accountId.data,
+        organizationId: tenant.organizationId,
+      });
+    } catch (error) {
+      logCallbackError("Vercel", error, { accountId: accountId.data, organizationId: tenant.organizationId, stage: "drain_cleanup" });
+      return Response.json({ error: "Superlog could not remove this connection's drains. Try again." }, { status: 502 });
+    }
+    if (!cleanup.ok) return Response.json({ error: cleanup.error }, { status: 502 });
+  }
+  const removal = blocked(await deleteIntegrationAccount(target));
+  if (removal) {
+    // Something started using the connection after the check, so it stays:
+    // give it back the subscriptions removed above.
+    await restoreAwsLogSubscriptions({ integrationAccountId: accountId.data, organizationId: tenant.organizationId, regions: restoreRegions });
+    return removal;
+  }
+  return Response.json({ removed: true });
+}
+
 export const integrationRoutes = new Hono()
   .route("/chat", chatConnectionRoutes)
   .route("/custom-mcp", customMcpToolRoutes)
   .route("/github/pull-request-author", githubPullRequestAuthorRoutes)
+  .route("/aws", awsRegistrationRoutes)
+  .route("/aws/log-subscriptions", awsLogSubscriptionRoutes)
+  .route("/render", renderConnectionRoutes)
   .get("/", async (context) => {
     const tenant = await getActiveTenant(context.req.raw.headers);
     if (tenant.ok === false) {
       return context.json({ error: tenant.error }, tenant.status);
     }
 
-    const [accounts, automationsEnabled] = await Promise.all([
+    const [accounts, automationsEnabled, signalEnabled] = await Promise.all([
       listOrganizationIntegrationAccounts(tenant.organizationId),
       organizationHasCapability(tenant.organizationId, "automations"),
+      organizationHasCapability(tenant.organizationId, "signal"),
     ]);
 
     return context.json({
       integrations: integrationCatalog
         .filter((definition) =>
-          !automationOnlyIntegrationIds.has(definition.id) || automationsEnabled
+          (!automationOnlyIntegrationIds.has(definition.id) || automationsEnabled) &&
+          (!signalOnlyIntegrationIds.has(definition.id) || signalEnabled)
         )
         .map((definition) => {
         const providerAccounts = accounts.filter(
@@ -1268,6 +1508,7 @@ export const integrationRoutes = new Hono()
                 : account.status,
             resourceCount: account.resourceCount,
             updatedAt: account.updatedAt,
+            details: integrationAccountDetails(account),
             // Older Linear connections act as the person who connected them,
             // or lack the scopes that let people mention the app. Reconnecting
             // switches them to the mentionable Linear app identity.
@@ -1302,7 +1543,9 @@ export const integrationRoutes = new Hono()
                   definition.id === "supabase" ||
                   definition.id === "signoz" ||
                   definition.id === "honeycomb" ||
-                  definition.id === "betterstack"
+                  definition.id === "betterstack" ||
+                  definition.id === "jira" ||
+                  definition.id === "render"
                 ? `/api/integrations/${definition.id}/connect`
                 : definition.id === "custom_mcp"
                   ? "/api/integrations/custom-mcp/connect"
@@ -1312,6 +1555,11 @@ export const integrationRoutes = new Hono()
                   ? "/api/integrations/sentry/start"
                   : `/api/integrations/${definition.id}/start`
               : null,
+          // Jira also connects through Atlassian sign-in once its OAuth app
+          // is configured; connectUrl stays the API token endpoint.
+          ...(definition.id === "jira"
+            ? { oauthConnectUrl: jiraOAuthConfigured() ? "/api/integrations/jira/start" : null }
+            : {}),
           configurationUrl:
             definition.id === "github" && configured
               ? "/api/integrations/github/start?mode=install"
@@ -1420,9 +1668,34 @@ export const integrationRoutes = new Hono()
 
     return context.json({ accounts: checkedAccounts });
   })
+  // A start link opened from outside Superlog's own pages asks before it
+  // connects anything; see start-confirmation.ts.
   .get("/:provider/start", async (context) => {
     const tenant = await getActiveTenant(context.req.raw.headers);
     if (!tenant.ok) return context.json({ error: tenant.error }, tenant.status);
+    const provider = providerSchema.safeParse(context.req.param("provider"));
+    const definition = provider.success ? getIntegrationDefinition(provider.data) : null;
+    if (definition && !openedFromSameOrigin(context.req.raw.headers)) {
+      const url = new URL(context.req.url);
+      return connectionStartConfirmation({
+        action: `${url.pathname}${url.search}`,
+        organizationId: tenant.organizationId,
+        providerName: definition.name,
+      });
+    }
+    return startIntegrationConnection({
+      ...tenant,
+      provider: context.req.param("provider"),
+      returnTo: context.req.query("returnTo"),
+      mode: context.req.query("mode"),
+    });
+  })
+  .post("/:provider/start", async (context) => {
+    const tenant = await getActiveTenant(context.req.raw.headers);
+    if (!tenant.ok) return context.json({ error: tenant.error }, tenant.status);
+    if (!postedFromSameOrigin(context.req.raw.headers)) {
+      return context.json({ error: "Start the connection from Superlog" }, 403);
+    }
     return startIntegrationConnection({
       ...tenant,
       provider: context.req.param("provider"),
@@ -1441,11 +1714,34 @@ export const integrationRoutes = new Hono()
     if (!parsed.success) {
       return context.json({ error: "Enter a 12-digit AWS account ID" }, 400);
     }
+    const awsAccountId = parsed.data.accountId;
+    if (awsAccountId === undefined) {
+      try {
+        const registration = await startAwsRegistration(tenant.organizationId);
+        if (!registration.available) {
+          return context.json({ error: AWS_REGISTRATION_UNAVAILABLE_ERROR }, 503);
+        }
+        return context.json({
+          accountId: registration.accountId,
+          cloudFormationUrl: registration.cloudFormationUrl,
+          template: registration.template,
+        });
+      } catch (error) {
+        logCallbackError("AWS", error, {
+          organizationId: tenant.organizationId,
+          stage: "registration",
+        });
+        return context.json(
+          { error: "Unable to prepare the AWS connection" },
+          502,
+        );
+      }
+    }
 
     try {
       const principalArn = awsIntegrationPrincipalArn();
       const existing = await getOrganizationIntegrationAccountByExternalId({
-        externalAccountId: parsed.data.accountId,
+        externalAccountId: awsAccountId,
         organizationId: tenant.organizationId,
         provider: "aws",
       });
@@ -1456,9 +1752,9 @@ export const integrationRoutes = new Hono()
         ? existingCredentials.data.externalId
         : createAwsExternalId();
       const credentials = {
-        accountId: parsed.data.accountId,
+        accountId: awsAccountId,
         externalId,
-        roleArn: awsInvestigationRoleArn(parsed.data.accountId),
+        roleArn: awsInvestigationRoleArn(awsAccountId),
       };
       const accountId =
         existing?.status === "connected" && existingCredentials?.success
@@ -1466,8 +1762,8 @@ export const integrationRoutes = new Hono()
           : await upsertIntegrationAccount({
               organizationId: tenant.organizationId,
               provider: "aws",
-              externalAccountId: parsed.data.accountId,
-              displayName: `AWS · ${parsed.data.accountId}`,
+              externalAccountId: awsAccountId,
+              displayName: `AWS · ${awsAccountId}`,
               encryptedCredentials: encryptCredentials(credentials),
               credentialKeyVersion: 1,
               metadata: {
@@ -1477,17 +1773,20 @@ export const integrationRoutes = new Hono()
               status: "pending",
             });
       const templateUrl = await createAwsCloudFormationTemplateUrl();
+      const logSubscriptionPrincipalArn = awsLogSubscriptionPrincipalArnForStacks();
       return context.json({
         accountId,
         cloudFormationUrl: templateUrl
           ? awsCloudFormationQuickCreateUrl({
               externalId,
+              logSubscriptionPrincipalArn,
               principalArn,
               templateUrl,
             })
           : null,
         template: awsParameterizedCloudFormationTemplate({
           externalId,
+          logSubscriptionPrincipalArn,
           principalArn,
         }),
       });
@@ -1564,33 +1863,28 @@ export const integrationRoutes = new Hono()
       );
     }
   })
-  .delete("/gcp/:integrationAccountId", async (context) => {
-    const tenant = await getActiveTenant(context.req.raw.headers);
-    if (tenant.ok === false) {
-      return context.json({ error: tenant.error }, tenant.status);
-    }
-    const accountId = z.uuid().safeParse(context.req.param("integrationAccountId"));
-    if (!accountId.success) {
-      return context.json({ error: "The Google Cloud account is invalid" }, 400);
-    }
-    const removal = await deleteIntegrationAccount({
-      integrationAccountId: accountId.data,
-      organizationId: tenant.organizationId,
+  .delete("/gcp/:integrationAccountId", (context) =>
+    removeIntegrationAccount({
+      headers: context.req.raw.headers,
       provider: "gcp",
+      integrationAccountId: context.req.param("integrationAccountId"),
+      noun: "project",
+      invalid: "The Google Cloud account is invalid",
+      notFound: "Google Cloud project connection not found",
+    }))
+  .delete("/:provider/accounts/:integrationAccountId", (context) => {
+    const provider = removableProviderSchema.safeParse(context.req.param("provider"));
+    if (!provider.success) {
+      return context.json({ error: "This connection cannot be removed here" }, 404);
+    }
+    return removeIntegrationAccount({
+      headers: context.req.raw.headers,
+      provider: provider.data,
+      integrationAccountId: context.req.param("integrationAccountId"),
+      noun: "connection",
+      invalid: "The connection is invalid",
+      notFound: "Connection not found",
     });
-    if (removal.status === "not_found") {
-      return context.json({ error: "Google Cloud project connection not found" }, 404);
-    }
-    if (removal.status === "in_use") {
-      const names = removal.automationNames.map((name) => `"${name}"`).join(", ");
-      return context.json(
-        {
-          error: `This project is used by ${removal.automationNames.length === 1 ? "the automation" : "the automations"} ${names}. Remove it from ${removal.automationNames.length === 1 ? "that automation" : "those automations"} first.`,
-        },
-        409,
-      );
-    }
-    return context.json({ removed: true });
   })
   .get("/gcp/callback", async (context) => {
     const state = context.req.query("state");
@@ -1712,42 +2006,73 @@ export const integrationRoutes = new Hono()
             .encryptedCredentials,
         ),
       );
-      const project = selection.projects.find(
-        (candidate) => candidate.projectId === parsed.data.projectId,
+      const projectIds = [...new Set(parsed.data.projectIds)];
+      const projects = selection.projects.filter((candidate) =>
+        projectIds.includes(candidate.projectId)
       );
-      if (!project) {
+      if (projects.length !== projectIds.length) {
         return context.json({ error: "Choose an authorized Google Cloud project" }, 403);
       }
-      const { accountId, connected } = await prepareGcpAccount({
-        organizationId: tenant.organizationId,
-        project,
-      });
-      const { job, setup } = startGcpProjectSetup({
-        accessToken: selection.accessToken,
-        integrationAccountId: accountId,
-        organizationId: tenant.organizationId,
-        userId: tenant.user.id,
-      });
-      // Setup continues in the worker, so it finishes even if the browser
-      // window closes. Progress is read back from the account's metadata.
-      await updateIntegrationAccountSetup({ integrationAccountId: accountId, setup });
-      try {
-        await queueGcpProjectSetup(job);
-      } catch (error) {
-        await updateIntegrationAccountSetup({
+      // Every setup is marked running before any job is queued. The worker
+      // revokes the shared Google token only when no other setup from this
+      // user is still running, so a fast first project cannot revoke it under
+      // the rest.
+      const started = [];
+      for (const project of projects) {
+        const { accountId, connected } = await prepareGcpAccount({
+          organizationId: tenant.organizationId,
+          project,
+        });
+        const { job, setup } = startGcpProjectSetup({
+          accessToken: selection.accessToken,
           integrationAccountId: accountId,
-          owner: { round: setup.round, runId: setup.runId },
-          setup: {
+          organizationId: tenant.organizationId,
+          userId: tenant.user.id,
+        });
+        // Setup continues in the worker, so it finishes even if the browser
+        // window closes. Progress is read back from the account's metadata.
+        await updateIntegrationAccountSetup({ integrationAccountId: accountId, setup });
+        started.push({ accountId, connected, job, project, setup });
+      }
+      const accounts = [];
+      let queued = 0;
+      for (const { accountId, connected, job, project, setup } of started) {
+        try {
+          await queueGcpProjectSetup(job);
+          queued += 1;
+          accounts.push({
+            accountId,
+            projectId: project.projectId,
+            setup: publicGcpSetupState({ setup }),
+          });
+        } catch (error) {
+          logCallbackError("GCP", error, {
+            organizationId: tenant.organizationId,
+            stage: "queue_project_setup",
+          });
+          const failed = {
             ...setup,
             message: "Responder could not start the setup. Try again.",
-            status: "failed",
-          },
-          // A failed reconnect leaves a working connection untouched.
-          status: connected ? undefined : "error",
-        });
-        throw error;
+            status: "failed" as const,
+          };
+          await updateIntegrationAccountSetup({
+            integrationAccountId: accountId,
+            owner: { round: setup.round, runId: setup.runId },
+            setup: failed,
+            // A failed reconnect leaves a working connection untouched.
+            status: connected ? undefined : "error",
+          });
+          accounts.push({
+            accountId,
+            projectId: project.projectId,
+            setup: publicGcpSetupState({ setup: failed }),
+          });
+        }
       }
-      return context.json({ accountId, setup: publicGcpSetupState({ setup }) });
+      if (queued === 0) {
+        return context.json({ error: "Unable to prepare the Google Cloud project" }, 502);
+      }
+      return context.json({ accounts });
     } catch (error) {
       logCallbackError("GCP", error, {
         organizationId: tenant.organizationId,
@@ -2052,6 +2377,78 @@ export const integrationRoutes = new Hono()
       logCallbackError("Better Stack", error, { organizationId: tenant.organizationId });
       return context.json({ error: "Unable to verify the Better Stack connection" }, 502);
     }
+  })
+  .post("/jira/connect", async (context) => {
+    const tenant = await getActiveTenant(context.req.raw.headers);
+    if (tenant.ok === false) {
+      return context.json({ error: tenant.error }, tenant.status);
+    }
+    if (!(await organizationHasCapability(tenant.organizationId, "signal"))) {
+      return context.json({ error: "Unknown integration provider" }, 404);
+    }
+
+    const parsed = jiraConnectionSchema.safeParse(
+      await context.req.json().catch(() => null),
+    );
+    if (!parsed.success) {
+      return context.json({ error: "Enter your Jira site, your Atlassian email, and an API token" }, 400);
+    }
+    const siteUrl = parseJiraSiteUrl(parsed.data.siteUrl);
+    if (!siteUrl) {
+      return context.json(
+        { error: "Enter a Jira Cloud site address, such as https://acme.atlassian.net" },
+        400,
+      );
+    }
+    const auth = { siteUrl, email: parsed.data.email, token: parsed.data.token };
+
+    let account: Awaited<ReturnType<typeof getJiraAccount>>;
+    try {
+      account = await getJiraAccount(auth);
+    } catch (error) {
+      if (error instanceof JiraApiError && (error.unauthorized || error.status === 404)) {
+        return context.json({ error: "Jira rejected the email and API token for this site" }, 401);
+      }
+      logCallbackError("Jira", error, { organizationId: tenant.organizationId });
+      return context.json({ error: `Could not reach Jira at ${new URL(siteUrl).hostname}. Check the site address.` }, 502);
+    }
+
+    // One connection per site: connecting the same site again replaces the
+    // stored token.
+    const host = new URL(siteUrl).hostname;
+    let accountId: string;
+    try {
+      accountId = await upsertIntegrationAccount({
+        organizationId: tenant.organizationId,
+        provider: "jira",
+        externalAccountId: host,
+        displayName: account.siteName,
+        encryptedCredentials: encryptCredentials({ authType: "api_token", ...auth }),
+        credentialKeyVersion: 1,
+        metadata: { siteUrl, accountName: account.displayName, atlassianAccountId: account.accountId },
+      });
+    } catch (error) {
+      logCallbackError("Jira", error, { organizationId: tenant.organizationId, stage: "save_connection" });
+      return context.json({ error: "Unable to save the Jira connection" }, 502);
+    }
+    await captureAnalyticsEvent({
+      distinctId: tenant.user.id,
+      event: "integration connected",
+      organizationId: tenant.organizationId,
+      properties: {
+        integration_account_id: accountId,
+        provider: "jira",
+      },
+    });
+    console.info(JSON.stringify({ accountId, event: "jira_connected", organizationId: tenant.organizationId, provider: "jira" }));
+    return context.json({
+      accountId,
+      redirectUrl: settingsRedirect(
+        parsed.data.returnTo ?? "/signal/setup/notifications",
+        "jira",
+        "connected",
+      ),
+    });
   })
   .post("/devrev/connect", async (context) => {
     const tenant = await getActiveTenant(context.req.raw.headers);
@@ -2807,6 +3204,7 @@ export const integrationRoutes = new Hono()
       const credentials = parsePostHogCredentials(
         decryptCredentials<Record<string, unknown>>(encryptedCredentials),
       );
+      const tokenIssuedAt = Date.now();
       const oauth = await finishCustomMcpOAuth({
         authorizationCode,
         mcpUrl: credentials.mcpUrl,
@@ -2824,7 +3222,7 @@ export const integrationRoutes = new Hono()
         provider: "posthog",
         externalAccountId: callbackState.externalAccountId,
         displayName: credentials.accessLevel === "read_write" ? "PostHog · read-write" : "PostHog",
-        encryptedCredentials: encryptCredentials({ ...credentials, oauth }),
+        encryptedCredentials: encryptCredentials({ ...credentials, oauth, tokenIssuedAt }),
         credentialKeyVersion: 1,
         metadata: {
           accessLevel: credentials.accessLevel,
@@ -2997,12 +3395,13 @@ export const integrationRoutes = new Hono()
       const oauth = await finishCustomMcpOAuth({
         authorizationCode,
         mcpUrl: RAILWAY_API_ORIGIN,
+        resourceIndicator: RAILWAY_RESOURCE_INDICATOR,
         oauth: credentials.oauth,
         redirectUrl: integrationCallbackUrl("railway"),
       });
       const accessToken = oauth.tokens?.access_token;
       if (!accessToken) throw new Error("The Railway OAuth access token is missing");
-      assertRailwayGrant(oauth.tokens, credentials.accessLevel);
+      assertRailwayGrant(oauth.tokens);
       const profile = await railwayConnectionProfile({
         accessLevel: credentials.accessLevel,
         accessToken,
@@ -3911,6 +4310,139 @@ export const integrationRoutes = new Hono()
       );
     }
   })
+  .get("/jira/callback", async (context) => {
+    const state = context.req.query("state");
+    if (!state) {
+      return context.redirect(settingsRedirect(jiraSetupPath, "jira", "error", "invalid_state"));
+    }
+    const connectionState = await consumeBrowserOAuthConnectionState({
+      headers: context.req.raw.headers,
+      provider: "jira",
+      state,
+    });
+    if (!connectionState) {
+      return context.redirect(settingsRedirect(jiraSetupPath, "jira", "error", "invalid_state"));
+    }
+    const providerError = context.req.query("error");
+    if (providerError) {
+      return context.redirect(
+        settingsRedirect(connectionState.returnTo, "jira", "error", browserOAuthErrorReason(providerError)),
+      );
+    }
+    try {
+      const code = z.string().min(1).parse(context.req.query("code"));
+      const tokens = await exchangeJiraOAuthCode({ code, redirectUri: integrationCallbackUrl("jira") });
+      const sites = await listJiraAccessibleSites(tokens.accessToken);
+      if (sites.length === 0) {
+        return context.redirect(settingsRedirect(connectionState.returnTo, "jira", "error", "no_jira_site"));
+      }
+      if (sites.length === 1) {
+        const accountId = await saveJiraOAuthConnection({
+          organizationId: connectionState.organizationId,
+          site: sites[0]!,
+          tokens,
+          userId: connectionState.userId,
+        });
+        return context.redirect(
+          withIntegrationAccountId(settingsRedirect(connectionState.returnTo, "jira", "connected"), accountId),
+        );
+      }
+      // The Atlassian account has granted this app more than one site, and
+      // Atlassian does not say which one was just picked, so the member
+      // chooses.
+      const selectionState = await createIntegrationConnectionState({
+        organizationId: connectionState.organizationId,
+        provider: "jira",
+        userId: connectionState.userId,
+        metadata: { encryptedCredentials: encryptCredentials({ tokens, sites }) },
+        returnTo: connectionState.returnTo,
+      });
+      return context.redirect(
+        withSelectionState(
+          settingsRedirect(jiraSiteSelectionPath(connectionState.returnTo), "jira", "select_site"),
+          selectionState,
+        ),
+      );
+    } catch (error) {
+      logCallbackError("Jira", error, { organizationId: connectionState.organizationId, stage: "callback" });
+      return context.redirect(settingsRedirect(connectionState.returnTo, "jira", "error", "connection_failed"));
+    }
+  })
+  .get("/jira/sites", async (context) => {
+    const tenant = await getActiveTenant(context.req.raw.headers);
+    if (tenant.ok === false) {
+      return context.json({ error: tenant.error }, tenant.status);
+    }
+    const state = context.req.query("state");
+    if (!state) {
+      return context.json({ error: "Site selection expired. Connect Jira again." }, 400);
+    }
+    const connectionState = await getIntegrationConnectionState(
+      "jira",
+      state,
+      { organizationId: tenant.organizationId, userId: tenant.user.id },
+    );
+    if (!connectionState) {
+      return context.json({ error: "Site selection expired. Connect Jira again." }, 410);
+    }
+    try {
+      const metadata = z.object({ encryptedCredentials: z.string().min(1) }).parse(connectionState.metadata);
+      const selection = jiraSelectionSchema.parse(
+        decryptCredentials<Record<string, unknown>>(metadata.encryptedCredentials),
+      );
+      return context.json({ sites: selection.sites });
+    } catch (error) {
+      logCallbackError("Jira", error, { organizationId: tenant.organizationId, stage: "list_sites" });
+      return context.json({ error: "Unable to load Jira sites" }, 502);
+    }
+  })
+  .post("/jira/select-site", async (context) => {
+    const tenant = await getActiveTenant(context.req.raw.headers);
+    if (tenant.ok === false) {
+      return context.json({ error: tenant.error }, tenant.status);
+    }
+    const parsed = jiraSiteSelectionSchema.safeParse(await context.req.json().catch(() => null));
+    if (!parsed.success) {
+      return context.json({ error: "Choose a Jira site" }, 400);
+    }
+    const owner = { organizationId: tenant.organizationId, userId: tenant.user.id };
+    // Read first, so a refused choice leaves the selection for another try.
+    const pending = await getIntegrationConnectionState("jira", parsed.data.selectionState, owner);
+    if (!pending) {
+      return context.json({ error: "Site selection expired. Connect Jira again." }, 410);
+    }
+    try {
+      const metadata = z.object({ encryptedCredentials: z.string().min(1) }).parse(pending.metadata);
+      const selection = jiraSelectionSchema.parse(
+        decryptCredentials<Record<string, unknown>>(metadata.encryptedCredentials),
+      );
+      const site = selection.sites.find((candidate) => candidate.cloudId === parsed.data.cloudId);
+      if (!site) {
+        return context.json({ error: "Choose one of the Jira sites you granted" }, 403);
+      }
+      // Consuming makes the selection single-use.
+      const connectionState = await consumeIntegrationConnectionState("jira", parsed.data.selectionState, owner);
+      if (!connectionState) {
+        return context.json({ error: "Site selection expired. Connect Jira again." }, 410);
+      }
+      const accountId = await saveJiraOAuthConnection({
+        organizationId: connectionState.organizationId,
+        site,
+        tokens: selection.tokens,
+        userId: connectionState.userId,
+      });
+      return context.json({
+        accountId,
+        redirectUrl: withIntegrationAccountId(
+          settingsRedirect(connectionState.returnTo, "jira", "connected"),
+          accountId,
+        ),
+      });
+    } catch (error) {
+      logCallbackError("Jira", error, { organizationId: tenant.organizationId, stage: "select_site" });
+      return context.json({ error: "Unable to save the Jira connection" }, 502);
+    }
+  })
   .post("/clickstack/connect", async (context) => {
     const tenant = await getActiveTenant(context.req.raw.headers);
     if (tenant.ok === false) {
@@ -4268,6 +4800,19 @@ export const integrationRoutes = new Hono()
         },
       });
       await replaceIntegrationResources(accountId, "vercel_project", projects);
+      if (connectionState.metadata.createDrains === true) {
+        // The connection stands either way; its manage page offers the
+        // drains again with the reason they failed.
+        const drains = await createVercelSourceAfterConnect({
+          integrationAccountId: accountId,
+          organizationId: connectionState.organizationId,
+          userId: connectionState.userId,
+        }).catch((error: unknown) => {
+          logCallbackError("Vercel drains", error, { accountId, organizationId: connectionState.organizationId });
+          return "failed" as const;
+        });
+        console.info(JSON.stringify({ event: "vercel_drains_after_connect", integrationAccountId: accountId, organizationId: connectionState.organizationId, outcome: drains }));
+      }
       await captureAnalyticsEvent({
         distinctId: connectionState.userId,
         event: "integration connected",
@@ -4470,9 +5015,8 @@ export const integrationRoutes = new Hono()
         userAccessToken: installation.authed_user.access_token,
         userTokenType: installation.authed_user.token_type,
       });
-      const accountId = await upsertIntegrationAccount({
+      const accountId = await connectSlackTeamAccount({
         organizationId: connectionState.organizationId,
-        provider: "slack",
         externalAccountId: installation.team.id,
         displayName: installation.team.name,
         encryptedCredentials,
@@ -4485,7 +5029,22 @@ export const integrationRoutes = new Hono()
           scopes: installation.scope.split(",").filter(Boolean),
           userScopes: installation.authed_user.scope.split(",").filter(Boolean),
         },
+        userId: connectionState.userId,
       });
+      if (!accountId) {
+        console.info(JSON.stringify({
+          event: "slack_team_connection_refused",
+          organizationId: connectionState.organizationId,
+        }));
+        return context.redirect(
+          settingsRedirect(
+            connectionState.returnTo,
+            "slack",
+            "error",
+            "slack_team_connected_elsewhere",
+          ),
+        );
+      }
       const channels = await listSlackChannels(installation.access_token);
       await replaceIntegrationResources(accountId, "slack_channel", channels);
       // Slack stays connected when tag mode can't start; it can be turned on
@@ -4496,6 +5055,20 @@ export const integrationRoutes = new Hono()
       }).catch((error: unknown) => {
         logCallbackError("Slack tag mode", error);
       });
+      // Shares a Slack Connect channel with the operator's Slack. Slack stays
+      // connected when the job can't be queued.
+      if (slackConnectConfig()) {
+        await queueSlackConnect({
+          integrationAccountId: accountId,
+          kind: "slack_connect",
+          organizationId: connectionState.organizationId,
+          queuedAt: new Date().toISOString(),
+          slackUserId: installation.authed_user.id,
+          userId: connectionState.userId,
+        }).catch((error: unknown) => {
+          logCallbackError("Slack Connect", error);
+        });
+      }
       await captureAnalyticsEvent({
         distinctId: connectionState.userId,
         event: "integration connected",
@@ -4749,7 +5322,7 @@ export const integrationRoutes = new Hono()
           ? ""
           : integrationCallbackUrl("github"),
       );
-      const installations = installationId
+      const candidates = installationId
         ? [
             await verifyGitHubUserInstallation(
               userToken.access_token,
@@ -4757,16 +5330,48 @@ export const integrationRoutes = new Hono()
             ),
           ]
         : await listGitHubUserInstallations(userToken.access_token);
-      if (installations.length === 0) {
+      if (candidates.length === 0) {
         throw new Error("No GitHub App installations are available to this user");
+      }
+
+      // A connection lets Superlog change code in every repository the
+      // installation covers, so only installations whose repositories the
+      // user can all see and write to are connected. When the two lists
+      // disagree in any way, the installation is skipped.
+      const installations: Array<{
+        installation: (typeof candidates)[number];
+        repositories: Awaited<ReturnType<typeof listGitHubRepositories>>;
+      }> = [];
+      let refusal: GitHubInstallationAccessError | null = null;
+      for (const installation of candidates) {
+        const repositories = await listGitHubRepositories(installation.id);
+        const problem = githubInstallationAccessProblem(
+          repositories,
+          await listGitHubUserInstallationRepositoryAccess(
+            userToken.access_token,
+            installation.id,
+          ),
+        );
+        if (problem) {
+          console.info(JSON.stringify({
+            event: "github_installation_access_refused",
+            installationId: installation.id,
+            reason: problem,
+          }));
+          refusal ??= new GitHubInstallationAccessError(installation.id, problem);
+          continue;
+        }
+        installations.push({ installation, repositories });
+      }
+      if (installations.length === 0) {
+        throw refusal ?? new Error("No GitHub App installations are available to this user");
       }
 
       const connectedAccounts: Array<{
         accountId: string;
         repositoryCount: number;
       }> = [];
-      for (const installation of installations) {
-        const repositories = await listGitHubRepositories(installation.id);
+      for (const { installation, repositories } of installations) {
         const { id: accountId, replacedAccountIds } =
           await upsertGitHubInstallationAccount({
             organizationId: connectionState.organizationId,

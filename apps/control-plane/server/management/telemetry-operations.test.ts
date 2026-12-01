@@ -31,6 +31,9 @@ vi.mock("../../../../packages/core/src/db/oauth-access-tokens.js", () => ({
 vi.mock("../../../../packages/core/src/db/organization-capabilities.js", () => ({
   listEnabledOrganizationCapabilities: vi.fn().mockResolvedValue([]),
   organizationHasCapability: mocks.capability,
+  // The telemetry product or Signal, like the real check.
+  organizationReceivesTelemetry: async (organizationId: string) =>
+    (await mocks.capability(organizationId, "telemetry")) || (await mocks.capability(organizationId, "signal")),
 }));
 vi.mock("../../../../packages/core/src/telemetry/client.js", () => ({
   getTelemetryClient: mocks.client,
@@ -48,6 +51,13 @@ const app = new Hono()
   .route("/api/v1", managementApiRoutes)
   .route("/api/mcp", managementMcpRoutes);
 const clickhouse = { query: vi.fn() };
+// Operations query through the workspace's limited view of the store, not
+// the shared client itself.
+const workspaceClient = {
+  asymmetricMatch: (value: unknown) =>
+    value !== clickhouse && typeof (value as { query?: unknown } | null)?.query === "function",
+  toAsymmetricMatcher: () => "the workspace's limited telemetry client",
+};
 
 function api(path: string, body?: unknown) {
   return app.request(`/api/v1${path}`, {
@@ -158,7 +168,7 @@ describe("telemetry operations", () => {
     });
 
     expect(result.isError).toBeUndefined();
-    expect(mocks.queryLogs).toHaveBeenCalledWith(clickhouse, organizationId, {
+    expect(mocks.queryLogs).toHaveBeenCalledWith(workspaceClient, organizationId, {
       limit: 50,
       logAttrs: [{ key: "event.name", value: "payment.failed" }],
       range: { since: "2026-10-16T04:00:00.000Z", until: "2026-10-16T10:00:00.000Z" },
@@ -202,7 +212,7 @@ describe("telemetry operations", () => {
       statusCode: "STATUS_CODE_ERROR",
     });
 
-    expect(mocks.queryTraces).toHaveBeenCalledWith(clickhouse, organizationId, {
+    expect(mocks.queryTraces).toHaveBeenCalledWith(workspaceClient, organizationId, {
       limit: 50,
       minDurationMs: 500,
       range: { since: "2026-10-16T09:00:00.000Z", until: "2026-10-16T10:00:00.000Z" },
@@ -227,7 +237,7 @@ describe("telemetry operations", () => {
     const body = await response.json() as { logs: unknown[]; spans: unknown[] };
 
     expect(response.status).toBe(200);
-    expect(mocks.getTraceDetail).toHaveBeenCalledWith(clickhouse, organizationId, traceId);
+    expect(mocks.getTraceDetail).toHaveBeenCalledWith(workspaceClient, organizationId, traceId);
     expect(body.spans).toHaveLength(1);
     expect(body.logs).toHaveLength(1);
   });
@@ -263,7 +273,7 @@ describe("telemetry operations", () => {
     const body = await response.json() as { points: unknown[] };
 
     expect(response.status).toBe(200);
-    expect(mocks.queryMetrics).toHaveBeenCalledWith(clickhouse, organizationId, expect.objectContaining({
+    expect(mocks.queryMetrics).toHaveBeenCalledWith(workspaceClient, organizationId, expect.objectContaining({
       limit: 100,
       metricName: "http.server.duration",
     }));
@@ -298,6 +308,13 @@ describe("telemetry operations", () => {
     });
   });
 
+  it("reads telemetry in a Signal workspace without the telemetry product", async () => {
+    mocks.capability.mockImplementation(async (_organization: string, capability: string) => capability === "signal");
+    mocks.listServices.mockResolvedValue(["api"]);
+
+    expect((await callTool("list_services")).body).toMatchObject({ services: ["api"] });
+  });
+
   it("is unavailable without the telemetry feature or a telemetry store", async () => {
     mocks.capability.mockResolvedValue(false);
     expect(await callTool("list_services")).toEqual({
@@ -324,5 +341,32 @@ describe("telemetry operations", () => {
       },
       isError: true,
     });
+  });
+});
+
+describe("MCP batches", () => {
+  beforeEach(() => {
+    mocks.authenticate.mockResolvedValue({
+      apiKeyId,
+      organizationId,
+      role: "member",
+      user: { email: "ash@example.com", id: userId, name: "Ash" },
+    });
+    mocks.capability.mockResolvedValue(false);
+  });
+
+  it("refuses a JSON-RPC batch larger than 20 messages", async () => {
+    const message = (id: number) => ({ id, jsonrpc: "2.0", method: "tools/list", params: {} });
+    const send = (count: number) => app.request("/api/mcp", {
+      body: JSON.stringify(Array.from({ length: count }, (_, index) => message(index))),
+      headers: { accept: "application/json, text/event-stream", authorization: `Bearer ${token}`, "content-type": "application/json" },
+      method: "POST",
+    });
+
+    const refused = await send(21);
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ error: { code: -32600 }, jsonrpc: "2.0" });
+    expect((await send(20)).status).toBe(200);
+    expect((await send(2)).status).toBe(200);
   });
 });

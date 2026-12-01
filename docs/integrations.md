@@ -33,6 +33,34 @@ Providers with additional configuration or credential entry return
 collect their API keys or other secrets in the conversation. Provider application
 credentials remain server configuration, not tool arguments.
 
+## Manage a connection in Signal setup
+
+Each connected Signal source has a manage page in setup. It shows what the
+connection is, from the non-secret metadata saved when it connected, and opens
+the connect form again to replace keys or sign in again. The AWS page chooses
+the regions whose CloudWatch error lines Superlog receives (see CloudWatch Logs
+subscriptions), or, where the deployment has no log destinations, adds the
+CloudWatch telemetry source. The Google Cloud page adds the project's
+telemetry source, the Railway page chooses the environments whose logs
+Superlog reads, the Render page chooses the services and workspaces whose logs
+Superlog reads, the PostHog page chooses the projects whose error logs
+Superlog reads, and the Vercel page creates or removes the installation's
+drains (see Telemetry sources). Either way Signal reads new errors as
+they arrive rather than only during an investigation.
+
+**Disconnect** calls `DELETE /api/integrations/<provider>/accounts/<id>`, where
+`<provider>` is `aws`, `axiom`, `datadog`, `gcp`, `grafana`, `langfuse`, `linear`, `posthog`,
+`railway`, `render`, `sentry`, or `vercel`. It deletes the stored credentials but does not revoke access on the
+provider's side; each manage page says what to revoke there. A Vercel
+connection's drains are deleted and their ingest key revoked first; while
+Vercel refuses to delete a drain, the connection stays and the request fails
+with `502`. A drain Vercel answers with `401` or `403` counts as gone, since
+uninstalling the integration removes its drains. Responder refuses
+with `409` while an active automation still uses the connection, or while
+records of Linear tickets created with it remain. OpenTelemetry has no connection to
+remove: services send data with ingest keys, managed in **Settings → Ingest
+keys**.
+
 ## Linear
 
 Create a Responder-owned Linear OAuth app. Responder requests the `read`,
@@ -116,6 +144,30 @@ create a second issue. The agent picks the assignee itself, for example by
 reading a commit's author through `github_api` and matching them to a Linear
 user.
 
+## Jira
+
+Jira is offered only to workspaces with Signal, which files findings as Jira
+issues. It connects in one of two ways:
+
+- **Atlassian sign-in**, when `JIRA_CLIENT_ID` and `JIRA_CLIENT_SECRET` are
+  set. Create an OAuth 2.0 (3LO) app in the Atlassian developer console with
+  resource-level access, the Jira API classic scopes `read:jira-work` and
+  `write:jira-work`, and the callback `<public>/api/integrations/jira/callback`.
+  Responder also requests `offline_access` for a refresh token. Set the app's
+  distribution to Sharing so other Atlassian sites can authorize it. Issues
+  are created as the person who connected, through
+  `https://api.atlassian.com/ex/jira/<cloud ID>`. When the Atlassian account
+  has granted the app more than one site, the member picks one in Signal's
+  Jira page. Atlassian rotates the refresh token on every refresh, so tokens
+  are refreshed under the credential lease, and a refused refresh marks the
+  connection as failed until it is reconnected.
+- **API token**, always available: a `*.atlassian.net` site, an Atlassian
+  email, and an API token. Issues are created as the token's account, which
+  suits a service account.
+
+Each site is one connection, so connecting a site again either way replaces
+its stored credentials.
+
 ## Slack
 
 Configure a distributed Slack app with:
@@ -152,6 +204,31 @@ telemetry notifications are not paused holds the Slack workspace.
 Connecting Slack turns tag mode on with its starting settings, unless the
 workspace has already saved tag mode settings.
 
+### Slack Connect channel
+
+When `SLACK_CONNECT_HOST_TOKEN` is set, connecting Slack shares a Slack
+Connect channel named `<workspace>-superlog` between the operator's Slack and
+the workspace's, once per workspace. A worker job does this:
+
+1. The operator's bot creates the channel and invites the members listed in
+   `SLACK_CONNECT_HOST_USER_IDS`. A failed invitation is logged and the
+   channel is still shared; add those members by hand.
+2. It invites the workspace's Slack app to the channel. The app accepts and
+   adds the member who connected Slack. If the workspace requires an admin to
+   approve Slack Connect channels, the job retries adding the member for about
+   four hours.
+3. If the app can't accept, for example because the connection predates the
+   Slack Connect scopes or the workspace's plan doesn't allow it, the member
+   who connected Slack gets a Slack Connect invitation by email instead.
+
+The host token is a bot token from a Slack app installed in the operator's
+Slack, with `channels:manage`, `channels:write.invites`, and
+`conversations.connect:write`. The operator's Slack must be on a paid plan.
+While the token is set, Slack connections also ask for
+`channels:write.invites` and `conversations.connect:write`, so add both to
+the Slack app's bot scopes before setting it. The table
+`slack_connect_channels` records each workspace's channel and its status.
+
 A mention in a thread reads the thread's earlier messages with the bot token,
 so a request such as "look at this" refers to the alert above it. The turn
 gets at most 50 of those messages and 30,000 characters: the thread's first
@@ -166,6 +243,18 @@ message's thread, and a reply in that thread continues the same conversation.
 A new message starts a new conversation. When tag mode is off, the app replies
 that an admin has to turn it on. The first time a person opens the app's
 Messages tab, the app sends them a welcome message once.
+
+Tag mode answers mentions and direct messages from members of the connected
+Slack workspace only. Messages from guests and from people in another Slack
+organization, such as in a Slack Connect channel, are ignored. Within an
+Enterprise Grid org, members of its other workspaces are answered in channels
+not shared outside the org. Automations that watch a channel still see every
+message in it.
+
+When more than one Superlog workspace connects the same Slack workspace, a
+mention in a channel goes to the workspaces whose automation or agent chose
+that channel. Otherwise, and for every direct message, it goes to the
+workspace that connected Slack first.
 
 Responder searches Slack on demand through Slack's `search.messages` Web API
 method with the connecting user's token. Search accepts Slack's search syntax,
@@ -324,6 +413,11 @@ Configure a public GitHub App with:
   `GITHUB_APP_PRIVATE_KEY`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, and
   `GITHUB_WEBHOOK_SECRET`
 
+A connection stores every repository its installation covers, so Responder
+connects an installation only when the authorizing user can see all of its
+repositories. A GitHub organization owner or admin, or someone with access to
+every repository of that installation, connects it.
+
 New connections install this app. Connections to installations of an earlier
 app keep working when `GITHUB_ADDITIONAL_APPS` lists it as JSON,
 `[{ "appId": "…", "privateKey": "…", "webhookSecret": "…" }]`. Responder
@@ -338,16 +432,19 @@ When that app's setup URL points at `/api/integrations/github/callback`,
 `LEGACY_GITHUB_SETUP_URL` names the other product's setup address. A callback
 whose state Responder created continues in Responder. A callback without state,
 which GitHub sends after someone changes an installation on GitHub, stays in
-Responder when the signed-in user has a GitHub connection pending or a
-workspace whose telemetry notifications are not paused holds the installation.
-Every other callback is redirected to the other product with its query
-unchanged.
+Responder when the signed-in user has a GitHub connection pending or their
+active workspace holds the installation. Otherwise it goes to the cell the
+browser last used, when that is another cell. Every other callback is
+redirected to the other product with its query unchanged. Where a callback
+without state goes depends only on the browser's own session and cookies.
 
 The private key never enters the investigation sandbox. Responder creates a
 short-lived installation token and materializes only selected repositories.
 A review on a pull request that a tag mode thread or an automation run opened
-continues that thread or run. GitHub sends one `pull_request_review` event per
-review. Responder reads the review's inline comments and passes the review and
+continues that thread or run. The review must come through the GitHub
+installation and repository, by GitHub ID, that the thread's or run's
+workspace holds; merges are matched the same way. GitHub sends one
+`pull_request_review` event per review. Responder reads the review's inline comments and passes the review and
 its comments to the thread or run as one message, on the pull request's latest
 commit. Comments that do not fit in the message are left out, and the message
 says how many. The agent checks each comment, pushes fixes with `update_pull_request`,
@@ -420,6 +517,12 @@ subscription.
   arrived. The agent's `github_api` tool can read the pull request's
   repository even when the automation does not check it out. The run cannot
   change that repository unless the automation checks it out.
+- The agent can post one review on the pull request that started the run with
+  `review_pull_request`: a summary and inline comments on lines of its diff.
+  The review only comments; it never approves or requests changes. The tool
+  is offered only to runs that a pull request started, and it posts only on
+  that pull request. A repeated call with the same review returns the review
+  already posted.
 - Runs report to the automation's Slack notification channels, like scheduled
   and Sentry runs.
 
@@ -626,8 +729,31 @@ investigations, and the run-scoped context broker at
 Railway access tokens last an hour; the broker refreshes one before it
 expires. The OAuth tokens stay outside the investigation sandbox.
 
-Railway is context only. Runs start from another trigger, such as a watched
-Slack channel or a schedule.
+Railway has no log drains. To start runs and Signal from Railway errors, read
+a connection's environments into Superlog (see Telemetry sources): their error
+lines become error issues, which can trigger automations, alert, and start
+Signal. Signal setup lists Railway with the other telemetry sources; it
+connects read-only and its manage page chooses the environments.
+
+## Render
+
+Render gives Superlog the logs of the services a workspace chooses, so their
+errors become error issues and start Signal. It is offered only with Signal
+on and is set up only in Signal setup, which lists it with the other
+telemetry sources. It is a telemetry source only: investigations get no
+Render tools.
+
+Render has no OAuth for other apps. Connect it with an API key from Render's
+Account Settings → API Keys on Signal setup's Render page (`POST
+/api/integrations/render/connect` with `apiKey`); its manage page chooses the
+services and workspaces to read. Settings sends people there.
+Responder checks the key by listing the workspaces it reaches, stores it
+encrypted, and never returns or logs it. A Render key reaches every workspace
+its user belongs to and cannot be limited; Responder only reads workspaces,
+services, and logs with it, and does not set up Render's log streams. Each
+Render user is one connection, so a new key for the same person replaces the
+old one. From MCP or the management API, Render returns a secure setup link to
+Signal setup's Render page.
 
 ## Axiom
 
@@ -638,6 +764,10 @@ Axiom tool, including writes and deletes for datasets, dashboards, monitors,
 and notifiers. Alert investigations and scans get only an allowlist of
 read-only query, dataset, metrics, dashboard, monitor, notifier, and service
 map tools.
+
+Signal setup lists Axiom with the other telemetry sources. Its connect page
+starts the same OAuth flow and returns to setup; its manage page reconnects or
+disconnects. Signal reads Axiom with the read-only allowlist above.
 
 Agents use Axiom as investigation context. Use a watched Slack channel as the
 agent input, then add Axiom under Context so the investigation can query
@@ -723,6 +853,10 @@ broker, which forwards tool listings and calls to the region's hosted MCP
 server, `https://mcp.honeycomb.io/mcp` or `https://mcp.eu1.honeycomb.io/mcp`,
 with `Authorization: Bearer <key ID>:<secret>`. The key never enters the
 sandbox. The key's scopes limit what the tools can do.
+
+Investigations and Signal open the same server from the worker for every
+connected Honeycomb team, named `honeycomb-<connection>`. They offer only the
+tools that declare themselves read-only or whose names do not say they write.
 
 As a trigger, a Honeycomb trigger or SLO burn alert starts the automation.
 Each Honeycomb connection has its own webhook:
@@ -828,6 +962,11 @@ Responder bounds unscoped observation searches to the latest 24 hours, limits
 result sizes and concurrency, redacts credential-shaped output, and keeps the
 project keys outside the repository investigation sandbox.
 
+Signal setup lists Langfuse with the other telemetry sources. Its connect page
+takes the same deployment and project keys and returns to setup; its manage
+page shows the project and deployment, replaces the keys, or disconnects.
+Signal reads Langfuse with the read-only allowlist above.
+
 ## Supabase
 
 Connect Supabase from Settings, the agent or tag mode settings, or the
@@ -899,11 +1038,13 @@ Create a Vercel Integration with:
 - External installation URL initiated by Responder:
   `https://vercel.com/integrations/<VERCEL_INTEGRATION_SLUG>/new`
 - Redirect URL: `<public>/api/integrations/vercel/callback`
-- Read access for Projects, Deployments, Deployment Checks, Domains, Teams,
-  Logs, Security, and any other non-secret platform areas the investigation
-  agent should inspect
-- No write access except to Drains, which telemetry sources use, and no
-  environment-variable, token, secret, credential, or API-key scopes
+- Read access for Integration Configuration, Deployments, Projects, Teams,
+  and Domains. Deployments read covers runtime logs; Vercel has no separate
+  logs scope. Deployment Checks read is optional.
+- Read/Write access to Drains, which telemetry sources use. Leave the
+  deprecated Log Drains scope at None.
+- No other write access, and no environment-variable, protection-bypass,
+  token, secret, credential, or API-key scopes
 - Environment: `VERCEL_INTEGRATION_SLUG`, `VERCEL_CLIENT_ID`, and
   `VERCEL_CLIENT_SECRET`
 
@@ -925,6 +1066,17 @@ the automation editor. The run-scoped context broker at
 one MCP server per connection, so the installation token stays in the control
 plane. A run reaches every project the installation shares with Responder.
 
+Signal setup lists Vercel with the other telemetry sources. Connecting from
+there (`/api/integrations/vercel/start?mode=drains`) creates the
+installation's drains in the callback (see Telemetry sources), where the
+workspace can receive telemetry and the installation has none yet, so the
+error lines in your deployments' logs and traces become error issues that
+start Signal. If Vercel refuses, for example on a Hobby team or before the
+team accepts the Drains permission, the connection still completes and the
+manage page offers **Create drains**, which shows Vercel's reason. The
+callback logs `vercel_drains_after_connect` with the outcome. Signal
+investigations read the installation through the same two tools.
+
 ## AWS
 
 AWS is optional read-only context for investigations and automations. A
@@ -938,11 +1090,87 @@ deployment broker ARN and a unique external ID. It attaches AWS-managed
 regions. An explicit deny prevents the role from retrieving Secrets Manager
 values, SSM parameters, or decrypting KMS ciphertext. Responder obtains and
 automatically refreshes temporary credentials through STS; it never asks for or
-stores customer access keys. The managed AWS MCP client exposes tools explicitly
-annotated read-only, plus AWS's sandboxed script runner and task polling tools.
-The role's read-only policy and explicit secret-value denies remain the
-authorization boundary for script-runner API calls. This integration currently
-supports the commercial AWS partition (`arn:aws`) only.
+stores customer access keys.
+
+Every session Responder opens on the role carries session policies: the same
+`AIOpsAssistantPolicy` and an inline policy with the same secret-value denies.
+AWS gives a session only what both the role and its session policies allow, so
+a session stays read-only even when the role was later given more permissions.
+The inline policy holds only denies, because session policies add up and an
+allow in it would widen what the managed policy allows. Read permissions added
+to the role beyond `AIOpsAssistantPolicy` are not used.
+
+The managed AWS MCP client exposes tools explicitly annotated read-only, plus
+AWS's sandboxed script runner and task polling tools. AWS marks the script
+runner as able to write, because it can call any AWS API; the session policies
+are the authorization boundary for its API calls. Automation runs and readers
+of a workspace's provider context, which otherwise leave out tools that can
+write, both get it. This integration currently supports the commercial AWS
+partition (`arn:aws`) only.
+
+### CloudWatch Logs subscriptions
+
+Where the deployment sets `AWS_LOG_SUBSCRIPTION_PRINCIPAL_ARN`,
+`AWS_LOG_DESTINATION_NAME`, `AWS_LOG_DESTINATION_REGIONS`, and
+`AWS_CLOUDWATCH_LOGS_INGEST_TOKEN` (all four; without the token the API
+offers and applies no new subscriptions but still removes existing ones), the
+stack also creates
+`ResponderLogSubscriptionRole`. Its trust requires the log subscription broker
+and the same external ID. It allows `logs:PutAccountPolicy`,
+`logs:PutSubscriptionFilter`, `logs:DeleteAccountPolicy`, and
+`logs:DeleteSubscriptionFilter`, and denies the two subscription-filter
+actions on `log-group` resources. CloudWatch Logs checks an account policy's
+subscription-filter permission against the account, not a log group, so the
+role manages account-level subscription policies only and cannot add or
+remove a log group's own filters. CloudWatch Logs requires a type-specific
+permission for every other account policy type, so the role cannot change data
+protection, transformers, field indexes, or retention, and it reads no log
+data.
+
+Workspace owners and admins choose regions in the connection's "Telemetry from"
+row, on its manage page or in settings (`GET` and
+`PUT /api/integrations/aws/log-subscriptions/<id>`); adding or removing a
+region saves at once. For
+each region, the API assumes the role and creates one account-level
+subscription policy named `superlog-<region>` that sends error lines to the
+deployment's log destination in that region. Superlog owns the filter pattern
+(`awsLogSubscriptionFilterPattern`); changing it re-applies every active
+subscription. The API also keeps each destination's access policy limited to
+the AWS accounts that subscribe there, retries failed subscriptions every ten
+minutes (every minute for a region waiting for the stack update, and every
+20 seconds while its page is open), and deletes the policies when regions or
+the connection are removed.
+Only the API assumes this role; agents, the worker, and Signal never receive
+its credentials. An AWS account streams to one workspace. A stack created
+before the role existed gets it with one stack update. While the role cannot
+be assumed, its regions show "Waiting for the stack update" and the page offers
+**Update in AWS**. That link opens CloudFormation's update page for the stack,
+with the current template chosen (`awsStackUpdateConsoleUrl`; AWS does not
+document this console route, which was checked on 2026-11-09). The API finds
+the stack with the read-only role: in every commercial region, the stack whose
+`ExternalId` parameter is the connection's and whose state allows an update,
+which skips a failed earlier attempt left in `ROLLBACK_COMPLETE`. That search
+has its own request (`GET .../log-subscriptions/<id>/stack-update`), so the
+regions show at once; a found stack is remembered until the role works. When the API cannot find the stack, the link opens the
+stacks list in the registration region instead, and the customer selects the
+stack and replaces its template there. The shipped template leaves
+`LogSubscriptionPrincipalArn` empty: a deployment that fills it in the template
+it serves, as the hosted one does, spares customers from typing it, and other
+operators enter the broker ARN during the update. The page also offers the
+equivalent CLI command. Removing the AWS connection first deletes its
+policies; if a deletion fails, the connection stays and the API retries.
+
+AWS allows one account-level subscription policy per account and region. In a
+region that already has one, for example from another log forwarder, creating
+Superlog's fails and the page says so. Find out what sends logs through the
+existing policy before changing it: choose another region, or remove that
+policy only if nothing depends on it.
+
+The destination's Firehose stream delivers to
+`POST /api/ingest/aws/cloudwatch-logs` with the cell secret as its access key.
+The API finds the workspace from each record's owner and the region from its
+policy name, drops records without an active subscription, and forwards the
+rest to the collector, where error lines become error issues.
 
 AWS context does not receive native EventBridge or SNS webhooks. CloudWatch
 alarms can trigger an Agent when Amazon Q Developer in chat applications
@@ -968,6 +1196,17 @@ bucket and configure `AWS_INTEGRATION_TEMPLATE_BUCKET` and
 `AWS_INTEGRATION_TEMPLATE_REGION`. The control plane generates a short-lived
 presigned S3 URL for CloudFormation Quick Create. Without those values, the UI
 offers a pre-filled template as a file download for manual upload.
+
+Signal setup can connect AWS with one click, without asking for the account ID.
+One-click setup also needs the template bucket settings above, because Quick
+Create opens a presigned S3 URL. Set `AWS_INTEGRATION_REGISTRATION_TOPIC_ARN` to an SNS topic named
+`ResponderAwsRegistration` that any account may publish to, and subscribe
+`<public>/api/integrations/aws/registrations` to it over HTTPS. Quick Create then
+opens in the topic's region, and the stack's custom resource reports its account
+through the topic. The endpoint checks the SNS signature and answers
+CloudFormation; the connection completes only after Responder assumes the new
+role. Without the topic, one-click setup is unavailable and the account ID flow
+still works.
 
 Self-hosted deployments must also set `AWS_INTEGRATION_PRINCIPAL_ARN` to a
 stable broker role that the runtime can assume. The broker must allow
@@ -1029,7 +1268,11 @@ separate integration boundary.
 ## Telemetry sources
 
 Workspaces with the telemetry capability open **Add telemetry** from the
-telemetry Overview page to send logs, traces and metrics. Every option needs a cell with a collector
+telemetry Overview page to send logs, traces and metrics. Signal workspaces
+set up OpenTelemetry from Signal setup, and the AWS and Google Cloud sources
+from the manage page of a connected AWS account or Google Cloud project. The
+source routes (`/api/telemetry/sources`) accept either capability. Every
+option needs a cell with a collector
 (`TELEMETRY_COLLECTOR_URL`).
 
 - **OpenTelemetry**: create an ingest key and paste the generated prompt into a
@@ -1087,6 +1330,85 @@ telemetry Overview page to send logs, traces and metrics. Every option needs a c
 
   The worker reads their metrics, not their logs. Without both variables these
   sources are not read. They give investigations no Google Cloud context.
+- **Railway**: choose environments of a connected Railway account. A connection
+  shows its environments in a "Telemetry from" row in Settings, on its Signal
+  manage page, and under **Add telemetry** (`GET
+  /api/telemetry/sources/railway/<connection>`; `POST
+  /api/telemetry/sources/railway` with `integrationAccountId` and
+  `environmentId`). Pull request environments are not offered. The worker
+  reads each environment's runtime logs every minute through Railway's
+  `environmentLogs` query with the connection's OAuth token. Read-only access
+  is enough; an environment chosen on a redeploy connection is read with that
+  connection's token, and the reader only reads. It refreshes the token under the connection's credential
+  lease when it has less than five minutes left. Reads stop 20 seconds behind
+  the present, start five minutes back for a new environment, and skip ahead
+  when more than an hour behind. A window holds up to 10,000 logs a minute;
+  beyond that its oldest logs are skipped and the worker logs
+  `railway_telemetry_pulled` with `truncated`. Railway keeps each line as its
+  own log and marks lines written to stderr as errors, so the worker joins
+  the lines of one stack trace from the same replica into one log, records a
+  Node error's type, message and stack as exception attributes, and gives a
+  stderr line the level it names at its start (`INFO:`, `[WARN]`, or logfmt
+  `level=`). Logs carry the Railway service name as `service.name` and the
+  environment as `deployment.environment.name`. Removing the Railway
+  connection removes its sources.
+- **Render**: on its Signal setup manage page, choose services, or whole
+  workspaces, among the first 50 workspaces a connected Render API key
+  reaches (`GET /api/telemetry/sources/render/<connection>`; `POST
+  /api/telemetry/sources/render` with `integrationAccountId` and
+  `resourceId`, a service or workspace ID). A workspace source reads every
+  running service in it, including services added later; a service with a
+  source of its own belongs to that source. Every minute the worker lists each
+  workspace's services and reads their logs through Render's logs API
+  (`GET /v1/logs`, forward, 100 lines a page), one read per workspace and
+  region, as Render requires, in batches of up to 50 services. Render allows
+  30 log requests a minute per user, so one pass spends at most 24 pages per
+  connection, split across its reads, and starts at a different read each
+  minute when there are more reads than pages. A pass that runs out keeps the
+  pages it read and the next continues there, and the worker logs
+  `render_telemetry_pulled` with `behind`. The same key connected in several
+  workspaces has a budget in each; Render's `rate limit exceeded` then slows
+  the reads as below. When Render
+  answers `rate limit exceeded` or `log retrieval is currently unavailable`,
+  the pass keeps what it read, stops reading with that key, and tries again
+  next minute without marking the source failed. Each service keeps its own
+  cursor: a time and the IDs of up to 1,000 lines at that time, so a line is
+  not sent twice. Delivery is at least once: when ingest refuses part of a
+  read, the whole read is sent again. A service that gets a source of its own
+  takes its workspace source's cursor, and the workspace source keeps that
+  cursor moving for when the service's source is removed. A service with a
+  source of its own under another Render connection is left to that source,
+  but its cursor is not handed over between connections. Reads stop 20 seconds behind the present, start five minutes back for
+  a new service, and skip ahead when more than an hour behind
+  (`truncated`). Build logs are left out. Lines of one stack trace from the
+  same instance join into one log, as for Railway, and request logs keep their
+  method, path, and status as `http.request.method`, `url.path`, and
+  `http.response.status_code`, so a request that failed with a server error
+  becomes an error issue. Logs carry the Render service name as
+  `service.name` and its region as `cloud.region`. A refused key marks every
+  source of the connection failed until it is connected again. Postgres and
+  Key Value logs are not read. Removing the Render connection removes its
+  sources.
+- **PostHog**: choose projects of a connected PostHog account on its Signal
+  manage page (`GET /api/telemetry/sources/posthog/<connection>`; `POST
+  /api/telemetry/sources/posthog` with `integrationAccountId` and
+  `projectId`). The list holds the projects of the account's current
+  organization and of its other organizations the token can read. Every
+  minute the worker reads the project's `error` and `fatal` lines through
+  PostHog's logs API (`POST /api/projects/<id>/logs/query/`) with the
+  connection's OAuth token, which needs `logs:read`. Lines below error level
+  stay in PostHog, where investigations read them with the PostHog tools. The
+  token works only in the account's home region, so the source keeps the
+  host (`us.posthog.com` or `eu.posthog.com`) that answered `/api/users/@me/`.
+  The worker refreshes the token under the connection's credential lease when
+  it has less than five minutes left. Reads stop one minute behind the
+  present, start five minutes back for a new project, and skip ahead when
+  more than an hour behind. A window holds up to 10,000 error lines; beyond
+  that its oldest are skipped and the worker logs `posthog_telemetry_pulled`
+  with `truncated`. Lines keep their attributes and resource; PostHog's
+  base64 trace and span IDs become hex. A project without error lines still
+  counts as receiving while it has any log line in the last ten minutes,
+  checked every ten minutes. Removing the PostHog connection removes its sources.
 - **Vercel**: choose a connected installation. Responder creates a trace drain
   that sends OTLP to `<cell>/api/ingest/v1/traces` and a log drain that sends
   NDJSON to `<cell>/api/ingest/vercel/logs`, both for the projects the
@@ -1106,8 +1428,9 @@ value once, with the OpenTelemetry SDK settings for it.
 ## Error issues
 
 The worker groups a telemetry workspace's exceptions into error issues by
-fingerprint. An exception is a span event named `exception` or a log at ERROR
-severity or above. The fingerprint is the exception type, without its module, and the top five
+fingerprint. An exception is a span event named `exception`, a log at ERROR
+severity or above, or a request log line that records a server error (see
+below). The fingerprint is the exception type, without its module, and the top five
 frames of the application's own code. When the stack has none of the
 application's code, the message takes the frames' place, with URLs, paths,
 IDs, generated codes, numbers and timestamps replaced. A frame is its function
@@ -1122,6 +1445,25 @@ normalized body. Fingerprints start with the algorithm version
 (`v3:`). An occurrence whose fingerprint has no issue takes over the issue its
 `v2:` or `v1:` fingerprint named, so the change of algorithm opens no known error again
 as new.
+
+A request that fails with a server error often leaves no exception: only a
+request log line with the status among its fields. A log below ERROR is an
+error issue too when it has a status from 500 to 599 in
+`http.response.status_code`, `http.status_code`, `status_code`, `statusCode`,
+`status` or `code`, and a route in `http.route`, `url.path`, `http.target`,
+`route`, `endpoint`, `path` or `url`. Its fingerprint is its service, status,
+route and error text, not its body: the route in lower case without origin,
+query or the segments that identify a record, and the error text from
+`error.message`, `error`, `message`, `msg`, `response` or `response.body`,
+with IDs and numbers replaced. A field that holds a JSON body gives the text
+of its `message`, `error`, `detail` or `title` key, in that order; any other
+field gives its first line. A page of HTML and a field that is only `true`,
+`false` or `null` are passed over. The issue's title is the status, that route and
+the newest occurrence's error text as it was logged, such as
+`HTTP 500 /orders/<id>: upstream timed out after 30000ms`.
+ClickHouse's view over the logs must let these lines into
+`otel_issue_candidates`; with a view that passes only ERROR and above, nothing
+changes.
 
 ### Source maps
 

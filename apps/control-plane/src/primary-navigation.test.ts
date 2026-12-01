@@ -178,3 +178,55 @@ describe("newWorkspacePath", () => {
     expect(newWorkspacePath(null)).toBe("/app");
   });
 });
+
+describe("Signal home", () => {
+  it("opens Signal's home, which chooses findings or setup", () => {
+    expect(homePath(["signal"])).toBe("/signal");
+    expect(homePath(["signal", "automations"])).toBe("/signal");
+    expect(homePath(["automations"])).not.toBe("/signal");
+  });
+});
+
+describe("Signal navigation", () => {
+  it("shows only setup and settings until setup is complete", () => {
+    expect(primaryNavigation({ automations: false, simplified: false, signal: true, signalSetupComplete: false })
+      .map((item) => item.label)).toEqual(["Setup", "Settings"]);
+    expect(primaryNavigation({ automations: false, simplified: false, signal: true, signalSetupComplete: true })
+      .map((item) => item.label)).toEqual(["Findings", "Usage", "Setup", "Settings"]);
+    expect(primaryNavigation({ automations: false, simplified: false, signal: true })
+      .map((item) => item.label)).toEqual(["Findings", "Usage", "Setup", "Settings"]);
+  });
+
+  it("lists automations under their own group in a workspace that also has them", () => {
+    const navigation = primaryNavigation({ automations: true, simplified: true, signal: true, signalSetupComplete: true });
+    expect(navigation.map((item) => item.label))
+      .toEqual(["Findings", "Usage", "Setup", "Automations", "Skills", "Memory", "PRs", "Settings"]);
+    expect(navigationBlocks(navigation).map((block) => block.group)).toEqual(["Signal", "Automation", "Workspace"]);
+  });
+
+  it("lists telemetry pages in a workspace that also has telemetry", () => {
+    const navigation = primaryNavigation({
+      alerts: true,
+      automations: true,
+      dashboards: true,
+      signal: true,
+      signalSetupComplete: true,
+      simplified: true,
+      telemetry: true,
+    });
+    expect(navigation.map((item) => item.label)).toEqual([
+      "Findings", "Usage", "Setup",
+      "Automations", "Skills", "Memory", "PRs",
+      "Overview", "Dashboards", "Logs", "Metrics", "Traces",
+      "Errors", "Alerts", "Synthetics",
+      "Settings",
+    ]);
+    expect(navigationBlocks(navigation).map((block) => block.group))
+      .toEqual(["Signal", "Automation", "Explore", "Detect", "Workspace"]);
+  });
+
+  it("keeps automations reachable while Signal setup is unfinished", () => {
+    expect(primaryNavigation({ automations: true, simplified: true, signal: true, signalSetupComplete: false })
+      .map((item) => item.label)).toEqual(["Setup", "Automations", "Skills", "Memory", "PRs", "Settings"]);
+  });
+});

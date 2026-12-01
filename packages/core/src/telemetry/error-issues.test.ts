@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type { TelemetryClient } from "./client.js";
 import {
   type ErrorCandidate,
+  errorCandidates,
   errorCandidateSettleMs,
   errorCandidateWindow,
   errorCandidateWindowMs,
@@ -254,6 +256,32 @@ describe("error candidate cursor", () => {
   });
 });
 
+describe("errorCandidates", () => {
+  // ClickHouse skips no granules for the tuple comparison, so without a plain
+  // bound each pass reads the whole projection and times out.
+  it("bounds discovered_at below with a plain comparison", async () => {
+    const calls: { params: Record<string, unknown>; query: string }[] = [];
+    const client = {
+      query: async ({ query, query_params }: { query: string; query_params: Record<string, unknown> }) => {
+        calls.push({ params: query_params, query });
+        return { json: async () => [] };
+      },
+    } as unknown as TelemetryClient;
+    const discoveredAt = new Date("2026-11-20T09:58:40.671Z");
+
+    await errorCandidates(client, {
+      kind: "log",
+      limit: 500,
+      organizationIds: [organizationId],
+      warningOrganizationIds: [],
+      window: { cursor: { candidateId: zeroCandidateId, discoveredAt }, until: new Date(discoveredAt.getTime() + 60_000) },
+    });
+
+    expect(calls[0]!.query).toContain("discovered_at >= fromUnixTimestamp64Milli({fromMs:Int64}, 'UTC')");
+    expect(calls[0]!.params.fromMs).toBe(discoveredAt.getTime());
+  });
+});
+
 describe("groupErrorCandidates with a Python traceback as the log body", () => {
   it("titles the issue with the exception and keeps the traceback as the stack", () => {
     const body = [
@@ -271,5 +299,259 @@ describe("groupErrorCandidates with a Python traceback as the log body", () => {
       topFrame: "compute_total@app/billing/totals.py",
     });
     expect(issue?.sample.stacktrace).toBe(body);
+  });
+});
+
+describe("groupErrorCandidates with a JSON log line as the body", () => {
+  function jsonLog(fields: Record<string, unknown>, overrides: Partial<ErrorCandidate> = {}): ErrorCandidate {
+    return candidate({
+      attrs: {},
+      body: JSON.stringify(fields),
+      exception_message: "",
+      exception_stacktrace: "",
+      exception_type: "",
+      kind: "log",
+      severity: "ERROR",
+      severity_number: 17,
+      ...overrides,
+    });
+  }
+  const jsStack = [
+    "Error: Slack refused the alert: channel_not_found",
+    "    at postAlert (/var/task/.next/server/app/api/cron/waitlist/route.js:20:831)",
+    "    at async sweep (/var/task/.next/server/app/api/cron/waitlist/route.js:20:1504)",
+  ].join("\n");
+
+  it("groups lines by their message, not by the fields every line shares", () => {
+    const line = (message: string, pid: number, time: string) =>
+      jsonLog({ hostname: `169.254.0.${pid}`, level: "error", message, pid, time });
+    const issues = groupErrorCandidates([
+      line("[Billing] Could not renew the subscription", 15, "2026-11-26T08:35:47.043Z"),
+      line("[Billing] Could not renew the subscription", 17, "2026-11-26T08:40:47.043Z"),
+      line("[Mailer] Template is missing", 15, "2026-11-26T08:35:47.043Z"),
+    ]);
+
+    expect(issues).toHaveLength(2);
+    expect(issues.map((issue) => [issue.title, issue.eventCount])).toEqual(expect.arrayContaining([
+      ["ERROR: [Billing] Could not renew the subscription", 2],
+      ["ERROR: [Mailer] Template is missing", 1],
+    ]));
+  });
+
+  it("groups and titles a line with an error object by its error and stack", () => {
+    const [issue] = groupErrorCandidates([
+      jsonLog({
+        error: { message: "Slack refused the alert: channel_not_found", stack: jsStack, type: "Error" },
+        level: "error",
+        message: "[Waitlist] Could not post the alert",
+        time: "2026-11-26T08:35:47.043Z",
+      }),
+    ]);
+
+    expect(issue).toMatchObject({
+      exceptionType: "Error",
+      title: "Error: Slack refused the alert: channel_not_found",
+      topFrame: expect.stringContaining("postAlert"),
+    });
+    expect(issue?.sample.stacktrace).toBe(jsStack);
+  });
+
+  it("reads an error given as text with the stack beside it", () => {
+    const stackText = "ContextError: No phone found for ID 1380056205193146\n    at resolve (/var/task/.next/server/app/api/whatsapp/route.js:1:24189)";
+    const [issue] = groupErrorCandidates([
+      jsonLog({ error: "No phone found for ID 1380056205193146", level: "error", message: "Failed to process message (log_id: 1)", stack: stackText }),
+    ]);
+
+    expect(issue).toMatchObject({
+      exceptionType: "ContextError",
+      title: "ContextError: No phone found for ID 1380056205193146",
+      topFrame: expect.stringContaining("resolve"),
+    });
+    expect(issue?.sample.stacktrace).toBe(stackText);
+  });
+
+  it("leaves a body that is not a JSON object as it is", () => {
+    const [plain] = groupErrorCandidates([jsonLog({}, { body: "{not json" })]);
+    const [empty] = groupErrorCandidates([jsonLog({ level: "error", pid: 15 })]);
+
+    expect(plain?.title).toBe("ERROR: {not json");
+    expect(empty?.title).toBe('ERROR: {"level":"error","pid":15}');
+  });
+});
+
+describe("groupErrorCandidates with a failed request log", () => {
+  // A request log line below error level whose fields say the request
+  // failed with a server error.
+  function request(attrs: Record<string, string>, overrides: Partial<ErrorCandidate> = {}): ErrorCandidate {
+    return candidate({
+      attrs,
+      body: JSON.stringify({ type: "rest", timestamp: "2026-01-05T09:00:00.000Z", token: "test-token-0001", ...attrs }),
+      exception_message: "",
+      exception_stacktrace: "",
+      exception_type: "",
+      kind: "log",
+      severity: "",
+      severity_number: 0,
+      span_name: "",
+      ...overrides,
+    });
+  }
+  const warehouse = '{"type":{"code":500,"description":"Internal Server Error"},"message":"Could not reach the warehouse"}';
+
+  it("makes one issue of requests that failed the same way, whatever the rest of the line says", () => {
+    const groups = groupErrorCandidates([
+      request({ code: "500", endpoint: "data", response: warehouse, qid: "q-0001", ip: "203.0.113.7" }),
+      request({ code: "500", endpoint: "data", response: warehouse, qid: "q-0002", key: "00000000-0000-4000-8000-000000000001" }),
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({
+      eventCount: 2,
+      exceptionType: "HTTP 500",
+      frames: [],
+      kind: "log",
+      message: "HTTP 500 data: Could not reach the warehouse",
+      previousFingerprints: [],
+      title: "HTTP 500 data: Could not reach the warehouse",
+      topFrame: null,
+    });
+    expect(groups[0]!.sample.attributes).toMatchObject({ endpoint: "data", qid: "q-0002" });
+  });
+
+  it("keeps routes, statuses, services, and error texts apart", () => {
+    const fingerprints = groupErrorCandidates([
+      request({ code: "500", endpoint: "data", response: warehouse }),
+      request({ code: "500", endpoint: "data", response: "Internal Server Error" }),
+      request({ code: "502", endpoint: "data", response: warehouse }),
+      request({ code: "500", endpoint: "summary", response: warehouse }),
+      // Routes that are paths stay distinct.
+      request({ code: "500", endpoint: "/query", response: warehouse }),
+      request({ code: "500", endpoint: "/export", response: warehouse }),
+      request({ code: "500", endpoint: "data", response: warehouse }, { service: "plugins" }),
+    ]).map((group) => group.fingerprint);
+    expect(new Set(fingerprints).size).toBe(7);
+  });
+
+  it("reads the standard attribute names and ignores the identifiers in a path", () => {
+    const groups = groupErrorCandidates([
+      request({ "http.response.status_code": "503", "url.path": "/users/4812/orders/550e8400-e29b-41d4-a716-446655440000?page=2", "error.message": "upstream timed out after 30000ms" }),
+      request({ "http.status_code": "503", "http.target": "/users/77/orders/0b3a7c11-1111-4222-8333-944455556666", error: "upstream timed out after 12ms" }),
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.title).toBe("HTTP 503 /users/<id>/orders/<id>: upstream timed out after 12ms");
+  });
+
+  it("titles the issue with one line", () => {
+    const [group] = groupErrorCandidates([request({ code: "500", endpoint: "data\n/extra", message: "upstream timed out" })]);
+    expect(group?.title).toBe("HTTP 500 data");
+  });
+
+  it("finds the status among several fields that could hold it", () => {
+    const [group] = groupErrorCandidates([request({ status: "error", code: "502", endpoint: "data" })]);
+    expect(group?.title).toBe("HTTP 502 data");
+  });
+
+  it("finds the error text in a response body, or goes without one", () => {
+    const title = (attrs: Record<string, string>) => groupErrorCandidates([request({ code: "500", endpoint: "data", ...attrs })])[0]!.title;
+    expect(title({ response: '{\n  "type": {\n    "code": 500\n  },\n  "message": "An unexpected error occurred."\n}' })).toBe("HTTP 500 data: An unexpected error occurred.");
+    expect(title({ response: '{"error":"Member not found"}' })).toBe("HTTP 500 data: Member not found");
+    expect(title({ response: "Internal Server Error\nat handler" })).toBe("HTTP 500 data: Internal Server Error");
+    expect(title({ response: '{\r\n  "type": "https://tools.ietf.org/html/rfc9110#section-15.6.1",\r\n  "title": "An error occurred while processing your request.",\r\n  "status": 500,\r\n  "detail": null\r\n}' }))
+      .toBe("HTTP 500 data: An error occurred while processing your request.");
+    expect(title({ response: '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN"><html><body>504 Gateway Time-out</body></html>' })).toBe("HTTP 500 data");
+    expect(title({ response: '{"error":null}' })).toBe("HTTP 500 data");
+    // A plain message may start with a bracket.
+    expect(title({ message: "[worker] upstream timed out" })).toBe("HTTP 500 data: [worker] upstream timed out");
+    // A field that only says there was an error is passed over.
+    expect(title({ error: "true", message: "upstream timed out" })).toBe("HTTP 500 data: upstream timed out");
+    // Escapes in a JSON string are read, and only its first line is the text.
+    expect(title({ response: '{"message":"caf\\u00e9 \\"closed\\"\\n    at handler (/app/routes.js:12:3)"}' })).toBe('HTTP 500 data: café "closed"');
+    expect(title({})).toBe("HTTP 500 data");
+  });
+
+  it("leaves a line at error level to its own message", () => {
+    const [group] = groupErrorCandidates([
+      request({ code: "500", endpoint: "data" }, { body: "Query failed: connection reset", severity: "ERROR", severity_number: 17 }),
+    ]);
+    expect(group).toMatchObject({ exceptionType: "ERROR", title: "ERROR: Query failed: connection reset" });
+    expect(group!.previousFingerprints).toHaveLength(2);
+  });
+
+  it("keeps a log that says it is an error only in its severity text", () => {
+    const [group] = groupErrorCandidates([
+      request({ code: "200", endpoint: "data" }, { body: "Query failed: connection reset", severity: "error", severity_number: 0 }),
+    ]);
+    expect(group).toMatchObject({ exceptionType: "error", title: "error: Query failed: connection reset" });
+  });
+
+  it("drops a line below error level that is not a failed request", () => {
+    expect(groupErrorCandidates([
+      // A client error, a status without a route, and a number that is not a status.
+      request({ code: "404", endpoint: "data" }),
+      request({ code: "500" }),
+      request({ duration: "512", endpoint: "data" }),
+      request({ code: "5000", endpoint: "data" }),
+    ])).toEqual([]);
+  });
+});
+
+describe("groupErrorCandidates with warnings", () => {
+  const otherOrganizationId = "5c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
+  const warnings = new Set([organizationId]);
+  function warning(body: string, overrides: Partial<ErrorCandidate> = {}): ErrorCandidate {
+    return candidate({
+      attrs: { "code.file.path": "/app/analyze_tender.py", "code.line.number": "6396" },
+      body,
+      exception_message: "",
+      exception_stacktrace: "",
+      exception_type: "",
+      kind: "log",
+      severity: "WARN",
+      severity_number: 13,
+      span_name: "",
+      ...overrides,
+    });
+  }
+  const refusal = "[company 776] Phase1 extraction 2/2 raised exception: Error code: 400 - invalid_prompt";
+
+  it("makes a warning an issue of its own in a workspace that asked for it", () => {
+    const groups = groupErrorCandidates([
+      warning(refusal),
+      warning("[company 63] Phase1 extraction 2/2 raised exception: Error code: 400 - invalid_prompt"),
+    ], { warningOrganizationIds: warnings });
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({
+      eventCount: 2,
+      exceptionType: "WARN",
+      kind: "log",
+      organizationId,
+      title: "WARN: [company 63] Phase1 extraction 2/2 raised exception: Error code: 400 - invalid_prompt",
+    });
+    expect(groups[0]!.sample.severity).toBe("WARN");
+  });
+
+  it("drops the warnings of every other workspace", () => {
+    expect(groupErrorCandidates([warning(refusal, { project_id: otherOrganizationId })], { warningOrganizationIds: warnings })).toEqual([]);
+    expect(groupErrorCandidates([warning(refusal)])).toEqual([]);
+  });
+
+  it("knows a warning by its severity text when a source sets no number", () => {
+    const [group] = groupErrorCandidates([warning(refusal, { severity: "warning", severity_number: 0 })], { warningOrganizationIds: warnings });
+    expect(group?.exceptionType).toBe("warning");
+  });
+
+  it("keeps lines below warning level out", () => {
+    expect(groupErrorCandidates([
+      warning("Tender 1480219 analyzed", { severity: "INFO", severity_number: 9 }),
+      warning("retrying", { severity: "DEBUG", severity_number: 5 }),
+    ], { warningOrganizationIds: warnings })).toEqual([]);
+  });
+
+  it("still groups a warning that is a failed request by its request, in any workspace", () => {
+    for (const project_id of [organizationId, otherOrganizationId]) {
+      const [group] = groupErrorCandidates([
+        warning("request failed", { attrs: { code: "502", endpoint: "data" }, project_id }),
+      ], { warningOrganizationIds: warnings });
+      expect(group).toMatchObject({ organizationId: project_id, title: "HTTP 502 data" });
+    }
   });
 });

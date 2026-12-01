@@ -11,6 +11,9 @@ export type NavigationSection =
   | "memory"
   | "metrics"
   | "pull-requests"
+  | "signal-setup"
+  | "signal-findings"
+  | "signal-usage"
   | "scans"
   | "settings"
   | "skills"
@@ -20,7 +23,7 @@ export type NavigationSection =
   | "telemetry-overview"
   | "traces";
 
-export type NavigationGroup = "Automation" | "Detect" | "Explore";
+export type NavigationGroup = "Automation" | "Detect" | "Explore" | "Signal" | "Workspace";
 
 export interface NavigationItem {
   // Pages within the section, listed under it while it is open.
@@ -39,6 +42,9 @@ interface NavigationOptions {
   // Shown only with telemetry.
   dashboards?: boolean;
   simplified: boolean;
+  signal?: boolean;
+  // False until a Signal workspace finishes setup; it then sees only setup.
+  signalSetupComplete?: boolean;
   telemetry?: boolean;
 }
 
@@ -47,7 +53,7 @@ interface NavigationOptions {
 // With telemetry the sidebar groups automation and telemetry pages under
 // labels, and lists the remaining product areas above them.
 export function primaryNavigation(options: NavigationOptions): NavigationItem[] {
-  const grouped = Boolean(options.telemetry);
+  const grouped = Boolean(options.telemetry || options.signal);
   const inGroup = (group: NavigationGroup, items: NavigationItem[]) =>
     grouped ? items.map((item) => ({ ...item, group })) : items;
   // Skills and memory extend automations and pull requests come from their
@@ -89,6 +95,18 @@ export function primaryNavigation(options: NavigationOptions): NavigationItem[] 
         ]),
       ]
     : [];
+  // A Signal workspace that also has automations or telemetry lists them
+  // below Signal.
+  if (options.signal) return [
+    ...(options.signalSetupComplete === false ? [] : [
+      { group: "Signal" as const, label: "Findings", section: "signal-findings" as const, to: "/signal/findings" },
+      { group: "Signal" as const, label: "Usage", section: "signal-usage" as const, to: "/signal/usage" },
+    ]),
+    { group: "Signal", label: "Setup", section: "signal-setup", to: "/signal/setup" },
+    ...automations,
+    ...telemetry,
+    { group: "Workspace", label: "Settings", section: "settings", to: "/settings/workspace" },
+  ];
   if (options.simplified) {
     const sidebarSettings = settingsInSidebar(options);
     return [
@@ -132,8 +150,8 @@ export function navigationBlocks(
 
 // Simplified navigation gives integrations and tag mode their own sidebar
 // entries. With telemetry they stay settings tabs.
-export function settingsInSidebar(options: Pick<NavigationOptions, "simplified" | "telemetry">): boolean {
-  return options.simplified && !options.telemetry;
+export function settingsInSidebar(options: Pick<NavigationOptions, "simplified" | "telemetry" | "signal">): boolean {
+  return !options.signal && options.simplified && !options.telemetry;
 }
 
 // Integrations and tag mode highlight settings while they are settings tabs.
@@ -148,6 +166,8 @@ export function activeNavigationSection(
 
 // Where the application opens for a signed-in member: the first sidebar entry.
 export function homePath(capabilities: readonly string[]): string {
+  // Signal's home opens findings once Signal is on, and setup until then.
+  if (capabilities.includes("signal")) return "/signal";
   return primaryNavigation(navigationOptions(capabilities))[0].to;
 }
 
@@ -156,6 +176,7 @@ export function navigationOptions(capabilities: readonly string[]): NavigationOp
     alerts: capabilities.includes("alerts"),
     automations: capabilities.includes("automations"),
     dashboards: capabilities.includes("dashboards"),
+    signal: capabilities.includes("signal"),
     simplified: capabilities.includes("simplified_navigation"),
     telemetry: capabilities.includes("telemetry"),
   };
@@ -167,5 +188,6 @@ export function navigationOptions(capabilities: readonly string[]): NavigationOp
 // chooses later.
 export function newWorkspacePath(capabilities: readonly string[] | null): string {
   if (!capabilities) return "/app";
+  if (capabilities.includes("signal")) return "/signal/setup";
   return capabilities.includes("automations") ? "/onboarding/code" : "/agents/new";
 }

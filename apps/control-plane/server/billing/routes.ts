@@ -20,7 +20,7 @@ import {
 import { sandboxTimeIsBilled } from "../../../../packages/core/src/billing/usage-charges.js";
 import { organizationHasCapability } from "../../../../packages/core/src/db/organization-capabilities.js";
 import { Hono } from "hono";
-import { invitationsNeedTeamPlan } from "./invitations.js";
+import { invitationsNeedTeamPlan, workspaceSeats } from "./invitations.js";
 import { createRateLimiter } from "../rate-limit.js";
 import { getActiveTenant, type ActiveTenantResult } from "../tenant.js";
 
@@ -133,6 +133,10 @@ const billingRequests = createRateLimiter({
   windowMs: 60_000,
 });
 
+function isWorkspaceAdmin(role: string): boolean {
+  return role.split(",").some((value) => ["owner", "admin"].includes(value.trim()));
+}
+
 export const billingRoutes = new Hono<{ Variables: { tenant: ActiveTenant } }>()
   .use("*", async function billingAccess(context, next) {
     const tenant = await getActiveTenant(context.req.raw.headers);
@@ -158,12 +162,37 @@ export const billingRoutes = new Hono<{ Variables: { tenant: ActiveTenant } }>()
     context.set("tenant", tenant);
     await next();
   })
+  // Every member can see billing. Only owners and admins can start a
+  // checkout, change or cancel the plan, or open the payment portal.
+  .use("*", async function billingChanges(context, next) {
+    if (!["GET", "HEAD"].includes(context.req.method) && !isWorkspaceAdmin(context.get("tenant").role)) {
+      return context.json({ error: "Only workspace owners and admins can change billing" }, 403);
+    }
+    await next();
+  })
   .get("/", async (context) => {
     try {
       return context.json(await cachedBillingSummary(context.get("tenant")));
     } catch (error) {
       console.error("Unable to load billing summary", error);
       return context.json({ error: "Unable to load billing" }, 502);
+    }
+  })
+  // Whether the workspace needs Team to invite teammates, and the plan to
+  // offer. Read when the members page opens, so the offer shows before an
+  // invitation is refused. A failure shows the invite form, as the
+  // invitation check then allows it.
+  .get("/seats", async (context) => {
+    const { organizationId } = context.get("tenant");
+    try {
+      return context.json(await workspaceSeats(organizationId));
+    } catch (error) {
+      console.error(JSON.stringify({
+        errorCode: error instanceof Error ? error.constructor.name : "unknown",
+        event: "workspace_seats_failed",
+        organizationId,
+      }));
+      return context.json({ needsTeamPlan: false, extensionOffer: null });
     }
   })
   .get("/usage", async (context) => {

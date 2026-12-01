@@ -1,4 +1,4 @@
-import { EnvelopeIcon } from "@phosphor-icons/react";
+import { CopyIcon, EnvelopeIcon } from "@phosphor-icons/react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { authErrorCode } from "../auth-error-code";
@@ -8,11 +8,18 @@ import { SettingsHeading } from "../components/settings-heading";
 import { MemberListSkeleton } from "../components/screen-skeletons";
 import { SelectField, Switch, TextAreaField, type SelectOption } from "../design-system";
 import { useDocumentTitle } from "../use-document-title";
+import { useOrganizationCapabilities } from "../organization-capabilities";
+import { startSignalCheckout } from "../signal/model";
+import { handoffLabel, handoffTargets, type HandoffTarget } from "@responder/core/ide-handoff";
+import { codingAgentMarks } from "../coding-agent-marks";
 import {
+  extensionTeamPlanDescription,
   teamPlanDescription,
   teamPlanRequiredCode,
   teammatePlan,
+  type ExtensionTeamPlan,
   type TeamPlan,
+  type WorkspaceSeats,
 } from "./workspace-settings-presentation";
 
 type WorkspaceRole = "admin" | "member";
@@ -72,11 +79,16 @@ function invitationUrl(invitationId: string): string {
 
 interface WorkspaceBilling {
   automations: { plans: TeamPlan[] } | null;
-  invitationsNeedTeamPlan?: boolean;
+}
+
+async function fetchWorkspaceSeats(): Promise<WorkspaceSeats | null> {
+  const response = await fetch("/api/billing/seats");
+  return response.ok ? ((await response.json()) as WorkspaceSeats) : null;
 }
 
 export function WorkspaceSettingsPage() {
   useDocumentTitle("Workspace settings");
+  const signal = useOrganizationCapabilities().includes("signal");
   const session = authClient.useSession();
   const organization = authClient.useActiveOrganization();
   const activeMember = authClient.useActiveMember();
@@ -91,29 +103,81 @@ export function WorkspaceSettingsPage() {
     useState<WorkspaceRole>("member");
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  // Back from checkout for Team, with the plan that lets it invite.
+  const [returningFromCheckout] = useState(
+    () => new URLSearchParams(window.location.search).get("checkout") === "success",
+  );
+  const [notice, setNotice] = useState<string | null>(() =>
+    returningFromCheckout ? "Thanks for upgrading. You can invite your teammates now." : null,
+  );
   const [latestInvitation, setLatestInvitation] = useState<string | null>(null);
   const [needsTeamPlan, setNeedsTeamPlan] = useState(false);
   const [teamPlan, setTeamPlan] = useState<TeamPlan | null>(null);
+  const [extensionTeamPlan, setExtensionTeamPlan] = useState<ExtensionTeamPlan | null>(null);
+  const [upgrading, setUpgrading] = useState(false);
+
+  function showSeats(seats: WorkspaceSeats) {
+    setNeedsTeamPlan(seats.needsTeamPlan);
+    setExtensionTeamPlan(seats.extensionOffer);
+  }
 
   useEffect(() => {
     if (!isAdmin || !organizationId) return;
     let active = true;
-    // Without the billing summary the form stays, and a refused invitation
-    // still offers Team.
-    void fetch("/api/billing")
-      .then(async (response) =>
-        response.ok ? ((await response.json()) as WorkspaceBilling) : null)
-      .then((billing) => {
-        if (!active || !billing) return;
-        setNeedsTeamPlan(billing.invitationsNeedTeamPlan === true);
-        setTeamPlan(teammatePlan(billing));
-      })
-      .catch(() => undefined);
+    // Back from checkout, the new plan can take a few seconds to reach
+    // billing, so seats are read again until it does.
+    const returning = returningFromCheckout;
+    if (returning) window.history.replaceState(null, "", window.location.pathname);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Without an answer the form stays, and a refused invitation still
+    // offers Team.
+    const readSeats = (attemptsLeft: number) => {
+      void fetchWorkspaceSeats()
+        .then((seats) => {
+          if (!active || !seats) return;
+          showSeats(seats);
+          if (returning && seats.needsTeamPlan && attemptsLeft > 0) {
+            timer = setTimeout(() => readSeats(attemptsLeft - 1), 2_000);
+          }
+        })
+        .catch(() => undefined);
+    };
+    readSeats(returning ? 5 : 0);
+    // Signal workspaces have no automation plans to offer.
+    if (!signal) {
+      void fetch("/api/billing")
+        .then(async (response) =>
+          response.ok ? ((await response.json()) as WorkspaceBilling) : null)
+        .then((billing) => {
+          if (active && billing) setTeamPlan(teammatePlan(billing));
+        })
+        .catch(() => undefined);
+    }
     return () => {
       active = false;
+      clearTimeout(timer);
     };
-  }, [isAdmin, organizationId]);
+  }, [signal, isAdmin, organizationId, returningFromCheckout]);
+
+  // Starts checkout for the extension's Team plan, which returns here.
+  async function upgradeToExtensionTeam(plan: ExtensionTeamPlan) {
+    setError(null);
+    setUpgrading(true);
+    try {
+      const { url } = await startSignalCheckout(plan.planId, "/settings/workspace");
+      if (url) {
+        window.location.assign(url);
+        return;
+      }
+      // The plan changed without a payment page.
+      const seats = await fetchWorkspaceSeats();
+      if (seats) showSeats(seats);
+      setNotice(`You're on ${plan.name}. Invite your teammates.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not start checkout.");
+    }
+    setUpgrading(false);
+  }
 
   async function invite(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -145,6 +209,12 @@ export function WorkspaceSettingsPage() {
       );
       if (result.error?.code === teamPlanRequiredCode) {
         setNeedsTeamPlan(true);
+        // Reads which plan to offer.
+        void fetchWorkspaceSeats()
+          .then((seats) => {
+            if (seats?.needsTeamPlan) setExtensionTeamPlan(seats.extensionOffer);
+          })
+          .catch(() => undefined);
         return;
       }
       setError(result.error?.message ?? "Could not create the invitation");
@@ -323,12 +393,27 @@ export function WorkspaceSettingsPage() {
           <section aria-labelledby="team-plan-offer" className="inviteForm teamPlanOffer">
             <div>
               <h3 id="team-plan-offer">Invite teammates on the Team plan</h3>
-              <p>{teamPlanDescription(teamPlan)}</p>
+              <p>
+                {extensionTeamPlan
+                  ? extensionTeamPlanDescription(extensionTeamPlan)
+                  : teamPlanDescription(teamPlan)}
+              </p>
             </div>
             <div className="inviteForm__controls">
-              <Link className="button button--primary" to="/settings/billing#plans">
-                {teamPlan ? `Upgrade to ${teamPlan.name}` : "See plans"}
-              </Link>
+              {extensionTeamPlan ? (
+                <button
+                  className="button button--primary"
+                  disabled={upgrading}
+                  onClick={() => void upgradeToExtensionTeam(extensionTeamPlan)}
+                  type="button"
+                >
+                  {upgrading ? "Opening checkout…" : `Upgrade to ${extensionTeamPlan.name}`}
+                </button>
+              ) : (
+                <Link className="button button--primary" to="/settings/billing#plans">
+                  {teamPlan ? `Upgrade to ${teamPlan.name}` : "See plans"}
+                </Link>
+              )}
             </div>
           </section>
         ) : isAdmin ? (
@@ -490,11 +575,212 @@ export function WorkspaceSettingsPage() {
           </div>
         ) : null}
 
-        <PullRequestAuthorSection currentUserId={session.data?.user.id} />
-        <SandboxImageSection />
-        <SandboxNetworkSection />
+        {!signal && <>
+          <HandoffButtonsSection />
+          <PullRequestAuthorSection currentUserId={session.data?.user.id} />
+          <PullRequestApprovalSection />
+          <SandboxImageSection />
+          <SandboxNetworkSection />
+        </>}
       </section>
     </AppShell>
+  );
+}
+
+const handoffTargetDetails: Record<HandoffTarget, { description: string; logo: string | null; name: string }> = {
+  conductor: codingAgentMarks.conductor,
+  claude: codingAgentMarks.claude,
+  codex: codingAgentMarks.codex,
+  t3: codingAgentMarks.t3,
+  capy: codingAgentMarks.capy,
+  prompt: { description: "Shows the prompt in a code block only you can see.", logo: null, name: "Copy prompt" },
+};
+
+// Chooses the buttons under alerts, synthetic checks, error notifications and
+// automation results in Slack that hand the context to a coding agent. Each
+// one prefills a prompt; nothing runs until the person sends it.
+function HandoffButtonsSection() {
+  const [state, setState] = useState<{ canEdit: boolean; targets: HandoffTarget[] } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/handoff-settings")
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not load the Slack buttons");
+        return (await response.json()) as { canEdit: boolean; targets: HandoffTarget[] };
+      })
+      .then((next) => { if (active) setState(next); })
+      .catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : "Could not load the Slack buttons"); });
+    return () => { active = false; };
+  }, []);
+
+  async function toggle(target: HandoffTarget) {
+    if (!state) return;
+    const previous = state;
+    const enabled = !state.targets.includes(target);
+    const targets = handoffTargets.filter((value) => value === target ? enabled : state.targets.includes(value));
+    setState({ ...state, targets });
+    setError(null);
+    setSaving(true);
+    try {
+      const response = await fetch("/api/handoff-settings", {
+        body: JSON.stringify({ targets }),
+        headers: { "content-type": "application/json" },
+        method: "PUT",
+      });
+      const body = (await response.json().catch(() => null)) as { error?: string; targets?: HandoffTarget[] } | null;
+      if (!response.ok || !body?.targets) throw new Error(body?.error ?? "Could not save the Slack buttons");
+      setState({ canEdit: true, targets: body.targets });
+    } catch (cause) {
+      setState(previous);
+      setError(cause instanceof Error ? cause.message : "Could not save the Slack buttons");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="memberSection handoffSettings">
+      <div className="memberSection__heading handoffSettings__heading">
+        <h3>Slack buttons</h3>
+        <p>
+          Buttons under alerts, error notifications, synthetic checks and
+          automation results. Each opens the app with a prompt that links back
+          to Superlog. Nothing runs until you send it.
+          {state && !state.canEdit ? " Admins can change these." : null}
+        </p>
+      </div>
+      {error ? <p className="settingsNotice settingsNotice--error">{error}</p> : null}
+      {state ? (
+        <div className="memberList">
+          {handoffTargets.map((target) => {
+            const details = handoffTargetDetails[target];
+            const checked = state.targets.includes(target);
+            return (
+              <div className="memberRow handoffRow" key={target}>
+                <span className="memberAvatar handoffRow__logo">
+                  {details.logo ? <img alt="" src={details.logo} /> : <CopyIcon aria-hidden="true" size={16} />}
+                </span>
+                <span className="memberIdentity">
+                  <strong>{details.name}</strong>
+                  <span>{details.description}</span>
+                </span>
+                <button
+                  aria-checked={checked}
+                  aria-label={handoffLabel(target, "fix")}
+                  className="dsSwitch handoffRow__switch"
+                  disabled={!state.canEdit || saving}
+                  onClick={() => void toggle(target)}
+                  role="switch"
+                  type="button"
+                >
+                  <span aria-hidden="true" className="dsSwitch__track"><span /></span>
+                </button>
+              </div>
+            );
+          })}
+          <div className="handoffPreview">
+            <span className="handoffPreview__label">In Slack</span>
+            <div className="handoffPreview__buttons">
+              {state.targets.length > 0
+                ? state.targets.map((target) => (
+                    <span className="handoffPreview__button" key={target}>{handoffLabel(target, "fix")}</span>
+                  ))
+                : <span className="handoffPreview__empty">No buttons</span>}
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// Whether pull requests from runs that an alert, a webhook request, or a
+// channel message started wait for a workspace member to approve them.
+function PullRequestApprovalSection() {
+  const [state, setState] = useState<{ canEdit: boolean; requireApproval: boolean } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/pull-request-approval")
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not load the pull request approval setting");
+        return (await response.json()) as { canEdit: boolean; requireApproval: boolean };
+      })
+      .then((next) => { if (active) setState(next); })
+      .catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : "Could not load the pull request approval setting"); });
+    return () => { active = false; };
+  }, []);
+
+  async function toggle() {
+    if (!state) return;
+    const previous = state;
+    const requireApproval = !state.requireApproval;
+    setState({ ...state, requireApproval });
+    setError(null);
+    setSaving(true);
+    try {
+      const response = await fetch("/api/pull-request-approval", {
+        body: JSON.stringify({ requireApproval }),
+        headers: { "content-type": "application/json" },
+        method: "PUT",
+      });
+      const body = (await response.json().catch(() => null)) as { error?: string; requireApproval?: boolean } | null;
+      if (!response.ok || typeof body?.requireApproval !== "boolean") {
+        throw new Error(body?.error ?? "Could not save the pull request approval setting");
+      }
+      setState({ canEdit: true, requireApproval: body.requireApproval });
+    } catch (cause) {
+      setState(previous);
+      setError(cause instanceof Error ? cause.message : "Could not save the pull request approval setting");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="memberSection pullRequestApproval">
+      <div className="memberSection__heading">
+        <h3>Pull request approval</h3>
+        <p>
+          Alerts, webhook requests and channel messages can carry text from
+          anyone who can send them.
+          {state && !state.canEdit ? " Admins can change this." : null}
+        </p>
+      </div>
+      {error ? <p className="settingsNotice settingsNotice--error">{error}</p> : null}
+      {state ? (
+        <div className="memberList">
+          <div className="memberRow">
+            <span className="memberIdentity">
+              <strong>Ask before opening pull requests from outside events</strong>
+              <span>
+                Covers runs started by alerts, error issues, webhooks,
+                schedules, channel messages and GitHub events. The agent posts
+                its fix with a button, or waits for a message on the run page,
+                and opens the pull request once a workspace member answers.
+                Runs a member starts are not affected.
+              </span>
+            </span>
+            <button
+              aria-checked={state.requireApproval}
+              aria-label="Ask before opening pull requests from outside events"
+              className="dsSwitch handoffRow__switch"
+              disabled={!state.canEdit || saving}
+              onClick={() => void toggle()}
+              role="switch"
+              type="button"
+            >
+              <span aria-hidden="true" className="dsSwitch__track"><span /></span>
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -624,6 +910,7 @@ function PullRequestAuthorSection({ currentUserId }: { currentUserId: string | u
 type SandboxImageBuildState = "building" | "failed" | "none" | "queued" | "ready";
 
 interface SandboxImageSettingsValue {
+  installDependencies: boolean;
   packages: string[];
   setupScript: string;
   startCommand: string;
@@ -689,14 +976,15 @@ async function fetchSandboxImageState(): Promise<SandboxImageState> {
 }
 
 // Adds system packages and a setup script to the workspace's sandboxes, built
-// once into an image, plus a command for every sandbox start and the
-// sandbox size.
+// once into an image, plus a command for every sandbox start, whether to
+// install repository dependencies after checkout, and the sandbox size.
 function SandboxImageSection() {
   const [state, setState] = useState<SandboxImageState | null>(null);
   const [packages, setPackages] = useState("");
   const [setupScript, setSetupScript] = useState("");
   const [startCommand, setStartCommand] = useState("");
   const [vcpus, setVcpus] = useState("2");
+  const [installDependencies, setInstallDependencies] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -706,6 +994,7 @@ function SandboxImageSection() {
     setSetupScript(next.settings.setupScript);
     setStartCommand(next.settings.startCommand);
     setVcpus(String(next.settings.vcpus));
+    setInstallDependencies(next.settings.installDependencies);
   }
 
   useEffect(() => {
@@ -760,6 +1049,7 @@ function SandboxImageSection() {
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void send("/api/sandbox-settings", "PUT", {
+      installDependencies,
       packages: packageList(packages),
       setupScript,
       startCommand,
@@ -772,7 +1062,8 @@ function SandboxImageSection() {
     packageList(packages).join("\n") !== state.settings.packages.join("\n") ||
     setupScript.trim() !== state.settings.setupScript ||
     startCommand.trim() !== state.settings.startCommand ||
-    Number(vcpus) !== state.settings.vcpus
+    Number(vcpus) !== state.settings.vcpus ||
+    installDependencies !== state.settings.installDependencies
   );
   const status = state ? sandboxImageStatus(state.image) : null;
   const vcpuOptions: Array<SelectOption<string>> = (state?.vcpuOptions ?? [2]).map((count) => ({
@@ -835,6 +1126,13 @@ function SandboxImageSection() {
             rows={3}
             spellCheck={false}
             value={startCommand}
+          />
+          <Switch
+            checked={installDependencies}
+            description="After checkout, installs each repository's dependencies from its lockfiles, such as with npm ci or uv sync, so agents can run tests. A failed install does not stop the run."
+            disabled={!canEdit || saving}
+            label="Install repository dependencies"
+            onCheckedChange={setInstallDependencies}
           />
           <SelectField
             disabled={!canEdit || saving}

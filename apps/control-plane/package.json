@@ -62,7 +62,8 @@
     "@superlog/sourcemaps": "0.1.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "6.0.4",
+    "@wakeshift/sdk": "0.11.0",
     "tailwindcss": "^4.3.3",
-    "vite": "8.2.1"
+    "vite": "8.3.8"
   }
 }

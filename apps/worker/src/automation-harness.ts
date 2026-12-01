@@ -60,6 +60,8 @@ export interface AutomationHarnessInput {
   eventsPath?: string;
   model: AutomationModelRoute;
   prompt: string;
+  // Ends a wait between attempts when the run stops.
+  signal?: AbortSignal;
   toolServer?: AutomationToolServer;
   workspacePath: string;
 }
@@ -94,6 +96,24 @@ export class AutomationHarnessError extends Error {
   ) {
     super(message);
     this.name = "AutomationHarnessError";
+  }
+}
+
+// The organization's own model subscription refused the run, such as a
+// ChatGPT plan that does not serve the model or has hit its usage limit. The
+// run records it as subscription_refused. workStarted says whether the turn
+// had already done work before the refusal, which happens when a usage limit
+// is reached partway through. loginRejected says ChatGPT rejected the stored
+// access token, so the stored login needs a refresh.
+export class AutomationSubscriptionRefusalError extends AutomationHarnessError {
+  readonly loginRejected: boolean;
+  readonly workStarted: boolean;
+
+  constructor(message: string, eventStream: string, options: { loginRejected?: boolean; workStarted: boolean }) {
+    super(message, eventStream, true);
+    this.name = "AutomationSubscriptionRefusalError";
+    this.loginRejected = options.loginRejected ?? false;
+    this.workStarted = options.workStarted;
   }
 }
 
@@ -152,10 +172,20 @@ function shellQuote(value: string): string {
 }
 
 // Runs the harness with its output in the events file, then prints the file
-// so the command result still carries the whole stream.
-export function harnessInvocation(command: string, eventsPath?: string): string {
+// so the command result still carries the whole stream. `append` keeps the
+// events of an earlier attempt in the file and prints only the new ones.
+export function harnessInvocation(command: string, eventsPath?: string, append = false): string {
   if (!eventsPath) return command;
   const path = shellQuote(resolveAutomationWorkspacePath(eventsPath));
+  if (append) {
+    return [
+      "harness_status=0",
+      `harness_offset=$(wc -c 2>/dev/null < ${path} || echo 0)`,
+      `${command} >> ${path} || harness_status=$?`,
+      `tail -c +$((harness_offset + 1)) ${path}`,
+      'exit "$harness_status"',
+    ].join("\n");
+  }
   return [
     "harness_status=0",
     `${command} > ${path} || harness_status=$?`,

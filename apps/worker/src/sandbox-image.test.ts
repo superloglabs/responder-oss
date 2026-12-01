@@ -13,6 +13,7 @@ import {
   workspaceSandbox,
 } from "./sandbox-image.js";
 import type { SandboxSession } from "./sandbox-session.js";
+import type { SandboxMeterInput } from "./sandbox-metering.js";
 
 const organizationId = "00000000-0000-4000-8000-000000000001";
 const environment = {
@@ -30,6 +31,7 @@ const vercelConfig: VercelSandboxConfig = {
   vercel: { projectId: "prj_1", teamId: "team_1", token: "token" },
 };
 const settings: SandboxImageSettings = {
+  installDependencies: false,
   packages: ["ffmpeg", "valkey"],
   setupScript: "npx -y playwright install chromium",
   startCommand: "sudo dockerd >/tmp/dockerd.log 2>&1 &",
@@ -93,6 +95,24 @@ describe("workspace sandbox", () => {
     expect(sandbox.startCommand).toBe("echo up");
   });
 
+  it("says whether to install repository dependencies, with or without a snapshot", async () => {
+    const withImage = await workspaceSandbox(organizationId, vercelConfig, {
+      getImage: vi.fn(async () => image()),
+      getSettings: vi.fn(async () => ({ ...settings, installDependencies: true })),
+    });
+    expect(withImage.installDependencies).toBe(true);
+    expect(withImage.config.sandboxSnapshotName).toBe("snap_workspace");
+
+    const getImage = vi.fn(async () => null);
+    const installOnly = await workspaceSandbox(organizationId, vercelConfig, {
+      getImage,
+      getSettings: vi.fn(async () => ({ ...defaultSandboxImageSettings, installDependencies: true })),
+    });
+    expect(installOnly.installDependencies).toBe(true);
+    expect(installOnly.config.sandboxSnapshotName).toBe("snap_base");
+    expect(getImage).not.toHaveBeenCalled();
+  });
+
   it("leaves Daytona sandboxes unchanged", async () => {
     const getSettings = vi.fn(async () => settings);
     const config = { daytonaApiKey: "key", sandboxSnapshotName: "responder-sandbox" };
@@ -103,6 +123,7 @@ describe("workspace sandbox", () => {
     expect(sandbox.config).toBe(config);
     expect(sandbox.resources).toBeUndefined();
     expect(sandbox.startCommand).toBe("");
+    expect(sandbox.installDependencies).toBe(false);
     expect(getSettings).not.toHaveBeenCalled();
   });
 });
@@ -113,10 +134,11 @@ function fakeSandbox(failingCommand?: string) {
     runCommand: vi.fn(async ({ args }: { args: string[] }) => {
       const command = args[1]!;
       commands.push(command);
-      return {
+      const finished = {
         exitCode: failingCommand && command.includes(failingCommand) ? 1 : 0,
         output: async () => `ran ${command}\n`,
       };
+      return { wait: async () => finished };
     }),
     snapshot: vi.fn(async () => ({ snapshotId: "snap_new" })),
     stop: vi.fn(async () => undefined),
@@ -131,10 +153,15 @@ function buildDependencies(input: {
   sandbox?: ReturnType<typeof fakeSandbox>["sandbox"];
   settings?: SandboxImageSettings;
 }) {
+  const meter = { stop: vi.fn(async () => undefined) };
   return {
+    checkAllowance: vi.fn(async (): Promise<{ allowed: boolean; exhausted: "machine_hours" | "usage_credit" | null }> =>
+      ({ allowed: true, exhausted: null })),
     clear: vi.fn(async () => undefined),
     complete: vi.fn(async () => undefined),
     createSandbox: vi.fn(async () => input.sandbox as never),
+    meter: vi.fn<(input: SandboxMeterInput) => typeof meter>(() => meter),
+    meterHandle: meter,
     fail: vi.fn(async () => undefined),
     getImage: vi.fn(async () => input.image ?? null),
     getRebuildRequestedAt: vi.fn(async () => input.rebuildRequestedAt ?? null),
@@ -169,6 +196,57 @@ describe("sandbox image build", () => {
     );
   });
 
+  it("charges the build's sandbox time to the workspace", async () => {
+    const { sandbox } = fakeSandbox();
+    const dependencies = buildDependencies({ sandbox });
+    await buildSandboxImage(organizationId, {}, environment, dependencies);
+    expect(dependencies.checkAllowance).toHaveBeenCalledWith(organizationId, { responderModels: false });
+    expect(dependencies.meter).toHaveBeenCalledWith(expect.objectContaining({
+      billable: true,
+      organizationId,
+      resources: { cpu: 4, disk: 10, memory: 8 },
+      workload: "sandbox_image",
+    }));
+    expect(dependencies.meter.mock.invocationCallOrder[0]!)
+      .toBeGreaterThan(dependencies.createSandbox.mock.invocationCallOrder[0]!);
+    expect(dependencies.meterHandle.stop).toHaveBeenCalledOnce();
+  });
+
+  it("stops charging a build that fails", async () => {
+    const { sandbox } = fakeSandbox("responder-setup.sh");
+    const dependencies = buildDependencies({ sandbox });
+    await buildSandboxImage(organizationId, {}, environment, dependencies);
+    expect(dependencies.meterHandle.stop).toHaveBeenCalledOnce();
+  });
+
+  it("does not start a build once the workspace's allowance is used up", async () => {
+    const { sandbox } = fakeSandbox();
+    const dependencies = buildDependencies({ sandbox });
+    dependencies.checkAllowance.mockResolvedValue({ allowed: false, exhausted: "machine_hours" });
+    await expect(buildSandboxImage(organizationId, {}, environment, dependencies))
+      .resolves.toBe("failed");
+    expect(dependencies.createSandbox).not.toHaveBeenCalled();
+    expect(dependencies.meter).not.toHaveBeenCalled();
+    expect(dependencies.fail).toHaveBeenCalledWith(
+      organizationId,
+      sandboxImageKey(settings, base),
+      "The machine hours for this billing period are used up. Upgrade the plan in billing settings to continue.",
+      "",
+    );
+  });
+
+  it("leaves the image building when the worker stops during the allowance check", async () => {
+    const shutdown = new AbortController();
+    const dependencies = buildDependencies({});
+    dependencies.checkAllowance.mockImplementationOnce(async () => {
+      shutdown.abort();
+      return { allowed: false, exhausted: "machine_hours" };
+    });
+    await expect(buildSandboxImage(organizationId, { signal: shutdown.signal }, environment, dependencies))
+      .resolves.toBe("interrupted");
+    expect(dependencies.fail).not.toHaveBeenCalled();
+  });
+
   it("records a failing setup script without throwing", async () => {
     const { sandbox } = fakeSandbox("responder-setup.sh");
     const dependencies = buildDependencies({ sandbox });
@@ -198,7 +276,7 @@ describe("sandbox image build", () => {
     const shutdown = new AbortController();
     sandbox.runCommand.mockImplementationOnce(async () => {
       shutdown.abort();
-      return { exitCode: 1, output: async () => "killed\n" };
+      return { wait: async () => ({ exitCode: 1, output: async () => "killed\n" }) };
     });
     const dependencies = buildDependencies({ sandbox });
     await expect(buildSandboxImage(organizationId, { signal: shutdown.signal }, environment, dependencies))

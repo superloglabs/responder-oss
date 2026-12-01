@@ -48,6 +48,7 @@ import {
   assertRailwayGrant,
   parseRailwayCredentials,
   RAILWAY_API_ORIGIN,
+  RAILWAY_RESOURCE_INDICATOR,
   railwayAccessTokenIsFresh,
   withRailwayGrantScope,
   type RailwayCredentials,
@@ -516,13 +517,16 @@ async function postHogAccessToken(
       const current = parsePostHogCredentials(
         decryptCredentials<Record<string, unknown>>(encryptedCredentials),
       );
+      const tokenIssuedAt = dependencies.posthog.now();
       const oauth = await dependencies.refreshCustomMcp({
         mcpUrl: current.mcpUrl,
         oauth: current.oauth,
         redirectUrl: integrationCallbackUrl("posthog"),
       });
       if (oauth === current.oauth) return { value: current };
-      const updated = { ...current, oauth };
+      // The log reader refreshes only a token about to expire, so it needs
+      // to know when this one was issued.
+      const updated = { ...current, oauth, tokenIssuedAt };
       return {
         encryptedCredentials: encryptCredentials(updated),
         value: updated,
@@ -582,6 +586,7 @@ async function railwayCredentials(
         current.oauth,
         await dependencies.refreshCustomMcp({
           mcpUrl: RAILWAY_API_ORIGIN,
+          resourceIndicator: RAILWAY_RESOURCE_INDICATOR,
           oauth: current.oauth,
           redirectUrl: integrationCallbackUrl("railway"),
         }),
@@ -599,7 +604,7 @@ async function railwayCredentials(
   if (typeof credentials?.oauth.tokens?.access_token !== "string") {
     throw new McpOAuthRefreshError(true);
   }
-  assertRailwayGrant(credentials.oauth.tokens, credentials.accessLevel);
+  assertRailwayGrant(credentials.oauth.tokens);
   return credentials;
 }
 

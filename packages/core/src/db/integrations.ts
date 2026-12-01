@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, count, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, count, eq, gt, inArray, isNotNull, isNull, like, lt, lte, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import { member } from "./auth-schema.js";
 import { getDatabase } from "./client.js";
 import {
   agents,
@@ -14,6 +15,7 @@ import {
   integrationProvider,
   integrationResourceKind,
   integrationResources,
+  issueLinearTickets,
   repositories,
   scanConfigurations,
   slackDirectMessageWelcomes,
@@ -202,7 +204,7 @@ export async function updateIntegrationConnectionStateMetadata(input: {
   return rows.length > 0;
 }
 
-export async function upsertIntegrationAccount(input: {
+type IntegrationAccountInput = {
   organizationId: string;
   provider: IntegrationProvider;
   externalAccountId: string;
@@ -211,8 +213,16 @@ export async function upsertIntegrationAccount(input: {
   credentialKeyVersion?: number | null;
   metadata?: Record<string, unknown>;
   status?: "connected" | "error" | "pending";
-}): Promise<string> {
-  const db = getDatabase();
+};
+
+export async function upsertIntegrationAccount(input: IntegrationAccountInput): Promise<string> {
+  return upsertIntegrationAccountWith(getDatabase(), input);
+}
+
+async function upsertIntegrationAccountWith(
+  db: ReturnType<typeof getDatabase> | IntegrationTransaction,
+  input: IntegrationAccountInput,
+): Promise<string> {
   const inserted = await db
     .insert(integrationAccounts)
     .values({
@@ -326,10 +336,17 @@ export async function listRunningIntegrationAccountSetups(input: {
 
 export type IntegrationAccountRemoval =
   | { status: "removed" }
+  // A dry run found nothing that blocks the removal.
+  | { status: "removable" }
   | { status: "not_found" }
-  | { status: "in_use"; automationNames: string[] };
+  | { status: "in_use"; automationNames: string[] }
+  // Linear ticket records reference the account, whatever their status.
+  | { status: "has_linear_tickets" };
 
+// Removes a connection unless an automation or Linear ticket records use it.
+// With `dryRun`, only checks, so a caller can do its own cleanup first.
 export async function deleteIntegrationAccount(input: {
+  dryRun?: boolean;
   integrationAccountId: string;
   organizationId: string;
   provider: IntegrationProvider;
@@ -367,6 +384,13 @@ export async function deleteIntegrationAccount(input: {
         automationNames: [...new Set(users.map((user) => user.name))].sort(),
       };
     }
+
+    const [linear] = await tx
+      .select({ tickets: count() })
+      .from(issueLinearTickets)
+      .where(eq(issueLinearTickets.integrationAccountId, account.id));
+    if ((linear?.tickets ?? 0) > 0) return { status: "has_linear_tickets" };
+    if (input.dryRun) return { status: "removable" };
 
     // Only superseded automation versions still point at the account. They
     // no longer run, so their references go with it.
@@ -817,6 +841,211 @@ export async function updateIntegrationAccountCredentials(input: {
   return updated.length > 0;
 }
 
+// The organization's open one-click setup, so repeated clicks reuse one
+// placeholder row instead of piling them up.
+export async function getPendingIntegrationRegistration(input: {
+  externalAccountIdPrefix: string;
+  organizationId: string;
+  provider: IntegrationProvider;
+}) {
+  const rows = await getDatabase()
+    .select({
+      id: integrationAccounts.id,
+      encryptedCredentials: integrationAccounts.encryptedCredentials,
+    })
+    .from(integrationAccounts)
+    .where(
+      and(
+        eq(integrationAccounts.organizationId, input.organizationId),
+        eq(integrationAccounts.provider, input.provider),
+        eq(integrationAccounts.status, "pending"),
+        like(integrationAccounts.externalAccountId, `${input.externalAccountIdPrefix}%`),
+      ),
+    )
+    .limit(1);
+  return rows.at(0) ?? null;
+}
+
+// Not scoped to an organization: the caller is a provider callback, and the
+// hash is a digest of a secret that only the setup link carried. A claimed
+// registration keeps the hash in its metadata so retried callbacks still
+// find it.
+export async function getIntegrationAccountByRegistration(input: {
+  externalAccountId: string;
+  provider: IntegrationProvider;
+  registrationHash: string;
+}) {
+  const rows = await getDatabase()
+    .select({
+      id: integrationAccounts.id,
+      encryptedCredentials: integrationAccounts.encryptedCredentials,
+      externalAccountId: integrationAccounts.externalAccountId,
+      organizationId: integrationAccounts.organizationId,
+      status: integrationAccounts.status,
+    })
+    .from(integrationAccounts)
+    .where(
+      and(
+        eq(integrationAccounts.provider, input.provider),
+        or(
+          eq(integrationAccounts.externalAccountId, input.externalAccountId),
+          sql`${integrationAccounts.metadata} ->> 'registrationHash' = ${input.registrationHash}`,
+        ),
+      ),
+    )
+    .limit(1);
+  return rows.at(0) ?? null;
+}
+
+export type IntegrationRegistrationClaim =
+  | { status: "claimed"; integrationAccountId: string; merged: boolean }
+  | { status: "already_claimed" }
+  | null;
+
+// Records the external account a registration placeholder turned out to be.
+// When the organization already has a row for that account, the new
+// credentials move onto it and the placeholder goes, so the account keeps its
+// automations and its status. The surviving row remembers the placeholder's ID
+// so a setup page polling the placeholder can follow it.
+//
+// A placeholder claimed for another account can be claimed again until that
+// account is verified, so an unverified report cannot lock the link. The
+// checks run under the row lock, so concurrent deliveries cannot both pass.
+export async function claimIntegrationRegistration(input: {
+  displayName: string;
+  encryptedCredentials: string;
+  externalAccountId: string;
+  externalAccountIdPrefix: string;
+  organizationId: string;
+  provider: IntegrationProvider;
+  registrationAccountId: string;
+  registrationHash: string;
+}): Promise<IntegrationRegistrationClaim> {
+  return getDatabase().transaction(async (tx) => {
+    const [registration] = await tx
+      .select({
+        id: integrationAccounts.id,
+        externalAccountId: integrationAccounts.externalAccountId,
+        mergedFrom: sql<string | null>`${integrationAccounts.metadata} ->> 'registrationAccountId'`,
+        registrationHash: sql<string | null>`${integrationAccounts.metadata} ->> 'registrationHash'`,
+        status: integrationAccounts.status,
+      })
+      .from(integrationAccounts)
+      .where(
+        and(
+          eq(integrationAccounts.id, input.registrationAccountId),
+          eq(integrationAccounts.organizationId, input.organizationId),
+          eq(integrationAccounts.provider, input.provider),
+        ),
+      )
+      .for("update");
+    if (!registration || registration.registrationHash !== input.registrationHash) return null;
+    const unclaimed = registration.externalAccountId.startsWith(input.externalAccountIdPrefix);
+    const sameAccount = registration.externalAccountId === input.externalAccountId;
+    // A row this placeholder merged into is a real account; only its own
+    // account may claim it.
+    const replaceable = registration.status !== "connected" && registration.mergedFrom === null;
+    if (!unclaimed && !sameAccount && !replaceable) return { status: "already_claimed" };
+
+    const [existing] = await tx
+      .select({ id: integrationAccounts.id })
+      .from(integrationAccounts)
+      .where(
+        and(
+          eq(integrationAccounts.organizationId, input.organizationId),
+          eq(integrationAccounts.provider, input.provider),
+          eq(integrationAccounts.externalAccountId, input.externalAccountId),
+          ne(integrationAccounts.id, registration.id),
+        ),
+      )
+      .for("update");
+    if (existing) {
+      await tx
+        .update(integrationAccounts)
+        .set({
+          encryptedCredentials: input.encryptedCredentials,
+          credentialKeyVersion: 1,
+          metadata: sql`${integrationAccounts.metadata} || ${JSON.stringify({
+            registrationAccountId: registration.id,
+            registrationHash: input.registrationHash,
+          })}::jsonb`,
+          updatedAt: new Date(),
+        })
+        .where(eq(integrationAccounts.id, existing.id));
+      await tx
+        .delete(integrationAccounts)
+        .where(eq(integrationAccounts.id, registration.id));
+      return { status: "claimed", integrationAccountId: existing.id, merged: true };
+    }
+
+    await tx
+      .update(integrationAccounts)
+      .set({
+        displayName: input.displayName,
+        encryptedCredentials: input.encryptedCredentials,
+        credentialKeyVersion: 1,
+        externalAccountId: input.externalAccountId,
+        metadata: sql`${integrationAccounts.metadata} || ${JSON.stringify({
+          registrationHash: input.registrationHash,
+        })}::jsonb`,
+        status: sameAccount ? registration.status : "pending",
+        updatedAt: new Date(),
+      })
+      .where(eq(integrationAccounts.id, registration.id));
+    return { status: "claimed", integrationAccountId: registration.id, merged: false };
+  });
+}
+
+// The row a registration placeholder was merged into.
+export async function getIntegrationAccountMergedFromRegistration(input: {
+  organizationId: string;
+  provider: IntegrationProvider;
+  registrationAccountId: string;
+}) {
+  const rows = await getDatabase()
+    .select({
+      id: integrationAccounts.id,
+      encryptedCredentials: integrationAccounts.encryptedCredentials,
+      metadata: integrationAccounts.metadata,
+      status: integrationAccounts.status,
+    })
+    .from(integrationAccounts)
+    .where(
+      and(
+        eq(integrationAccounts.organizationId, input.organizationId),
+        eq(integrationAccounts.provider, input.provider),
+        sql`${integrationAccounts.metadata} ->> 'registrationAccountId' = ${input.registrationAccountId}`,
+      ),
+    )
+    .limit(1);
+  return rows.at(0) ?? null;
+}
+
+// Connects an account whose credentials have not changed since they were
+// verified. Reports false when another request connected it first, so the
+// caller announces the connection once.
+export async function markIntegrationAccountConnected(input: {
+  encryptedCredentials: string;
+  integrationAccountId: string;
+  organizationId: string;
+  provider: IntegrationProvider;
+}): Promise<boolean> {
+  const updated = await getDatabase()
+    .update(integrationAccounts)
+    .set({ status: "connected", updatedAt: new Date() })
+    .where(
+      and(
+        eq(integrationAccounts.id, input.integrationAccountId),
+        eq(integrationAccounts.organizationId, input.organizationId),
+        eq(integrationAccounts.provider, input.provider),
+        eq(integrationAccounts.encryptedCredentials, input.encryptedCredentials),
+        ne(integrationAccounts.status, "connected"),
+      ),
+    )
+    .returning({ id: integrationAccounts.id });
+  return updated.length > 0;
+}
+
 const CREDENTIAL_REFRESH_LEASE_KEY = "credentialRefreshLease";
 const CREDENTIAL_REFRESH_LEASE_MS = 15_000;
 const CREDENTIAL_REFRESH_WAIT_ATTEMPTS = 100;
@@ -1206,8 +1435,48 @@ export function slackAccountOfApp(appId: string | undefined) {
     : undefined;
 }
 
+// Stores a Slack team's connection for an organization when the user may
+// connect it, and returns null otherwise. A team no organization holds may be
+// connected by anyone Slack lets install the app, and the organization that
+// holds it may connect it again. Connecting a team another organization holds
+// needs an owner or admin of a holding organization, so a member of a
+// company's Slack cannot bring that Slack into a workspace of their own. A
+// held connection counts in any status. The check and the write hold a lock
+// on the team, so two first connections cannot both pass.
+export async function connectSlackTeamAccount(
+  input: Omit<IntegrationAccountInput, "provider"> & { userId: string },
+): Promise<string | null> {
+  const { userId, ...account } = input;
+  return getDatabase().transaction(async (tx) => {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtext(${`slack_team:${account.externalAccountId}`}))`,
+    );
+    const holders = await tx
+      .selectDistinct({ organizationId: integrationAccounts.organizationId })
+      .from(integrationAccounts)
+      .where(
+        and(
+          eq(integrationAccounts.provider, "slack"),
+          eq(integrationAccounts.externalAccountId, account.externalAccountId),
+        ),
+      );
+    const holderIds = holders.map((holder) => holder.organizationId);
+    if (holderIds.length > 0 && !holderIds.includes(account.organizationId)) {
+      const memberships = await tx
+        .select({ role: member.role })
+        .from(member)
+        .where(and(eq(member.userId, userId), inArray(member.organizationId, holderIds)));
+      const allowed = memberships.some(({ role }) =>
+        role.split(",").some((value) => ["owner", "admin"].includes(value.trim())),
+      );
+      if (!allowed) return null;
+    }
+    return upsertIntegrationAccountWith(tx, { ...account, provider: "slack" });
+  });
+}
+
 // Every organization connected to a Slack workspace through the same app can
-// write to a person's messages tab with any of their tokens.
+// write to a person's messages tab with any of their tokens. Oldest first.
 export async function listConnectedSlackAccountsForTeam(teamId: string, appId?: string) {
   return getDatabase()
     .select({
@@ -1226,7 +1495,7 @@ export async function listConnectedSlackAccountsForTeam(teamId: string, appId?: 
         slackAccountOfApp(appId),
       ),
     )
-    .orderBy(integrationAccounts.createdAt);
+    .orderBy(integrationAccounts.createdAt, integrationAccounts.id);
 }
 
 // True for one caller at a time, and never after the welcome was sent. A

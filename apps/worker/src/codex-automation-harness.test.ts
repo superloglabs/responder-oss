@@ -1,12 +1,18 @@
 import type { DaytonaSandboxSession } from "@openai/agents-extensions/sandbox/daytona";
 import { runOnlyRefreshToken } from "@responder/core/automations/chatgpt-subscription";
 import { describe, expect, it, vi } from "vitest";
-import { AutomationHarnessError, automationWorkspaceRoot } from "./automation-harness.js";
+import {
+  AutomationHarnessError,
+  AutomationSubscriptionRefusalError,
+  automationWorkspaceRoot,
+} from "./automation-harness.js";
 import {
   buildCodexAutomationCommand,
   codexCliVersion,
   prepareCodexAutomationHarness,
   runCodexAutomation,
+  subscriptionCapacityResumePrompt,
+  subscriptionCapacityRetryDelaysMs,
 } from "./codex-automation-harness.js";
 
 const input = {
@@ -381,7 +387,7 @@ it("names the model when the ChatGPT subscription does not offer it", async () =
   await expect(run).rejects.toThrow(
     "gpt-5.4 is not available with the connected ChatGPT subscription. Choose another model for this automation.",
   );
-  await expect(run).rejects.toHaveProperty("organizationFixable", true);
+  await expect(run).rejects.toBeInstanceOf(AutomationSubscriptionRefusalError);
 });
 
 it("says so when the ChatGPT workspace behind the subscription is deactivated", async () => {
@@ -417,7 +423,125 @@ it("says so when the ChatGPT workspace behind the subscription is deactivated", 
   await expect(run).rejects.toThrow(
     "The ChatGPT workspace of the connected subscription is deactivated. Reconnect a ChatGPT account with an active plan.",
   );
-  await expect(run).rejects.toHaveProperty("organizationFixable", true);
+  await expect(run).rejects.toBeInstanceOf(AutomationSubscriptionRefusalError);
+});
+
+it("asks for a refresh of the stored login when ChatGPT rejects its access token", async () => {
+  const authJson = JSON.stringify({
+    tokens: {
+      id_token: "id-token",
+      access_token: "dtn_secret_access",
+      refresh_token: runOnlyRefreshToken,
+      account_id: "account",
+    },
+  });
+  const rejection = JSON.stringify({ type: "error", message: "workspace routing discovery unauthorized (401)" });
+  const session = {
+    execCommand: vi
+      .fn()
+      .mockResolvedValue("Process exited with code 0\n")
+      .mockResolvedValueOnce("Process exited with code 0\n")
+      .mockResolvedValueOnce("Process exited with code 0\n")
+      .mockResolvedValueOnce("Process exited with code 0\n")
+      .mockResolvedValueOnce("Process exited with code 0\n")
+      .mockResolvedValueOnce(`Process exited with code 1\nOutput:\n${rejection}\n`),
+    materializeEntry: vi.fn().mockResolvedValue(undefined),
+  } as unknown as DaytonaSandboxSession;
+
+  const run = runCodexAutomation(session, {
+    ...input,
+    model: { ...input.model, subscription: { authJson } },
+  });
+
+  await expect(run).rejects.toBeInstanceOf(AutomationSubscriptionRefusalError);
+  await expect(run).rejects.toHaveProperty(
+    "message",
+    "ChatGPT rejected the login of the connected subscription. This happens when the ChatGPT plan or workspace changes. If the next run fails the same way, reconnect ChatGPT in model settings.",
+  );
+  await expect(run).rejects.toHaveProperty("loginRejected", true);
+  await expect(run).rejects.toHaveProperty("workStarted", false);
+});
+
+describe("when the ChatGPT subscription has hit its usage limit", () => {
+  const authJson = JSON.stringify({
+    tokens: {
+      id_token: "id-token",
+      access_token: "dtn_secret_access",
+      refresh_token: runOnlyRefreshToken,
+      account_id: "account",
+    },
+  });
+  const limit = "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 11th, 2026 4:57 PM.";
+  const limitEvents = [
+    JSON.stringify({ type: "error", message: limit }),
+    JSON.stringify({ type: "turn.failed", error: { message: limit } }),
+  ];
+
+  function runWith(events: string[]) {
+    const session = {
+      execCommand: vi
+        .fn()
+        .mockResolvedValue("Process exited with code 0\n")
+        .mockResolvedValueOnce("Process exited with code 0\n")
+        .mockResolvedValueOnce("Process exited with code 0\n")
+        .mockResolvedValueOnce("Process exited with code 0\n")
+        .mockResolvedValueOnce("Process exited with code 0\n")
+        .mockResolvedValueOnce(`Process exited with code 1\nOutput:\n${events.join("\n")}\n`),
+      materializeEntry: vi.fn().mockResolvedValue(undefined),
+    } as unknown as DaytonaSandboxSession;
+    return runCodexAutomation(session, {
+      ...input,
+      model: { ...input.model, subscription: { authJson } },
+    });
+  }
+
+  it.each([
+    ["an error and a failed turn", limitEvents],
+    ["only an error", limitEvents.slice(0, 1)],
+    ["a failed turn with the response body", [JSON.stringify({
+      type: "turn.failed",
+      error: { message: JSON.stringify({ type: "error", status: 429, error: { type: "usage_limit_reached", message: limit } }) },
+    })]],
+  ])("refuses the run as the subscription's own limit when Codex reports %s", async (_case, events) => {
+    const run = runWith([JSON.stringify({ type: "turn.started" }), ...events]);
+
+    await expect(run).rejects.toBeInstanceOf(AutomationSubscriptionRefusalError);
+    await expect(run).rejects.toHaveProperty(
+      "message",
+      "The connected ChatGPT subscription has reached its usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 11th, 2026 4:57 PM.",
+    );
+    await expect(run).rejects.toHaveProperty("workStarted", false);
+  });
+
+  const outOfCredits = "The ChatGPT workspace of the connected subscription is out of credits. Add credits in ChatGPT, or ask the workspace owner to add them.";
+  const spendCap = "The connected ChatGPT subscription has reached the spend cap of its ChatGPT workspace. Raise the cap in ChatGPT, or ask the workspace owner to raise it.";
+  it.each([
+    ["Your workspace is out of credits. Add credits to continue.", outOfCredits],
+    ["Your workspace is out of credits. Ask your workspace owner to refill in order to continue.", outOfCredits],
+    ["You hit your spend cap set in your workspace. Increase your spend cap to continue.", spendCap],
+    ["You hit your spend cap set by the owner of your workspace. Ask an owner to increase your spend cap to continue.", spendCap],
+  ])("refuses the run when Codex reports %s", async (codexMessage, refusal) => {
+    const run = runWith([
+      JSON.stringify({ type: "turn.started" }),
+      JSON.stringify({ type: "error", message: codexMessage }),
+      JSON.stringify({ type: "turn.failed", error: { message: codexMessage } }),
+    ]);
+
+    await expect(run).rejects.toBeInstanceOf(AutomationSubscriptionRefusalError);
+    await expect(run).rejects.toHaveProperty("message", refusal);
+    await expect(run).rejects.toHaveProperty("workStarted", false);
+  });
+
+  it("records that the turn had already done work when the limit came partway through", async () => {
+    const run = runWith([
+      JSON.stringify({ type: "turn.started" }),
+      JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "command_execution", command: "ls", status: "completed" } }),
+      ...limitEvents,
+    ]);
+
+    await expect(run).rejects.toBeInstanceOf(AutomationSubscriptionRefusalError);
+    await expect(run).rejects.toHaveProperty("workStarted", true);
+  });
 });
 
 it("names only the refusal that ended the turn", async () => {
@@ -557,4 +681,122 @@ it("refuses a credential cache that holds a real access token", async () => {
     }),
   ).rejects.toThrow("run-only");
   expect(JSON.stringify(vi.mocked(session.materializeEntry).mock.calls)).not.toContain("real-access-token");
+});
+
+describe("ChatGPT capacity failures", () => {
+  const authJson = JSON.stringify({
+    tokens: {
+      id_token: "id-token",
+      access_token: "dtn_secret_access",
+      refresh_token: runOnlyRefreshToken,
+      account_id: "account",
+    },
+  });
+  const subscriptionInput = {
+    ...input,
+    eventsPath: `${automationWorkspaceRoot}/.responder/harness-events-1.jsonl`,
+    model: { ...input.model, subscription: { authJson } },
+  };
+  const threadId = "01a1cfe2-dde5-7401-99dc-70c8558e2218";
+  const events = (...lines: unknown[]) => lines.map((line) => JSON.stringify(line)).join("\n");
+  const started = { type: "thread.started", thread_id: threadId };
+  const worked = { type: "item.completed", item: { id: "item_0", type: "agent_message", text: "Read the Sentry event." } };
+  const atCapacity = { type: "turn.failed", error: { message: "Selected model is at capacity. Please try a different model." } };
+  const finished = { type: "item.completed", item: { id: "item_1", type: "agent_message", text: "Posted the fix." } };
+  // Symlink check, harness install, credential home, credential move.
+  const setup = ["Process exited with code 0\n", "Process exited with code 0\n", "Process exited with code 0\n", "Process exited with code 0\n"];
+  const sessionWith = (codexResults: string[]) => {
+    const execCommand = vi.fn().mockResolvedValue("Process exited with code 0\n");
+    for (const result of [...setup, ...codexResults]) execCommand.mockResolvedValueOnce(result);
+    return {
+      execCommand,
+      materializeEntry: vi.fn().mockResolvedValue(undefined),
+    } as unknown as DaytonaSandboxSession;
+  };
+  const codexCommands = (session: DaytonaSandboxSession) =>
+    vi.mocked(session.execCommand).mock.calls.map(([args]) => args.cmd).filter((cmd) => cmd.includes("CODEX_HOME="));
+
+  it("keeps the subscription thread so it can resume, and the broker run ephemeral", () => {
+    expect(buildCodexAutomationCommand(subscriptionInput)).not.toContain("--ephemeral");
+    expect(buildCodexAutomationCommand(input)).toContain("--ephemeral");
+  });
+
+  it("waits 30 s, then 60 s, before resuming", () => {
+    expect(subscriptionCapacityRetryDelaysMs).toEqual([30_000, 60_000]);
+  });
+
+  it("resumes the thread with a fixed prompt and prints only the new events", () => {
+    const command = buildCodexAutomationCommand(subscriptionInput, undefined, threadId);
+    expect(command).toContain(`'resume' '${threadId}' '${subscriptionCapacityResumePrompt}' < '/dev/null'`);
+    expect(command).toContain(`>> '${subscriptionInput.eventsPath}' || harness_status=$?`);
+    expect(command).toContain(`tail -c +$((harness_offset + 1)) '${subscriptionInput.eventsPath}'`);
+    expect(command).not.toContain("automation-prompt.txt' >");
+    expect(() => buildCodexAutomationCommand(subscriptionInput, undefined, "x; rm -rf /"))
+      .toThrow("Invalid Codex thread ID");
+  });
+
+  it("resumes the thread when the model is at capacity", async () => {
+    const session = sessionWith([
+      `Process exited with code 1\nOutput:\n${events(started, worked, atCapacity)}\n`,
+      `Process exited with code 0\nOutput:\n${events(started, finished)}\n`,
+    ]);
+
+    const result = await runCodexAutomation(session, subscriptionInput, { capacityRetryDelaysMs: [0, 0] });
+
+    expect(result.eventStream).toContain("Read the Sentry event.");
+    expect(result.eventStream).toContain("Posted the fix.");
+    const commands = codexCommands(session);
+    expect(commands).toHaveLength(2);
+    expect(commands[0]).not.toContain("resume");
+    expect(commands[1]).toMatch(new RegExp(`resume'"'"' '"'"'${threadId}'"'"' `, "u"));
+    expect(session.execCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cmd: expect.stringContaining("rm -rf /home/daytona/.responder-subscription-auth") }),
+    );
+  });
+
+  it("fails with the capacity error once the retries are used up", async () => {
+    const failed = `Process exited with code 1\nOutput:\n${events(started, worked, atCapacity)}\n`;
+    const session = sessionWith([failed, failed, failed]);
+
+    const run = runCodexAutomation(session, subscriptionInput, { capacityRetryDelaysMs: [0, 0] });
+
+    await expect(run).rejects.toThrow(
+      /^Codex automation harness failed: Selected model is at capacity\. Please try a different model\.$/u,
+    );
+    await expect(run).rejects.not.toBeInstanceOf(AutomationSubscriptionRefusalError);
+    expect(codexCommands(session)).toHaveLength(3);
+  });
+
+  it("names the resumed attempt's own failure instead of the earlier capacity error", async () => {
+    const session = sessionWith([
+      `Process exited with code 1\nOutput:\n${events(started, worked, atCapacity)}\n`,
+      `Process exited with code 137\nOutput:\n${events(started)}\n`,
+    ]);
+
+    await expect(runCodexAutomation(session, subscriptionInput, { capacityRetryDelaysMs: [0, 0] }))
+      .rejects.toThrow(/^Codex automation harness failed: Codex exited with code 137$/u);
+    expect(codexCommands(session)).toHaveLength(2);
+  });
+
+  it("does not resume once the run has stopped", async () => {
+    const session = sessionWith([`Process exited with code 1\nOutput:\n${events(started, worked, atCapacity)}\n`]);
+    const stop = new AbortController();
+    stop.abort(new Error("cancelled"));
+
+    await expect(runCodexAutomation(session, { ...subscriptionInput, signal: stop.signal }, { capacityRetryDelaysMs: [60_000] }))
+      .rejects.toThrow();
+    expect(codexCommands(session)).toHaveLength(1);
+    expect(session.execCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cmd: expect.stringContaining("rm -rf /home/daytona/.responder-subscription-auth") }),
+    );
+  });
+
+  it("does not resume after other failures", async () => {
+    const disconnected = { type: "turn.failed", error: { message: "stream disconnected before completion" } };
+    const session = sessionWith([`Process exited with code 1\nOutput:\n${events(started, disconnected)}\n`]);
+
+    await expect(runCodexAutomation(session, subscriptionInput, { capacityRetryDelaysMs: [0, 0] }))
+      .rejects.toThrow("stream disconnected before completion");
+    expect(codexCommands(session)).toHaveLength(1);
+  });
 });

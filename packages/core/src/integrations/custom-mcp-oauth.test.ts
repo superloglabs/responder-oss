@@ -19,8 +19,10 @@ vi.mock("@modelcontextprotocol/sdk/client/auth.js", async (importOriginal) => ({
   auth: mocks.auth,
 }));
 
+import { selectResourceURL } from "@modelcontextprotocol/sdk/client/auth.js";
 import {
   beginCustomMcpOAuth,
+  CustomMcpOAuthProvider,
   McpOAuthRefreshError,
   oauthConnectionRefreshMessage,
   refreshCustomMcpOAuth,
@@ -75,6 +77,30 @@ describe("custom MCP OAuth discovery", () => {
   });
 });
 
+describe("custom MCP OAuth resource indicator", () => {
+  const redirectUrl = "https://responder.example/api/integrations/railway/callback";
+  const metadata = {
+    authorization_servers: ["https://backboard.railway.com"],
+    resource: "https://backboard.railway.com",
+  };
+
+  it("names the advertised resource by default", async () => {
+    const provider = new CustomMcpOAuthProvider({ redirectUrl });
+
+    await expect(
+      selectResourceURL("https://backboard.railway.com", provider, metadata),
+    ).resolves.toEqual(new URL("https://backboard.railway.com"));
+  });
+
+  it("leaves the resource out when the server rejects it", async () => {
+    const provider = new CustomMcpOAuthProvider({ redirectUrl, resourceIndicator: false });
+
+    await expect(
+      selectResourceURL("https://backboard.railway.com", provider, metadata),
+    ).resolves.toBeUndefined();
+  });
+});
+
 describe("custom MCP OAuth refresh", () => {
   const input = {
     mcpUrl: "https://mcp.example.test/mcp",
@@ -109,10 +135,10 @@ describe("custom MCP OAuth refresh", () => {
   it("names the provider and connection in the message", () => {
     expect(
       oauthConnectionRefreshMessage(
-        { displayName: "swishis.grafana.net", provider: "grafana" },
+        { displayName: "acme.grafana.net", provider: "grafana" },
         new McpOAuthRefreshError(true),
       ),
-    ).toBe('Reconnect the Grafana Cloud connection "swishis.grafana.net" in Settings.');
+    ).toBe('Reconnect the Grafana Cloud connection "acme.grafana.net" in Settings.');
     expect(
       oauthConnectionRefreshMessage(
         { provider: "cloudflare" },

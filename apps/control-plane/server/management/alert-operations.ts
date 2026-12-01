@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { limitedTelemetryClient } from "../workspace-limits.js";
 import { organizationHasCapability } from "../../../../packages/core/src/db/organization-capabilities.js";
 import {
   createTelemetryAlert,
@@ -133,7 +134,7 @@ async function requireAlerts(context: ManagementContext): Promise<TelemetryClien
   if (!client || !telemetry || !alerts) {
     throw new ManagementError(404, "Alerts are not available in this workspace.", "alerts_unavailable");
   }
-  return client;
+  return limitedTelemetryClient(client, context.organizationId);
 }
 
 // Checks a whole alert with the rules the Alerts page applies.
@@ -161,6 +162,24 @@ async function checkSlack(context: ManagementContext, slack: AlertSlackTarget | 
 }
 
 export const alertOperations = [
+  defineOperation({
+    name: "watch_alert",
+    summary: "Watch an alert",
+    description: "Watches an alert from this conversation: each time it, or one of its groups, starts firing or recovers.",
+    mcpOnly: true,
+    method: "POST",
+    path: "/alerts/{alertId}/watch",
+    tag: "Alerts",
+    effect: "read",
+    input: z.object({ alertId, once: z.boolean().default(false).describe("Stop watching after the first change.") }),
+    output: z.object({ alert: z.object({ id: z.uuid(), name: z.string() }) }),
+    async run(context, input) {
+      await requireAlerts(context);
+      const alert = await findTelemetryAlert(context.organizationId, input.alertId);
+      if (!alert) throw alertNotFound();
+      return { alert: { id: alert.id, name: alert.name } };
+    },
+  }),
   defineOperation({
     name: "list_alerts",
     summary: "List alerts",

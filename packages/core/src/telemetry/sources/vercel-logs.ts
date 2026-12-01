@@ -10,27 +10,47 @@ import {
   type OtlpLogsRequest,
   stringOrEmpty,
 } from "./otlp-json.js";
+import { fieldsSeverity, jsonLogFields, levelSeverity, type LogSeverity } from "../structured-log.js";
 
 // Vercel log drains deliver JSON: an array of records, one record, or NDJSON.
 // https://vercel.com/docs/drains/reference/logs
 
 export type VercelLogRecord = Record<string, unknown>;
 
-const severities: Record<string, { number: number; text: string }> = {
-  debug: { number: 5, text: "DEBUG" },
-  error: { number: 17, text: "ERROR" },
-  fatal: { number: 21, text: "FATAL" },
-  info: { number: 9, text: "INFO" },
-  warn: { number: 13, text: "WARN" },
-  warning: { number: 13, text: "WARN" },
-};
+// Vercel sets a line's level from its stream: stdout is info and stderr is
+// error, whatever the line says. A JSON line's own level wins.
+function recordSeverity(log: VercelLogRecord): LogSeverity | undefined {
+  const fields = jsonLogFields(log.message);
+  return (fields ? fieldsSeverity(fields) : undefined) ?? levelSeverity(log.level);
+}
+
+// More records than a drain sends in one delivery.
+const maxRecords = 50_000;
+
+// The non-blank lines, stopping once there are more than a delivery holds.
+function ndjsonLines(text: string): string[] {
+  const lines: string[] = [];
+  let start = 0;
+  while (start <= text.length) {
+    const newline = text.indexOf("\n", start);
+    const end = newline === -1 ? text.length : newline;
+    const line = text.slice(start, end).replace(/\r$/u, "");
+    if (line.trim()) {
+      lines.push(line);
+      if (lines.length > maxRecords) throw new Error("Too many Vercel log records");
+    }
+    start = end + 1;
+  }
+  return lines;
+}
 
 export function parseVercelLogs(body: string, contentType: string): VercelLogRecord[] {
   const text = body.trim();
   if (!text) return [];
   const records = contentType.toLowerCase().includes("ndjson")
-    ? text.split(/\r?\n/u).filter((line) => line.trim()).map((line) => JSON.parse(line) as unknown)
+    ? ndjsonLines(text).map((line) => JSON.parse(line) as unknown)
     : ([JSON.parse(text)] as unknown[]).flat();
+  if (records.length > maxRecords) throw new Error("Too many Vercel log records");
   return records.map((record) => {
     if (!record || typeof record !== "object" || Array.isArray(record)) throw new Error("Invalid Vercel log record");
     return record as VercelLogRecord;
@@ -50,7 +70,7 @@ function resourceAttributes(log: VercelLogRecord): OtlpKeyValue[] {
 }
 
 function logRecord(log: VercelLogRecord): OtlpLogRecord {
-  const severity = typeof log.level === "string" ? severities[log.level.toLowerCase()] : undefined;
+  const severity = recordSeverity(log);
   const proxy = objectOrEmpty(log.proxy);
   const traceId = hexId(log.traceId ?? log["trace.id"], 32);
   const spanId = hexId(log.spanId ?? log["span.id"], 16);

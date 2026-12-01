@@ -1,12 +1,10 @@
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowRightIcon } from "@phosphor-icons/react";
 import { authErrorCode } from "../auth-error-code";
 import { authClient } from "../auth-client";
 import { resetBrowserAnalytics } from "../browser-analytics";
-import { trackRedditSignupPixel } from "../reddit-pixel";
+import { trackSignupConversion } from "../signup-conversion";
 import { socialAuthErrorMessage, socialAuthUrls } from "../social-auth-url";
-import { trackXSignupPixel } from "../x-pixel";
 import {
   explicitSignupIntent,
   explicitSignupStorageKey,
@@ -14,16 +12,18 @@ import {
   tryLegacyEmailSignIn,
 } from "../legacy-account-handoff";
 import { workspaceSlug } from "./workspace";
+import { useSessionScreen } from "./session-screen";
 import { automationSetupReturnPath } from "../pages/shared-automation-template-presentation";
+import { ActiveWorkspaceCheck } from "./active-workspace-check";
 import { ImpersonationBanner } from "./impersonation-banner";
 import { OrganizationCapabilitiesProvider } from "./organization-capabilities-provider";
 import { requestCapabilities } from "../organization-capabilities";
 import { newWorkspacePath } from "../primary-navigation";
 import { ProviderGlyph } from "./icons";
 import { ColorThemeToggle } from "./color-theme-toggle";
-import { OnboardingFrame, OnboardingLoading } from "./onboarding-frame";
-import { AppFrameSkeleton, WorkspaceListSkeleton } from "./screen-skeletons";
-import { onboardingStepAtPath, onboardingStepStages, onboardingSteps } from "../pages/onboarding-presentation";
+import { OnboardingLoading } from "./onboarding-frame";
+import { AppFrameSkeleton, CardContentSkeleton, WorkspaceListSkeleton } from "./screen-skeletons";
+import { onboardingStepAtPath } from "../pages/onboarding-presentation";
 import {
   cellSwitchUrl,
   fetchWorkspacesInOtherCells,
@@ -45,7 +45,7 @@ export function AuthFrame({ children }: AuthGateProps) {
       <ColorThemeToggle className="authThemeToggle" />
       <section className="authCard">
         <div className="authBrand">
-          <img alt="Superlog" draggable={false} src="/superlog-wordmark.svg" />
+          <img alt="Superlog" draggable={false} src="/superlog-mark.svg" />
         </div>
         {children}
       </section>
@@ -111,102 +111,119 @@ export function SignIn({
         provider,
       }),
     );
-    // First-time social signups land with this marker so the X signup pixel
-    // fires exactly once, in AuthGate. Stale OAuth parameters are removed so
-    // retries do not accumulate duplicate errors in the return URL.
-    const signupIntent = isCreatingAccount ? crypto.randomUUID() : undefined;
-    const returnUrls = socialAuthUrls(window.location.href, signupIntent);
-    if (isCreatingAccount) {
-      sessionStorage.setItem(
-        explicitSignupStorageKey,
-        `social:${signupIntent}`,
-      );
-    }
-    const result = await authClient.signIn.social({
-      provider,
-      ...returnUrls,
-    });
-    if (result.error || !result.data) {
+    try {
+      // First-time social signups land with this marker so the X signup pixel
+      // fires exactly once, in AuthGate. Stale OAuth parameters are removed so
+      // retries do not accumulate duplicate errors in the return URL.
+      const signupIntent = isCreatingAccount ? crypto.randomUUID() : undefined;
+      const returnUrls = socialAuthUrls(window.location.href, signupIntent);
       if (isCreatingAccount) {
-        sessionStorage.removeItem(explicitSignupStorageKey);
+        sessionStorage.setItem(
+          explicitSignupStorageKey,
+          `social:${signupIntent}`,
+        );
       }
-      console.error(
-        JSON.stringify({
-          event: "social_sign_in_failed",
-          provider,
-          errorCode: authErrorCode(result.error, "missing_data"),
-        }),
-      );
+      const result = await authClient.signIn.social({
+        provider,
+        ...returnUrls,
+      });
+      if (result.error || !result.data) {
+        if (isCreatingAccount) {
+          sessionStorage.removeItem(explicitSignupStorageKey);
+        }
+        console.error(
+          JSON.stringify({
+            event: "social_sign_in_failed",
+            provider,
+            errorCode: authErrorCode(result.error, "missing_data"),
+          }),
+        );
+        setSocialProvider(null);
+        setError(
+          result.error?.message ??
+            `${provider === "google" ? "Google" : "GitHub"} sign in failed`,
+        );
+        return;
+      }
+    } catch {
+      if (isCreatingAccount) sessionStorage.removeItem(explicitSignupStorageKey);
       setSocialProvider(null);
-      setError(
-        result.error?.message ??
-          `${provider === "google" ? "Google" : "GitHub"} sign in failed`,
-      );
-      return;
+      console.error(JSON.stringify({ event: "social_sign_in_failed", provider, errorCode: "network_error" }));
+      setError("Could not connect. Please try again.");
     }
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isSubmitting || socialProvider !== null) return;
     setError(null);
     setIsSubmitting(true);
 
     const data = new FormData(event.currentTarget);
     const email = String(data.get("email") ?? "");
     const password = String(data.get("password") ?? "");
-    if (isCreatingAccount && allowLegacyHandoff) {
-      // AuthGate clears a legacy marker after the newly-created session is
-      // visible. Keeping this intent in sessionStorage closes the race between
-      // Better Auth returning a session and the clear request completing.
-      sessionStorage.setItem(explicitSignupStorageKey, "email");
-    }
-    const result = isCreatingAccount
-      ? await authClient.signUp.email({
-          email,
-          name: String(data.get("name") ?? ""),
-          password,
-        })
-      : await authClient.signIn.email({ email, password });
-
-    if (result.error) {
-      if (isCreatingAccount) {
-        sessionStorage.removeItem(explicitSignupStorageKey);
-      } else if (allowLegacyHandoff) {
-        const targetUrl = await tryLegacyEmailSignIn(email, password);
-        if (targetUrl) {
-          console.info(
-            JSON.stringify({ event: "legacy_email_handoff_success" }),
-          );
-          window.location.replace(targetUrl);
-          return;
-        }
+    try {
+      if (isCreatingAccount && allowLegacyHandoff) {
+        // AuthGate clears a legacy marker after the newly-created session is
+        // visible. Keeping this intent in sessionStorage closes the race between
+        // Better Auth returning a session and the clear request completing.
+        sessionStorage.setItem(explicitSignupStorageKey, "email");
       }
-      setIsSubmitting(false);
-      console.error(
+      const result = isCreatingAccount
+        ? await authClient.signUp.email({
+            email,
+            name: String(data.get("name") ?? ""),
+            password,
+          })
+        : await authClient.signIn.email({ email, password });
+
+      if (result.error) {
+        if (isCreatingAccount) {
+          sessionStorage.removeItem(explicitSignupStorageKey);
+        } else if (allowLegacyHandoff) {
+          const targetUrl = await tryLegacyEmailSignIn(email, password);
+          if (targetUrl) {
+            console.info(
+              JSON.stringify({ event: "legacy_email_handoff_success" }),
+            );
+            window.location.replace(targetUrl);
+            return;
+          }
+        }
+        setIsSubmitting(false);
+        console.error(
+          JSON.stringify({
+            event: isCreatingAccount
+              ? "email_sign_up_failed"
+              : "email_sign_in_failed",
+            errorCode: authErrorCode(result.error),
+          }),
+        );
+        setError(result.error.message ?? "Authentication failed");
+        return;
+      }
+      // The form stays busy until the new session replaces it.
+      console.info(
         JSON.stringify({
           event: isCreatingAccount
-            ? "email_sign_up_failed"
-            : "email_sign_in_failed",
-          errorCode: authErrorCode(result.error),
+            ? "email_sign_up_success"
+            : "email_sign_in_success",
         }),
       );
-      setError(result.error.message ?? "Authentication failed");
-      return;
-    }
-    setIsSubmitting(false);
-    console.info(
-      JSON.stringify({
-        event: isCreatingAccount
-          ? "email_sign_up_success"
-          : "email_sign_in_success",
-      }),
-    );
-    // During MCP OAuth the response is the next step of that flow, which
-    // the auth client follows, so it may not include the new user.
-    const signedUpUserId = (result.data as { user?: { id?: string } }).user?.id;
-    if (isCreatingAccount && signedUpUserId) {
-      trackRedditSignupPixel(signedUpUserId);
-      trackXSignupPixel(signedUpUserId);
+      // During MCP OAuth the response is the next step of that flow, which
+      // the auth client follows, so it may not include the new user.
+      const signedUpUserId = (result.data as { user?: { id?: string } }).user?.id;
+      if (isCreatingAccount && signedUpUserId) {
+        trackSignupConversion(signedUpUserId);
+      }
+    } catch {
+      console.error(JSON.stringify({
+        event: isCreatingAccount ? "email_sign_up_failed" : "email_sign_in_failed",
+        errorCode: "network_error",
+      }));
+      if (isCreatingAccount) sessionStorage.removeItem(explicitSignupStorageKey);
+      setIsSubmitting(false);
+      setError("Could not connect. Please try again.");
     }
   }
 
@@ -217,7 +234,7 @@ export function SignIn({
     window.location.assign(cellSwitchUrl(cell, new URL(window.location.href)));
   }
   const regionChoice =
-    allowRegionChoice && !isInvitation && cells?.current && cells.cells.length > 1
+    isCreatingAccount && allowRegionChoice && !isInvitation && cells?.current && cells.cells.length > 1
       ? { current: cells.current, options: cells.cells }
       : null;
 
@@ -240,20 +257,23 @@ export function SignIn({
         ) : null}
         <div className="authHeading">
         <h1>{heading}</h1>
-        <button
-          className="authSwitch"
-          disabled={isSubmitting || socialProvider !== null}
-          onClick={() => {
-            setError(null);
-            setShowPassword(false);
-            setIsCreatingAccount((value) => !value);
-          }}
-          type="button"
-        >
-          {isCreatingAccount
-            ? "Already have an account? Sign in"
-            : "Don’t have an account? Get started"}
-        </button>
+        <div className="authAccountSwitch">
+          <span className="authSwitchPrompt">
+            {isCreatingAccount ? "Already have an account?" : "Don’t have an account?"}
+          </span>{" "}
+          <button
+            className="authSwitch"
+            disabled={isSubmitting || socialProvider !== null}
+            onClick={() => {
+              setError(null);
+              setShowPassword(false);
+              setIsCreatingAccount((value) => !value);
+            }}
+            type="button"
+          >
+            {isCreatingAccount ? "Sign in" : "Get started"}
+          </button>
+        </div>
         </div>
         <p className={isInvitation || settingUpTemplate ? undefined : "authDescription"}>{description}</p>
       </div>
@@ -371,19 +391,27 @@ export function SignIn({
             </button>
           </span>
         </div>
-        {error ? <p className="authError">{error}</p> : null}
         <button
-          className="button button--primary authSubmit"
-          disabled={isSubmitting}
+          aria-busy={isSubmitting}
+          aria-label={isSubmitting
+            ? isCreatingAccount ? "Creating account…" : "Signing in…"
+            : isCreatingAccount ? "Create account" : "Sign in"}
+          className="button button--primary authSubmit authSubmit--animated"
+          disabled={isSubmitting || socialProvider !== null}
           type="submit"
         >
-          {isSubmitting
-            ? "Please wait…"
-            : isCreatingAccount
-              ? "Create account"
-              : "Sign in"}
+          <span aria-hidden="true" className="authSubmitIdle">
+            {isCreatingAccount ? "Create account" : "Sign in"}
+          </span>
+          <span aria-hidden="true" className="authSubmitPending">
+            {isSubmitting && <span className="dsSpinner" />}
+            {isCreatingAccount ? "Creating account…" : "Signing in…"}
+          </span>
         </button>
       </form>
+      <div className="authFeedback" aria-live="polite" aria-atomic="true">
+        {error ? <p className="authError">{error}</p> : null}
+      </div>
       <p className="authTerms">
         By {isCreatingAccount ? "creating an account" : "signing in"}, you agree to the <a href="/tos">Terms of Service</a> and{" "}
         <a href="/privacy">Privacy Policy</a>.
@@ -531,6 +559,16 @@ function WorkspaceInOtherCell({
   );
 }
 
+// The sign-in card holds the place while the workspace list loads, so a new
+// member does not see the workspace picker before naming their workspace.
+function WorkspaceSetupLoading() {
+  return (
+    <AuthFrame>
+      <CardContentSkeleton label="Loading workspaces…" />
+    </AuthFrame>
+  );
+}
+
 interface WorkspaceSetupProps {
   // Reports while a new workspace is being created, so the gate keeps this
   // setup on screen after the workspace becomes active.
@@ -647,14 +685,12 @@ function WorkspaceSetup({ onCreating, onReady }: WorkspaceSetupProps) {
     onCreating(false);
   }
 
-  // The setup card holds the place while the workspace list loads, so a new
-  // member does not see the workspace picker before guided setup.
   if (organizations.isPending && !automationSetupReturnPath(window.location)) {
-    return <OnboardingLoading step="workspace" />;
+    return <WorkspaceSetupLoading />;
   }
 
   if (lookForOtherCells && !stayHere) {
-    if (elsewhere === undefined) return <OnboardingLoading step="workspace" />;
+    if (elsewhere === undefined) return <WorkspaceSetupLoading />;
     if (elsewhere && elsewhere.workspaces.length > 0) {
       return <WorkspaceInOtherCell found={elsewhere} onStay={() => setStayHere(true)} />;
     }
@@ -664,28 +700,13 @@ function WorkspaceSetup({ onCreating, onReady }: WorkspaceSetupProps) {
   // they came to set up a template.
   if (isGuided) {
     return (
-      <OnboardingFrame
-        activeStages={onboardingStepStages.workspace}
-        footer={
-          <button
-            className="onboarding__primary"
-            disabled={isSubmitting}
-            form="workspace-create"
-            type="submit"
-          >
-            {isSubmitting ? "Creating workspace…" : "Create workspace"}
-            <ArrowRightIcon aria-hidden="true" size={14} />
-          </button>
-        }
-        step="workspace"
-        steps={onboardingSteps}
-      >
-        <div className="onboarding__intro">
+      <AuthFrame>
+        <div className="authIntro">
           <h1>Name your workspace</h1>
           <p>Usually your company name. Your team will see it.</p>
         </div>
-        <form className="onboarding__form" id="workspace-create" onSubmit={create}>
-          <label className="onboarding__field">
+        <form className="authForm" onSubmit={create}>
+          <label className="authField">
             <span>Workspace name</span>
             <input
               autoFocus
@@ -696,9 +717,24 @@ function WorkspaceSetup({ onCreating, onReady }: WorkspaceSetupProps) {
               type="text"
             />
           </label>
-          {error ? <p className="onboarding__error" role="alert">{error}</p> : null}
+          <button
+            aria-busy={isSubmitting}
+            aria-label={isSubmitting ? "Creating workspace…" : "Create workspace"}
+            className="button button--primary authSubmit authSubmit--animated"
+            disabled={isSubmitting}
+            type="submit"
+          >
+            <span aria-hidden="true" className="authSubmitIdle">Create workspace</span>
+            <span aria-hidden="true" className="authSubmitPending">
+              {isSubmitting && <span className="dsSpinner" />}
+              Creating workspace…
+            </span>
+          </button>
         </form>
-      </OnboardingFrame>
+        <div className="authFeedback" aria-live="polite" aria-atomic="true">
+          {error ? <p className="authError">{error}</p> : null}
+        </div>
+      </AuthFrame>
     );
   }
 
@@ -753,6 +789,15 @@ function WorkspaceSetup({ onCreating, onReady }: WorkspaceSetupProps) {
   );
 }
 
+// The link confirms an email only in the browser signed in to that account.
+function confirmationLinkError(code: string | null): string | null {
+  if (!code) return null;
+  if (code === "SIGN_IN_REQUIRED") {
+    return "Open the confirmation link in a browser signed in to this account.";
+  }
+  return "That confirmation link is invalid or expired. Send a new one.";
+}
+
 function InvitationGate({
   email,
   emailVerified,
@@ -766,9 +811,7 @@ function InvitationGate({
 }) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(() =>
-    new URL(window.location.href).searchParams.get("error")
-      ? "That confirmation link is invalid or expired. Send a new one."
-      : null,
+    confirmationLinkError(new URL(window.location.href).searchParams.get("error")),
   );
   const [verificationSent, setVerificationSent] = useState(false);
 
@@ -880,7 +923,7 @@ function InvitationGate({
           <h1>Confirm your email</h1>
           <p>
             {verificationSent
-              ? `We sent a link to ${email}. Open it to come back here and join the workspace.`
+              ? `We sent a link to ${email}. Open it in this browser to come back here and join the workspace.`
               : `To join this workspace, confirm that you own ${email}. We'll email you a link.`}
           </p>
         </div>
@@ -1004,6 +1047,7 @@ export function AuthGate({ children }: AuthGateProps) {
   const signedInUserId = session.data?.user.id;
   const activeOrganizationId = session.data?.session.activeOrganizationId;
   const [isCreatingWorkspace, setIsCreatingWorkspace] = useState(false);
+  const screen = useSessionScreen(session);
   // A signed-in visitor's next /app visit on any cell's host comes back here.
   useEffect(() => {
     if (signedInUserId && cells?.current) {
@@ -1029,8 +1073,7 @@ export function AuthGate({ children }: AuthGateProps) {
       window.history.replaceState(window.history.state, "", url);
     }
     if (intent.trackSocialSignup) {
-      trackRedditSignupPixel(signedInUserId);
-      trackXSignupPixel(signedInUserId);
+      trackSignupConversion(signedInUserId);
     }
     let cancelled = false;
     async function routeLegacyAccount() {
@@ -1068,9 +1111,9 @@ export function AuthGate({ children }: AuthGateProps) {
     <AppFrameSkeleton />
   );
 
-  if (session.isPending) return loading;
+  if (screen === "loading") return loading;
 
-  if (session.error) {
+  if (screen === "unavailable") {
     return (
       <AuthFrame>
         <div className="authIntro">
@@ -1139,9 +1182,15 @@ export function AuthGate({ children }: AuthGateProps) {
   return (
     <>
       <ImpersonationBanner />
-      <OrganizationCapabilitiesProvider fallback={loading}>
-        {children}
-      </OrganizationCapabilitiesProvider>
+      <ActiveWorkspaceCheck
+        activeOrganizationId={session.data.session.activeOrganizationId}
+        fallback={loading}
+        onCleared={session.refetch}
+      >
+        <OrganizationCapabilitiesProvider fallback={loading}>
+          {children}
+        </OrganizationCapabilitiesProvider>
+      </ActiveWorkspaceCheck>
     </>
   );
 }

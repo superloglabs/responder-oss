@@ -806,6 +806,90 @@
       "when": 1793794701822,
       "tag": "0114_better_auth_1_7_oauth",
       "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1794087997208,
+      "tag": "0115_issue_linear_tickets_account_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1794162301872,
+      "tag": "0116_sandbox_install_dependencies",
+      "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1794171552814,
+      "tag": "0117_log_watches",
+      "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1794249870024,
+      "tag": "0118_aws_log_subscriptions",
+      "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1794652053460,
+      "tag": "0119_slack_connect_channels",
+      "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1794854807871,
+      "tag": "0120_handoff_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1795530380680,
+      "tag": "0121_jira_integration",
+      "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1795602956849,
+      "tag": "0122_render_integration",
+      "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1795618899717,
+      "tag": "0123_automation_grant_provider_failed",
+      "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1795624924239,
+      "tag": "0124_sandbox_image_usage",
+      "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1795625549587,
+      "tag": "0125_legacy_mcp_forwards",
+      "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1795628349256,
+      "tag": "0126_agent_pull_request_safeguards",
+      "breakpoints": true
     }
   ]
 }

@@ -9,6 +9,7 @@ import {
   onboardingStepFromPath,
   onboardingSteps,
   recommendedTemplates,
+  returnedConnectionError,
   templateProviders,
 } from "./onboarding-presentation";
 import type { CatalogPlan, PlanCatalog } from "../plan-comparison";
@@ -43,6 +44,36 @@ describe("connectedProviders", () => {
       { id: "sentry", state: "available" },
       { id: "slack", state: "setup_required" },
     ])).toEqual(["github"]);
+  });
+});
+
+describe("returnedConnectionError", () => {
+  it("explains a failed or cancelled connection for the provider it names", () => {
+    expect(returnedConnectionError("?integration=posthog&status=error&reason=connection_failed", "posthog"))
+      .toBe("The connection could not be completed.");
+    expect(returnedConnectionError("?integration=posthog&status=error&reason=cancelled", "posthog"))
+      .toBe("The connection was cancelled.");
+  });
+
+  it("tells the person who can connect a GitHub installation they cannot fully see", () => {
+    expect(returnedConnectionError("?integration=github&status=error&reason=partial_repository_access", "github"))
+      .toMatch(/organization owner or admin, or someone with access to every repository of that installation/u);
+  });
+
+  it("tells the person who can connect a GitHub installation they can only partly write to", () => {
+    expect(returnedConnectionError("?integration=github&status=error&reason=read_only_repository_access", "github"))
+      .toMatch(/write access to every repository of that installation/u);
+  });
+
+  it("tells the person who can connect a Slack workspace another Superlog workspace holds", () => {
+    expect(returnedConnectionError("?integration=slack&status=error&reason=slack_team_connected_elsewhere", "slack"))
+      .toMatch(/owner or admin of that Superlog workspace/u);
+  });
+
+  it("ignores other providers, successful connections, and plain visits", () => {
+    expect(returnedConnectionError("?integration=datadog&status=error", "posthog")).toBeNull();
+    expect(returnedConnectionError("?integration=posthog&status=connected", "posthog")).toBeNull();
+    expect(returnedConnectionError("", "posthog")).toBeNull();
   });
 });
 

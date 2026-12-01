@@ -61,6 +61,9 @@ types. `drizzle/` contains the ordered schema history.
   The endpoint is fixed to read-only tools and a bounded set of observability and
   analytics features, and the worker additionally requires the MCP read-only annotation.
   PostHog alerts enter through watched Slack channels rather than a second webhook path.
+  For the projects a workspace chooses, the worker reads error and fatal log
+  lines every minute through PostHog's REST logs API with the connection's
+  token and sends them to the collector as OTLP logs.
 - Grafana Cloud uses dynamic OAuth client registration against Grafana's hosted
   MCP endpoint for one stack and requests only the read and query scopes.
   Self-hosted Grafana runs the pinned `mcp-grafana` binary with a service
@@ -81,6 +84,15 @@ types. `drizzle/` contains the ordered schema history.
   read-only connection holds only viewer scopes, checked at connection and
   after every refresh. A redeploy connection holds member access, and its
   redeploy and restart tools are offered only to tag mode and automations.
+  Railway has no log drains, so the worker reads the runtime logs of the
+  environments a workspace chooses every minute and sends them to the
+  collector as OTLP logs. It uses the token of the connection the
+  environment was chosen with, read-only or redeploy, and only reads.
+- Render connects with an encrypted API key, which reaches every workspace
+  its user belongs to. The worker reads only the logs of the services and
+  workspaces a workspace chooses, within one shared budget of 24 log requests
+  a minute per connection, under Render's limit of 30 per user. Render has no investigation
+  tools.
 - Linear context uses its read-only MCP endpoint. Ticket creation goes through
   a separate controlled tool that records a stable request before writing and
   stores the resulting Linear identifier and link. Automations reach Linear
@@ -111,7 +123,9 @@ types. `drizzle/` contains the ordered schema history.
 - Repository work runs in a separate sandbox. GitHub credentials stay outside
   the sandbox; the service streams selected repository snapshots through
   bounded worker scratch storage and into the isolated workspace without
-  buffering the complete archive in worker memory.
+  buffering the complete archive in worker memory. A repository with
+  submodules is fetched with Git on the worker. Git runs without the worker's
+  environment and reaches only github.com, whatever URLs `.gitmodules` names.
 - Workspace skills are text folders (a `SKILL.md` and reference files such as
   an OpenAPI spec) that an automation run writes to
   `.responder/skills/<name>` in its sandbox and lists in the agent's prompt.
@@ -124,11 +138,20 @@ types. `drizzle/` contains the ordered schema history.
   their installers and CDNs, Debian's package mirrors, and GitHub on the
   list. A restricted sandbox reaches only the listed domains,
   the public application host (model broker and context servers), and the
-  allowed hosts of the secrets it mounts. Vercel enforces
+  allowed hosts of the secrets it mounts. On Vercel it also reaches
+  `mise-versions.jdx.dev`, where mise looks up the runtime versions that
+  repositories ask for in their version files. Vercel enforces
   this with a custom firewall policy; Daytona with a domain allowlist, which
-  needs Daytona Tier 3 or higher and holds at most 100 domains. The worker
-  applies the list after every sandbox start and resume, so a change reaches
-  a paused sandbox on its next turn. A run fails if the provider rejects the
+  needs Daytona Tier 3 or higher and holds at most 100 domains. On Vercel the
+  firewall also limits what a restricted sandbox can do on the domains it
+  reaches. On the public application host it reaches only the model broker
+  and context servers, and only with its own run's token; other requests are
+  refused. On the starting list's domains and mise's, a request that carries
+  any credential other than a mounted secret's placeholder has its credential
+  headers emptied, so code in the sandbox cannot publish, push, or upload
+  there as an account of its own. Domains a workspace adds are not changed.
+  The worker applies the list after every sandbox start and resume, so a
+  change reaches a paused sandbox on its next turn. A run fails if the provider rejects the
   list.
 - Workspace memories are facts members save for agents, in Claude Code's
   memory format: a name, one-line description, and type in front matter, and
@@ -146,6 +169,14 @@ types. `drizzle/` contains the ordered schema history.
   created by Responder. Comment text is untrusted input, human comments are
   ignored, and the controlled publisher can only fast-forward the existing PR
   branch, reply to the supplied thread IDs, and resolve those threads.
+- A deployment may run one extension service on its private network. The
+  control plane forwards requests under the extension's path prefix to it with
+  a shared bearer token; for a signed-in member of the active workspace it
+  adds the member, workspace, and role in `x-responder-*` headers, and drops
+  any such headers, cookies, and authorization the browser sent. The
+  extension's `internal/` routes are not reachable from outside. Verified
+  Slack button presses whose action ID has the extension's prefix are
+  acknowledged and forwarded to it; it answers through Slack's response URL.
 - Tenant trace responses omit the initial composed runtime instructions. The
   raw stored trace retains them for an operator's private diagnostics.
 - The management API (`/api/v1`) and MCP server (`/api/mcp`) accept
@@ -165,14 +196,22 @@ types. `drizzle/` contains the ordered schema history.
   are dropped. Operations that take a secret value, such as storing a
   workspace secret or a model API key, are not offered as MCP tools.
 - While customers move from the old Superlog product, its MCP server forwards
-  a migrated project's requests to `/api/mcp` with the shared
-  `LEGACY_MCP_FORWARD_TOKEN` in `x-legacy-mcp-forward-token`. The request acts
-  as the member whose verified email is in `x-legacy-mcp-user-email`, in the
-  workspace whose ID is in `x-legacy-mcp-project-id`; it is refused when the
-  workspace is not in this cell or the person is not its member. A token that
-  could only read in the old product sends `x-legacy-mcp-access: read` and
-  gets only read-only tools. Without the token configured, forwarded requests
-  are refused. This is removed when the old product shuts down.
+  a moved project's requests to `/api/mcp` with an assertion in
+  `x-legacy-mcp-assertion`: a compact JWS signed with the old server's Ed25519
+  key (`alg: EdDSA`). Its claims are `iss: superlog-legacy-mcp`, `aud` (this
+  cell's origin), `iat` and `exp` (at most 120 seconds apart), `jti`, `project`
+  (the old project ID), `email` (the token owner's), `access` (`read` or
+  `read-write`), and `body` (the base64url SHA-256 of the request body). The
+  cell verifies it with `LEGACY_MCP_FORWARD_PUBLIC_KEYS` and accepts it only
+  for a project listed in `legacy_mcp_forwards`, acting as the member of that
+  row's workspace with a verified email equal to `email`. Each `jti` is
+  accepted once and kept in `legacy_mcp_forward_assertions` until the
+  assertion can no longer be accepted: `exp` plus the 30-second clock skew.
+  A token that could only read in the old product gets only read-only tools.
+  The earlier shared-credential headers (`x-legacy-mcp-forward-token` and the
+  project, email and access headers) are not read: a request with them and
+  no assertion is an ordinary MCP request and gets 401 without an API key or
+  OAuth token. Forwarding is removed when the old product shuts down.
 
 ## Management API and MCP server
 
@@ -223,6 +262,22 @@ investigation credits.
   machine hours when the plan includes them. A balance whose plan bills usage
   past it does not stop work. Work already running finishes and is charged
   even if it goes past a balance. Operator replays are not charged.
+- Every member can see billing. Only workspace owners and admins can start a
+  checkout, change or cancel the plan, or open the payment portal.
+- Failed work is charged for what it used, because what runs in its sandbox
+  can end it on purpose. Usage is waived only when the failure was
+  Responder's: the model provider failed, timed out, or could not be
+  reached, or refused Responder's own credentials; the model broker could
+  not serve Responder-funded requests; or a stopping worker handed an
+  automation turn to the next worker. For automation runs the model broker
+  records such a failure on the turn's grant, outside the sandbox, including
+  a server error the provider reports inside a stream. A rate limit or a
+  rejected request does not count. Pull request work, which runs no
+  workspace code, is not charged when it fails.
+- A build of the workspace's sandbox image runs its setup script, so it is
+  work too: it checks the balances before its sandbox starts, and its sandbox
+  time is charged as workload `sandbox_image`. A Signal-only workspace runs
+  no agent sandboxes and cannot change its sandbox settings.
 - On plans without machine hours, the billing page splits the period's charges
   into model usage and sandbox time from these rows. Autumn's balance remains
   the total.
@@ -303,7 +358,10 @@ an empty token refuses every request.
 - A provider webhook for a tenant this cell does not hold is forwarded to the
   cells that hold it. Event webhooks are copied to every such cell; interactive
   Slack actions and Discord interactions go to one owner cell, because the
-  provider uses one cell's response. OAuth callbacks return to the cell named
+  provider uses one cell's response. A Slack button whose block ID is
+  `cell:<cell id>` goes to that cell instead, for messages a cell posts to a
+  Slack team that another cell holds: the named cell handles it even when it
+  does not hold the team, and an unknown cell ID is routed by team as usual. OAuth callbacks return to the cell named
   in their state.
 - The user support page lists the users of every cell.
 - A person signed in to a cell where they belong to no workspace is told which
@@ -335,8 +393,21 @@ share and defaults to 1 while OTLP export is on.
   writes one per forwarded call; the OpenAI client and AI SDK calls that pass
   `modelCallTelemetry` are traced by their instrumentations. Prompts and
   outputs are not recorded.
-- Metrics are the Node.js runtime metrics and `http.server.request.duration`
-  by route template, exported every 60 seconds.
+- Spans keep only the `user-agent`, `content-type`, and `content-length`
+  request and response headers. URL attributes, span names, and HTTP
+  breadcrumb URLs drop query strings and fragments, and so do these fields of
+  Sentry events: the request URL, the transaction name, and the data and
+  description of the trace context and of each span. A Sentry event's request
+  keeps no other headers and loses its cookies, body, and query string.
+  Exception messages and other contexts are not scrubbed. Password reset
+  tokens and Slack webhook paths are replaced with `[redacted]`. A span
+  processor scrubs spans before both exporters, and Sentry's `beforeSendSpan`,
+  `beforeSendTransaction`, and `beforeBreadcrumb` do the same for what Sentry
+  records on its own (`packages/core/src/observability/span-scrubbing.ts`).
+- Metrics are the Node.js runtime metrics, process memory
+  (`process.memory.usage` for resident set size, `nodejs.memory.external`, and
+  `nodejs.memory.array_buffers`), and `http.server.request.duration` by route
+  template, exported every 60 seconds.
 - With `VITE_SUPERLOG_INGEST_ENDPOINT` and `VITE_SUPERLOG_INGEST_KEY`, every
   page load starts `@superlog/browser`, for signed-out visitors too. It sends
   errors, page loads, and Web Vitals straight to that ingest endpoint with the
