@@ -48,6 +48,16 @@ describe("browser telemetry", () => {
     expect(isIgnored("undefined is not an object (evaluating 'window.ethereumConfig.x')")).toBe(false);
   });
 
+  it("ignores EIP-1193 provider errors that wallet extensions reject promises with", () => {
+    const isIgnored = (message: string) => ignoredErrors.some((pattern) => pattern.test(message));
+
+    expect(isIgnored('{"code":4001,"message":"wallet must has at least one account"}')).toBe(true);
+    expect(isIgnored('{"code":4100,"message":"The requested method and/or account has not been authorized"}')).toBe(true);
+    expect(isIgnored('{"code":40010,"message":"not a provider error"}')).toBe(false);
+    expect(isIgnored('{"code":-32603,"message":"Internal error"}')).toBe(false);
+    expect(isIgnored("Request failed with status 4001")).toBe(false);
+  });
+
   it("drops errors raised only by code without a script URL, as extensions inject in Firefox", () => {
     const event = (stacktrace?: string) => ({
       attributes: {},

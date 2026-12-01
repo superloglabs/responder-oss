@@ -49,8 +49,15 @@ export function ignoredUrls(origin: string): RegExp[] {
 
 // Errors from scripts the browser injects into the page, not from the
 // application. Brave on iOS runs `window.ethereum.selectedAddress = undefined`
-// on page load, which throws when its wallet is off.
-export const ignoredErrors: RegExp[] = [/\bwindow\.ethereum\b/u];
+// on page load, which throws when its wallet is off. Wallet extensions also
+// reject promises with plain EIP-1193 provider errors, such as
+// `{"code":4001,"message":"wallet must has at least one account"}`. They have
+// no stack, so the SDK cannot tell they come from an extension, and the
+// application has no wallet code that would raise them.
+export const ignoredErrors: RegExp[] = [
+  /\bwindow\.ethereum\b/u,
+  /^\{"code":(?:4001|4100|4200|4900|4901),"message":/u,
+];
 
 const FRAME = /^\s+at\s|@.*:\d+:\d+$/u;
 const ANONYMOUS_CODE_FRAME = /@<anonymous code>:\d+:\d+$/u;
