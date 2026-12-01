@@ -21,6 +21,10 @@ export function ProductUpdateArticlePage() {
   return <Navigate replace to="/app" />;
 }
 
+export function BlogPostPage() {
+  return <Navigate replace to="/app" />;
+}
+
 export function TeamPage() {
   return <Navigate replace to="/app" />;
 }

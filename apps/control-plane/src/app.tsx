@@ -5,6 +5,7 @@ import { editionSeoMetadataForPath } from "./edition-metadata";
 import {
   BlogArticlePage,
   BlogIndexPage,
+  BlogPostPage,
   ChangelogPage,
   ComparisonIndexPage,
   ComparisonPage,
@@ -186,6 +187,7 @@ export function App() {
         path={blogArticlePath}
       />
       <Route element={<ProductUpdateArticlePage />} path="/blog/quieter-incidents-slack-and-connectors" />
+      <Route element={<BlogPostPage />} path="/blog/:slug" />
       {import.meta.env.DEV ? (
         <>
           <Route element={<DesignLibraryPage />} path="/_design" />
