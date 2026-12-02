@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type RailwayLogLine, railwayLogBlocks, railwayLogsToOtlp, railwaySeverity } from "./railway-logs.js";
+import { pythonException, type RailwayLogLine, railwayLogBlocks, railwayLogsToOtlp, railwaySeverity } from "./railway-logs.js";
 
 function line(message: string, timestamp: string, overrides: Partial<RailwayLogLine> = {}): RailwayLogLine {
   return {
@@ -49,6 +49,32 @@ describe("railwaySeverity", () => {
     expect(railwaySeverity({ message: "Information about the failed payment", severity: "error" }).text).toBe("ERROR");
     expect(railwaySeverity({ message: "ERROR: payment failed", severity: "error" }).text).toBe("ERROR");
   });
+
+  it("reads the level a program writes after its name", () => {
+    expect(railwaySeverity({ message: "s6-rc: info: service web: starting", severity: "error" }).text).toBe("INFO");
+    expect(railwaySeverity({ message: "/package/admin/s6-overlay/libexec/preinit: info: /run permissions ok", severity: "error" }).text)
+      .toBe("INFO");
+    expect(railwaySeverity({ message: "s6-rc: warning: service runner is marked as essential", severity: "error" }).text).toBe("WARN");
+    expect(railwaySeverity({ message: "KeyError: info: missing", severity: "error" }).text).toBe("ERROR");
+  });
+});
+
+describe("pythonException", () => {
+  it("reads the exception after the last traceback, not the lines after it", () => {
+    expect(pythonException([
+      "2026-11-30 12:00:04,718 ERROR app: Failed to sync invoices",
+      "Traceback (most recent call last):",
+      '  File "/app/client.py", line 45, in list_invoices',
+      "    response = await fetch()",
+      "PaymentApiError: The payment API rejected the request.",
+      "The server responded with: {'ok': False}",
+    ])).toEqual({ message: "The payment API rejected the request.", type: "PaymentApiError" });
+  });
+
+  it("is null without a traceback or an exception line", () => {
+    expect(pythonException(["2026-11-30 12:00:04,718 ERROR app: Failed to sync invoices"])).toBeNull();
+    expect(pythonException(["Traceback (most recent call last):", '  File "/app/client.py", line 45, in list_invoices'])).toBeNull();
+  });
 });
 
 describe("railwayLogBlocks", () => {
@@ -88,6 +114,66 @@ describe("railwayLogBlocks", () => {
     expect(blocks).toHaveLength(2);
     expect(blocks[0]!.lines).toEqual(messages.slice(0, 10));
     expect(blocks[1]!.lines).toEqual(["Worker restarted"]);
+  });
+
+  it("joins a Python logging record with its message lines and traceback", () => {
+    const messages = [
+      "2026-11-30 12:00:04,718 ERROR billing.sync: Failed to sync invoices (error: The payment API rejected the request.",
+      "The server responded with: {'ok': False, 'error': 'expired_key'}); Retrying...",
+      "Traceback (most recent call last):",
+      '  File "/app/.venv/lib/python3.12/site-packages/payments/client.py", line 45, in list_invoices',
+      "    response = await self.api_call(\"invoices.list\")",
+      "payments.errors.PaymentApiError: The payment API rejected the request. (url: https://payments.example/v1/invoices)",
+      "The server responded with: {'ok': False, 'error': 'expired_key'}",
+      "2026-11-30 12:00:09,239 WARNING billing.sync: retrying in 5s",
+    ];
+    const blocks = railwayLogBlocks(messages.map((message, index) =>
+      line(message, `2026-11-30T12:00:05.${String(index * 5000).padStart(9, "0")}Z`)));
+    expect(blocks.map((block) => [block.severity.text, block.lines])).toEqual([
+      ["ERROR", messages.slice(0, 7)],
+      ["WARN", messages.slice(7)],
+    ]);
+    const [request] = railwayLogsToOtlp(blocks, { environmentId: "env", services: {} });
+    expect(request!.resourceLogs[0]!.scopeLogs[0]!.logRecords[0]!.attributes).toEqual(expect.arrayContaining([
+      { key: "exception.type", value: { stringValue: "payments.errors.PaymentApiError" } },
+      { key: "exception.message", value: { stringValue: "The payment API rejected the request. (url: https://payments.example/v1/invoices)" } },
+    ]));
+  });
+
+  it("keeps a record's lines together when Railway stamps them out of order", () => {
+    // Railway stamps one write's lines in chunks whose stamps interleave, so
+    // a traceback's lines can arrive in any order before the next record.
+    const messages = [
+      "2026-11-30 12:02:52,010 ERROR reports.export: Export failed",
+      "ExportError: the storage bucket is read-only",
+      '  File "/app/reports/storage.py", line 351, in write_file',
+      "Traceback (most recent call last):",
+      '  File "/app/reports/export.py", line 108, in export_report',
+      "2026-11-30 12:02:52,028 ERROR reports.export: Export failed",
+    ];
+    const blocks = railwayLogBlocks(messages.map((message, index) =>
+      line(message, `2026-11-30T12:02:52.${String(index * 5000).padStart(9, "0")}Z`)));
+    expect(blocks.map((block) => block.lines.length)).toEqual([5, 1]);
+  });
+
+  it("keeps a record below error level to its traceback, so a later error stays its own", () => {
+    const blocks = railwayLogBlocks([
+      line("2026-11-30 12:00:00,000 WARNING app: retrying", "2026-11-30T12:00:00.000000100Z"),
+      line("Traceback (most recent call last):", "2026-11-30T12:00:00.000000200Z"),
+      line('  File "/app/main.py", line 3, in <module>', "2026-11-30T12:00:00.000000300Z"),
+      line("TimeoutError: timed out", "2026-11-30T12:00:00.000000400Z"),
+      line("Error: payment failed", "2026-11-30T12:00:00.000000500Z"),
+    ]);
+    expect(blocks.map((block) => [block.severity.text, block.lines.length])).toEqual([["WARN", 4], ["ERROR", 1]]);
+  });
+
+  it("ends a traceback at an exception that reads like a record's level", () => {
+    const blocks = railwayLogBlocks([
+      line("Traceback (most recent call last):", "2026-11-30T12:00:00.000000100Z"),
+      line('  File "/app/main.py", line 3, in <module>', "2026-11-30T12:00:00.000000200Z"),
+      line("Error: invalid input", "2026-11-30T12:00:00.000000300Z"),
+    ]);
+    expect(blocks.map((block) => block.lines.length)).toEqual([3]);
   });
 
   it("joins a Postgres error's detail, hint, and statement lines", () => {
