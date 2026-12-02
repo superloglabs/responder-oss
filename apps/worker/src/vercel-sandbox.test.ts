@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encryptCredentials } from "@responder/core/credentials/encryption";
 import type { VercelSandboxConfig } from "@responder/core/sandbox-config";
 import { sandboxNetworkFor } from "@responder/core/sandbox-network";
-import { resumeSandbox, serializeSandboxSession } from "./sandbox-runtime.js";
+import { pausedSandboxExpired, resumeSandbox, serializeSandboxSession } from "./sandbox-runtime.js";
 import { miseVersionsHost, vercelSandboxPath } from "./sandbox-snapshot.js";
 import { containsDaytonaSecretPlaceholder } from "./secret-safety.js";
 import {
@@ -392,6 +392,32 @@ describe("createVercelSandboxSession", () => {
       source: { snapshotId: "snap_paused", type: "snapshot" },
     }));
     expect(session.state.environment).toEqual({ PATH: vercelSandboxPath, SERVICE_KEY: "dtn_secret_1" });
+  });
+
+  it("reports an expired snapshot apart from other resume failures", async () => {
+    const persisted = {
+      environment: {},
+      sandboxId: "sbx-old",
+      snapshotId: "snap_paused",
+      snapshotSandboxId: "sbx-old",
+      workspacePersistence: "snapshot",
+    };
+    const client = {
+      deserializeSessionState: vi.fn().mockResolvedValue({
+        ...persisted,
+        manifest: new Manifest({ root: "/vercel/sandbox" }),
+      }),
+    } as unknown as VercelSandboxClient;
+    const gone = Object.assign(new Error("gone"), { response: { status: 410 } });
+    const outage = Object.assign(new Error("unavailable"), { response: { status: 503 } });
+    vi.mocked(Sandbox.create).mockRejectedValueOnce(gone).mockRejectedValueOnce(outage);
+
+    const expired = await resumeVercelSandbox(client, persisted, config).catch((error: unknown) => error);
+    expect(pausedSandboxExpired(expired)).toBe(true);
+    expect((expired as Error).cause).toBe(gone);
+    const failed = await resumeVercelSandbox(client, persisted, config).catch((error: unknown) => error);
+    expect(failed).toBe(outage);
+    expect(pausedSandboxExpired(failed)).toBe(false);
   });
 
   it("runs the session's commands detached", async () => {
