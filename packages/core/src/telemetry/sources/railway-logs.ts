@@ -57,6 +57,11 @@ const leadingLevel =
   /^\s*(?:\[?\d{4}-\d{2}-\d{2}[T ][\d:.,]+(?:Z|[+-]\d{2}:?\d{2})?\]?\s*[-|]?\s*)?\[?(trace|debug|info|notice|warn|warning)\]?(?=[\s:|\]-])/iu;
 // logfmt, as Go's slog and logrus write it.
 const logfmtLevel = /(?:^|\s)level=["']?(trace|debug|info|notice|warn|warning)\b/iu;
+// A program's name and then its level, as s6-overlay and many Unix tools
+// write to stderr: `s6-rc: info: service web: starting`. The name is in
+// lower case, so a Python exception such as `KeyError: info` is not read as
+// a level.
+const programLevel = /^[a-z0-9/][\w./-]*: (trace|debug|info|notice|warn|warning): /u;
 // Postgres writes every line to stderr after its log_line_prefix, by default
 // a timestamp with its zone and the process ID, sometimes followed by
 // user@database: `2026-11-19 13:01:27.463 UTC [130] LOG:  checkpoint
@@ -103,7 +108,8 @@ export function railwaySeverity(line: Pick<RailwayLogLine, "attributes" | "messa
   const level = (line.severity ?? line.attributes?.find((item) => item.key === "level")?.value ?? "").toLowerCase();
   const severity = severities[level];
   if (severity && severity.number < 17) return severity;
-  const named = leadingLevel.exec(line.message)?.[1] ?? logfmtLevel.exec(line.message)?.[1] ?? postgresSeverityName(line.message);
+  const named = leadingLevel.exec(line.message)?.[1] ?? logfmtLevel.exec(line.message)?.[1] ??
+    programLevel.exec(line.message)?.[1] ?? postgresSeverityName(line.message);
   const lower = named ? severities[named.toLowerCase()] : undefined;
   if (lower && (!severity || lower.number < severity.number)) return lower;
   return severity ?? { number: 0, text: "" };
@@ -117,8 +123,23 @@ const chainedTraceback = /^(?:During handling of the above exception|The above e
 const tracebackStart = "Traceback (most recent call last):";
 // The line that ends a Python traceback: the exception and its message.
 const tracebackEnd = /^[A-Za-z_][\w.]*(?:: .*)?$/u;
+// A line that starts a log record: it begins with its time, its level, or a
+// program's name and level, as a logger writes a record's first line.
+// Python's logging writes the rest of a record, such as the second line of
+// its message and its traceback, on unmarked lines after it. A level is in
+// upper or lower case, so an exception such as `Error: invalid input`, the
+// end of a traceback, does not start a record.
+const recordTime = /^\[?\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}/u;
+const recordLevel =
+  /^\[?(?:trace|debug|info|notice|warn|warning|error|critical|fatal|panic|TRACE|DEBUG|INFO|NOTICE|WARN|WARNING|ERROR|CRITICAL|FATAL|PANIC)\b/u;
+const recordProgram = /^[a-z0-9/][\w./-]*: (?:trace|debug|info|notice|warn|warning|error|critical|fatal|panic): /u;
+
+function isRecordStart(message: string): boolean {
+  return recordTime.test(message) || recordLevel.test(message) || recordProgram.test(message);
+}
 // Lines of one write arrive within microseconds of each other.
 const continuationGapNanos = 1_000_000_000n;
+const errorSeverityNumber = 17;
 const maxBlockLines = 200;
 const maxBodyChars = 32_000;
 
@@ -133,15 +154,33 @@ function replica(line: RailwayLogLine): string {
   return line.tags?.deploymentInstanceId ?? line.tags?.deploymentId ?? line.tags?.serviceId ?? "";
 }
 
-type OpenBlock = { block: RailwayLogBlock; last: bigint; lastText: string; traceback: boolean };
+type OpenBlock = { block: RailwayLogBlock; last: bigint; lastText: string; record: boolean; traceback: boolean };
 
 // Whether the line joins the replica's open block, and whether it opens or
 // closes a Python traceback in it.
-function joins(open: OpenBlock, message: string): { joins: boolean; traceback: boolean } {
-  if (message.trim() === tracebackStart && chainedTraceback.test(open.lastText)) return { joins: true, traceback: true };
-  if (open.traceback && tracebackEnd.test(message)) return { joins: true, traceback: false };
+//
+// A block that starts a record keeps the lines after it until the next
+// record starts. A record of an error keeps every line at error level, as
+// the rest of a record written to stderr is; a line with its own lower
+// level is a record of its own. A record below error level keeps its
+// traceback and the lines that continue it, so an error written on its own
+// after an info record stays an error. Railway stamps the lines of one write
+// in parallel chunks, so the lines of a record can arrive out of order and
+// between another record's lines; reading up to the next record keeps most
+// of them together whatever their order.
+function joins(open: OpenBlock, line: RailwayLogLine): { joins: boolean; traceback: boolean } {
+  const { message } = line;
   if (postgresDetail.test(message)) return { joins: true, traceback: open.traceback };
-  return { joins: continuation.test(message), traceback: open.traceback };
+  if (isRecordStart(message)) return { joins: false, traceback: false };
+  // A line with its own lower level, such as one written to stdout, is not
+  // part of an error, however it is indented.
+  const own = railwaySeverity(line).number;
+  if (open.block.severity.number >= errorSeverityNumber && own > 0 && own < errorSeverityNumber) return { joins: false, traceback: false };
+  if (message.trim() === tracebackStart && (open.record || chainedTraceback.test(open.lastText))) return { joins: true, traceback: true };
+  if (open.traceback && tracebackEnd.test(message)) return { joins: true, traceback: false };
+  if (continuation.test(message)) return { joins: true, traceback: open.traceback };
+  const errorRecord = open.record && open.block.severity.number >= errorSeverityNumber;
+  return { joins: errorRecord && own >= errorSeverityNumber, traceback: open.traceback };
 }
 
 /**
@@ -167,7 +206,7 @@ export function railwayLogBlocks(lines: RailwayLogLine[]): RailwayLogBlock[] {
     const key = processKey ?? latest.get(replicaKey) ?? replicaKey;
     const current = open.get(key);
     if (current && nanos - current.last <= continuationGapNanos && current.block.lines.length < maxBlockLines) {
-      const next = joins(current, line.message);
+      const next = joins(current, line);
       if (next.joins) {
         current.block.lines.push(line.message);
         current.last = nanos;
@@ -180,7 +219,13 @@ export function railwayLogBlocks(lines: RailwayLogLine[]): RailwayLogBlock[] {
     const block: RailwayLogBlock = { first: line, lines: [line.message], nanos, severity: railwaySeverity(line) };
     blocks.push(block);
     const blockKey = processKey ?? replicaKey;
-    open.set(blockKey, { block, last: nanos, lastText: line.message, traceback: line.message.trim() === tracebackStart });
+    open.set(blockKey, {
+      block,
+      last: nanos,
+      lastText: line.message,
+      record: isRecordStart(line.message),
+      traceback: line.message.trim() === tracebackStart,
+    });
     latest.set(replicaKey, blockKey);
   }
   // A block of blank lines says nothing.
@@ -191,12 +236,30 @@ export function railwayLogBlocks(lines: RailwayLogLine[]): RailwayLogBlock[] {
 const jsErrorLine = /^(?:Uncaught\s+)?([A-Z][\w$]*(?:Error|Exception)|Error)(?:: ([\s\S]*))?$/u;
 const jsFrame = /^\s+at\s/u;
 
+// The exception of a Python traceback in the block: the first line after
+// the last traceback's start that is not indented and reads as `Type` or
+// `Type: message`. The last traceback is the one Python raised last. Lines
+// after the exception, such as the second line of its message, are not it.
+export function pythonException(lines: string[]): { message: string; type: string } | null {
+  const start = lines.findLastIndex((line) => line.trim() === tracebackStart);
+  if (start < 0) return null;
+  for (const line of lines.slice(start + 1)) {
+    if (!line.trim() || /^\s/u.test(line)) continue;
+    const match = /^([A-Za-z_][\w.]*)(?::\s*(.*))?$/u.exec(line.trimEnd());
+    if (match) return { message: match[2] ?? "", type: match[1]! };
+  }
+  return null;
+}
+
 export function exceptionAttributes(lines: string[], body: string): Array<OtlpKeyValue | null> {
   const match = jsErrorLine.exec(lines[0] ?? "");
-  if (!match || !lines.slice(1).some((line) => jsFrame.test(line))) return [];
+  const error = match && lines.slice(1).some((line) => jsFrame.test(line))
+    ? { message: match[2] ?? "", type: match[1]! }
+    : pythonException(lines);
+  if (!error) return [];
   return [
-    attribute("exception.type", match[1]),
-    attribute("exception.message", match[2] ?? ""),
+    attribute("exception.type", error.type),
+    attribute("exception.message", error.message),
     attribute("exception.stacktrace", body),
   ];
 }
