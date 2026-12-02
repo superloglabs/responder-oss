@@ -173,6 +173,15 @@ describe("railwayLogBlocks", () => {
     expect(blocks.map((block) => [block.severity.text, block.lines.length])).toEqual([["ERROR", 2], ["INFO", 1]]);
   });
 
+  it("keeps an indented line with its own lower level out of an error block", () => {
+    const blocks = railwayLogBlocks([
+      line("TypeError: boom", "2026-11-30T12:00:00.000000100Z"),
+      line("    at charge (/app/dist/payments.js:10:5)", "2026-11-30T12:00:00.000000200Z"),
+      line("    queue drained", "2026-11-30T12:00:00.000000300Z", { severity: "info" }),
+    ]);
+    expect(blocks.map((block) => [block.severity.text, block.lines.length])).toEqual([["ERROR", 2], ["INFO", 1]]);
+  });
+
   it("starts a record at any level, and not at an exception that names a level", () => {
     const blocks = railwayLogBlocks([
       line("2026-11-30 12:00:00,000 ERROR app: sync failed", "2026-11-30T12:00:00.000000100Z"),

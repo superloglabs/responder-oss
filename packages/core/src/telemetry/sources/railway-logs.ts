@@ -172,11 +172,15 @@ function joins(open: OpenBlock, line: RailwayLogLine): { joins: boolean; traceba
   const { message } = line;
   if (postgresDetail.test(message)) return { joins: true, traceback: open.traceback };
   if (isRecordStart(message)) return { joins: false, traceback: false };
+  // A line with its own lower level, such as one written to stdout, is not
+  // part of an error, however it is indented.
+  const own = railwaySeverity(line).number;
+  if (open.block.severity.number >= errorSeverityNumber && own > 0 && own < errorSeverityNumber) return { joins: false, traceback: false };
   if (message.trim() === tracebackStart && (open.record || chainedTraceback.test(open.lastText))) return { joins: true, traceback: true };
   if (open.traceback && tracebackEnd.test(message)) return { joins: true, traceback: false };
   if (continuation.test(message)) return { joins: true, traceback: open.traceback };
   const errorRecord = open.record && open.block.severity.number >= errorSeverityNumber;
-  return { joins: errorRecord && railwaySeverity(line).number >= errorSeverityNumber, traceback: open.traceback };
+  return { joins: errorRecord && own >= errorSeverityNumber, traceback: open.traceback };
 }
 
 /**
