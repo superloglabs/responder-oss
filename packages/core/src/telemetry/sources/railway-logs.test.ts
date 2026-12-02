@@ -142,18 +142,58 @@ describe("railwayLogBlocks", () => {
 
   it("keeps a record's lines together when Railway stamps them out of order", () => {
     // Railway stamps one write's lines in chunks whose stamps interleave, so
-    // a traceback's lines can arrive in any order before the next record.
-    const messages = [
-      "2026-11-30 12:02:52,010 ERROR reports.export: Export failed",
-      "ExportError: the storage bucket is read-only",
-      '  File "/app/reports/storage.py", line 351, in write_file',
-      "Traceback (most recent call last):",
-      '  File "/app/reports/export.py", line 108, in export_report',
-      "2026-11-30 12:02:52,028 ERROR reports.export: Export failed",
-    ];
-    const blocks = railwayLogBlocks(messages.map((message, index) =>
-      line(message, `2026-11-30T12:02:52.${String(index * 5000).padStart(9, "0")}Z`)));
-    expect(blocks.map((block) => block.lines.length)).toEqual([5, 1]);
+    // a record's exception and frames can be stamped before its traceback's
+    // start. Lines are joined in stamp order, whatever order they come in.
+    const header = "2026-11-30 12:02:52,010 ERROR reports.export: Export failed";
+    const exception = "ExportError: the storage bucket is read-only";
+    const innerFrame = '  File "/app/reports/storage.py", line 351, in write_file';
+    const start = "Traceback (most recent call last):";
+    const outerFrame = '  File "/app/reports/export.py", line 108, in export_report';
+    const next = "2026-11-30 12:02:52,028 ERROR reports.export: Export failed";
+    const blocks = railwayLogBlocks([
+      line(start, "2026-11-30T12:02:52.000002600Z"),
+      line(next, "2026-11-30T12:02:52.000004000Z"),
+      line(exception, "2026-11-30T12:02:52.000001300Z"),
+      line(header, "2026-11-30T12:02:52.000001000Z"),
+      line(outerFrame, "2026-11-30T12:02:52.000002700Z"),
+      line(innerFrame, "2026-11-30T12:02:52.000001400Z"),
+    ]);
+    expect(blocks.map((block) => block.lines)).toEqual([
+      [header, exception, innerFrame, start, outerFrame],
+      [next],
+    ]);
+  });
+
+  it("keeps a line with its own lower level out of an error record", () => {
+    const blocks = railwayLogBlocks([
+      line("2026-11-30 12:00:00,000 ERROR app: sync failed", "2026-11-30T12:00:00.000000100Z"),
+      line("The server responded with: 401", "2026-11-30T12:00:00.000000200Z"),
+      line("worker restarted", "2026-11-30T12:00:00.000000300Z", { severity: "info" }),
+    ]);
+    expect(blocks.map((block) => [block.severity.text, block.lines.length])).toEqual([["ERROR", 2], ["INFO", 1]]);
+  });
+
+  it("starts a record at any level, and not at an exception that names a level", () => {
+    const blocks = railwayLogBlocks([
+      line("2026-11-30 12:00:00,000 ERROR app: sync failed", "2026-11-30T12:00:00.000000100Z"),
+      line("KeyError: info: missing", "2026-11-30T12:00:00.000000200Z"),
+      line("app: error: cannot open socket", "2026-11-30T12:00:00.000000300Z"),
+      line("panic: runtime error: index out of range", "2026-11-30T12:00:00.000000400Z"),
+    ]);
+    expect(blocks.map((block) => block.lines)).toEqual([
+      ["2026-11-30 12:00:00,000 ERROR app: sync failed", "KeyError: info: missing"],
+      ["app: error: cannot open socket"],
+      ["panic: runtime error: index out of range"],
+    ]);
+  });
+
+  it("does not take a level-prefixed record for a traceback's exception", () => {
+    const blocks = railwayLogBlocks([
+      line("Traceback (most recent call last):", "2026-11-30T12:00:00.000000100Z"),
+      line('  File "/app/main.py", line 3, in <module>', "2026-11-30T12:00:00.000000200Z"),
+      line('INFO:     10.0.0.1:0 - "GET /health HTTP/1.1" 200 OK', "2026-11-30T12:00:00.000000300Z"),
+    ]);
+    expect(blocks.map((block) => block.lines.length)).toEqual([2, 1]);
   });
 
   it("keeps a record below error level to its traceback, so a later error stays its own", () => {
@@ -172,8 +212,10 @@ describe("railwayLogBlocks", () => {
       line("Traceback (most recent call last):", "2026-11-30T12:00:00.000000100Z"),
       line('  File "/app/main.py", line 3, in <module>', "2026-11-30T12:00:00.000000200Z"),
       line("Error: invalid input", "2026-11-30T12:00:00.000000300Z"),
+      // The traceback has ended, so a later exception line is not its end.
+      line("RuntimeError: worker stopped", "2026-11-30T12:00:00.000000400Z"),
     ]);
-    expect(blocks.map((block) => block.lines.length)).toEqual([3]);
+    expect(blocks.map((block) => block.lines.length)).toEqual([3, 1]);
   });
 
   it("joins a Postgres error's detail, hint, and statement lines", () => {

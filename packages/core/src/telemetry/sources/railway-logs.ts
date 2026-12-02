@@ -123,14 +123,20 @@ const chainedTraceback = /^(?:During handling of the above exception|The above e
 const tracebackStart = "Traceback (most recent call last):";
 // The line that ends a Python traceback: the exception and its message.
 const tracebackEnd = /^[A-Za-z_][\w.]*(?:: .*)?$/u;
-// A line that starts a log record: it begins with its time or its level, as
-// a logger writes a record's first line. Python's logging writes the rest of
-// a record, such as the second line of its message and its traceback, on
-// unmarked lines after it.
-const recordStart = new RegExp(
-  String.raw`^(?:\[?\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}|\[?(?:trace|debug|info|notice|warn|warning|error|critical|fatal)\b)|${programLevel.source}`,
-  "iu",
-);
+// A line that starts a log record: it begins with its time, its level, or a
+// program's name and level, as a logger writes a record's first line.
+// Python's logging writes the rest of a record, such as the second line of
+// its message and its traceback, on unmarked lines after it. A level is in
+// upper or lower case, so an exception such as `Error: invalid input`, the
+// end of a traceback, does not start a record.
+const recordTime = /^\[?\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}/u;
+const recordLevel =
+  /^\[?(?:trace|debug|info|notice|warn|warning|error|critical|fatal|panic|TRACE|DEBUG|INFO|NOTICE|WARN|WARNING|ERROR|CRITICAL|FATAL|PANIC)\b/u;
+const recordProgram = /^[a-z0-9/][\w./-]*: (?:trace|debug|info|notice|warn|warning|error|critical|fatal|panic): /u;
+
+function isRecordStart(message: string): boolean {
+  return recordTime.test(message) || recordLevel.test(message) || recordProgram.test(message);
+}
 // Lines of one write arrive within microseconds of each other.
 const continuationGapNanos = 1_000_000_000n;
 const errorSeverityNumber = 17;
@@ -154,21 +160,23 @@ type OpenBlock = { block: RailwayLogBlock; last: bigint; lastText: string; recor
 // closes a Python traceback in it.
 //
 // A block that starts a record keeps the lines after it until the next
-// record starts: one record of an error keeps every line, and a record
-// below error level keeps its traceback and the lines that continue it, so
-// an error written on its own after an info record stays an error. Railway
-// stamps the lines of one write in parallel chunks, so the lines of a record
-// can arrive out of order and between another record's lines; reading up to
-// the next record keeps most of them together whatever their order.
-function joins(open: OpenBlock, message: string): { joins: boolean; traceback: boolean } {
+// record starts. A record of an error keeps every line at error level, as
+// the rest of a record written to stderr is; a line with its own lower
+// level is a record of its own. A record below error level keeps its
+// traceback and the lines that continue it, so an error written on its own
+// after an info record stays an error. Railway stamps the lines of one write
+// in parallel chunks, so the lines of a record can arrive out of order and
+// between another record's lines; reading up to the next record keeps most
+// of them together whatever their order.
+function joins(open: OpenBlock, line: RailwayLogLine): { joins: boolean; traceback: boolean } {
+  const { message } = line;
   if (postgresDetail.test(message)) return { joins: true, traceback: open.traceback };
-  // An exception such as `Error: invalid input` ends the traceback even
-  // though it reads like the start of a record.
-  if (open.traceback && tracebackEnd.test(message)) return { joins: true, traceback: false };
-  if (recordStart.test(message)) return { joins: false, traceback: false };
+  if (isRecordStart(message)) return { joins: false, traceback: false };
   if (message.trim() === tracebackStart && (open.record || chainedTraceback.test(open.lastText))) return { joins: true, traceback: true };
-  if (open.record && open.block.severity.number >= errorSeverityNumber) return { joins: true, traceback: open.traceback };
-  return { joins: continuation.test(message), traceback: open.traceback };
+  if (open.traceback && tracebackEnd.test(message)) return { joins: true, traceback: false };
+  if (continuation.test(message)) return { joins: true, traceback: open.traceback };
+  const errorRecord = open.record && open.block.severity.number >= errorSeverityNumber;
+  return { joins: errorRecord && railwaySeverity(line).number >= errorSeverityNumber, traceback: open.traceback };
 }
 
 /**
@@ -194,7 +202,7 @@ export function railwayLogBlocks(lines: RailwayLogLine[]): RailwayLogBlock[] {
     const key = processKey ?? latest.get(replicaKey) ?? replicaKey;
     const current = open.get(key);
     if (current && nanos - current.last <= continuationGapNanos && current.block.lines.length < maxBlockLines) {
-      const next = joins(current, line.message);
+      const next = joins(current, line);
       if (next.joins) {
         current.block.lines.push(line.message);
         current.last = nanos;
@@ -211,7 +219,7 @@ export function railwayLogBlocks(lines: RailwayLogLine[]): RailwayLogBlock[] {
       block,
       last: nanos,
       lastText: line.message,
-      record: recordStart.test(line.message),
+      record: isRecordStart(line.message),
       traceback: line.message.trim() === tracebackStart,
     });
     latest.set(replicaKey, blockKey);
