@@ -197,8 +197,10 @@ types. `drizzle/` contains the ordered schema history.
   workspace secret or a model API key, are not offered as MCP tools.
 - While customers move from the old Superlog product, its MCP server forwards
   a moved project's requests to `/api/mcp` with an assertion in
-  `x-legacy-mcp-assertion`: a compact JWS signed with the old server's Ed25519
-  key (`alg: EdDSA`). Its claims are `iss: superlog-legacy-mcp`, `aud` (this
+  `x-legacy-mcp-assertion`: a compact JWS signed with the old server's
+  ML-DSA-87 key (`alg: ML-DSA-87`; `EdDSA` with an Ed25519 key is accepted
+  while keys rotate, and each `alg` is verified only with keys of its type).
+  Its claims are `iss: superlog-legacy-mcp`, `aud` (this
   cell's origin), `iat` and `exp` (at most 120 seconds apart), `jti`, `project`
   (the old project ID), `email` (the token owner's), `access` (`read` or
   `read-write`), and `body` (the base64url SHA-256 of the request body). The

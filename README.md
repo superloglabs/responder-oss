@@ -44,7 +44,7 @@ maintained separately.
 
 ## Quick start
 
-You need Node.js 24 or newer, pnpm 11, and Docker.
+You need Node.js 24.7 or newer, pnpm 11, and Docker.
 
 ```bash
 git clone https://github.com/superloglabs/responder-oss.git

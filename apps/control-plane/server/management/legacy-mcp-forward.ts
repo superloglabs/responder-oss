@@ -12,7 +12,7 @@ import type { ManagementContext } from "./operation.js";
 // While customers move from the old Superlog product, its MCP server keeps
 // authenticating their existing tokens and forwards a moved project's
 // requests here. Each request carries a short-lived assertion the old server
-// signs with its Ed25519 key: it names the old project, the token owner's
+// signs with its ML-DSA-87 key: it names the old project, the token owner's
 // email, the access the token had, this cell, and a hash of the request body.
 // This cell holds only the public keys, in LEGACY_MCP_FORWARD_PUBLIC_KEYS.
 // The request is accepted only for a project listed in legacy_mcp_forwards,
@@ -44,15 +44,27 @@ export function isLegacyMcpForward(headers: Headers): boolean {
 
 const base64url = /^[A-Za-z0-9_-]+$/;
 
-// Each key is the base64url "x" of an Ed25519 public key. Several keys, comma
-// separated, let the old server's key be replaced without a gap.
+// Each key is a base64url raw public key: 2592 bytes for ML-DSA-87, or 32 for
+// Ed25519, accepted only so the old server's key can move to ML-DSA-87.
+// Several keys, comma separated, let the old server's key be replaced without
+// a gap.
+const mlDsa87PublicKeyBytes = 2592;
+const ed25519PublicKeyBytes = 32;
+
 export function legacyMcpForwardPublicKeys(value: string | undefined): KeyObject[] {
   const keys: KeyObject[] = [];
   for (const entry of value?.split(",") ?? []) {
-    const x = entry.trim();
-    if (!x || !base64url.test(x) || Buffer.from(x, "base64url").length !== 32) continue;
+    const text = entry.trim();
+    if (!text || !base64url.test(text)) continue;
+    const length = Buffer.from(text, "base64url").length;
     try {
-      keys.push(createPublicKey({ format: "jwk", key: { crv: "Ed25519", kty: "OKP", x } }));
+      if (length === mlDsa87PublicKeyBytes) {
+        // An ML-DSA JWK (kty AKP), which Node's JsonWebKey type does not list.
+        const jwk = { alg: "ML-DSA-87", kty: "AKP", pub: text };
+        keys.push(createPublicKey({ format: "jwk", key: jwk }));
+      } else if (length === ed25519PublicKeyBytes) {
+        keys.push(createPublicKey({ format: "jwk", key: { crv: "Ed25519", kty: "OKP", x: text } }));
+      }
     } catch {
       // An unusable key is skipped; with none left, every assertion is refused.
     }
@@ -60,7 +72,13 @@ export function legacyMcpForwardPublicKeys(value: string | undefined): KeyObject
   return keys;
 }
 
-const assertionHeaderSchema = z.object({ alg: z.literal("EdDSA"), typ: z.literal("JWT").optional() });
+// Each JWS algorithm and the key type that may verify it.
+const assertionKeyTypes = { EdDSA: "ed25519", "ML-DSA-87": "ml-dsa-87" } as const;
+
+const assertionHeaderSchema = z.object({
+  alg: z.enum(["EdDSA", "ML-DSA-87"]),
+  typ: z.literal("JWT").optional(),
+});
 const assertionClaimsSchema = z.object({
   access: z.enum(["read", "read-write"]),
   aud: z.string(),
@@ -90,15 +108,21 @@ export function verifyLegacyMcpAssertion(
   assertion: string,
   { audience, keys, now = Date.now() }: { audience: string; keys: KeyObject[]; now?: number },
 ): AssertionClaims | null {
-  if (keys.length === 0 || assertion.length > 4096) return null;
+  // An ML-DSA-87 assertion is about 6.3 KB, most of it the signature.
+  if (keys.length === 0 || assertion.length > 8192) return null;
   const parts = assertion.split(".");
   if (parts.length !== 3) return null;
   const [header, payload, signature] = parts as [string, string, string];
-  if (!assertionHeaderSchema.safeParse(decodeJson(header)).success) return null;
+  const parsedHeader = assertionHeaderSchema.safeParse(decodeJson(header));
+  if (!parsedHeader.success) return null;
+  const keyType = assertionKeyTypes[parsedHeader.data.alg];
   if (!base64url.test(signature)) return null;
   const signingInput = Buffer.from(`${header}.${payload}`);
   const signatureBytes = Buffer.from(signature, "base64url");
-  if (!keys.some((key) => verify(null, signingInput, key, signatureBytes))) return null;
+  const verified = keys.some(
+    (key) => key.asymmetricKeyType === keyType && verify(null, signingInput, key, signatureBytes),
+  );
+  if (!verified) return null;
   const claims = assertionClaimsSchema.safeParse(decodeJson(payload));
   if (!claims.success) return null;
   const { aud, exp, iat } = claims.data;
