@@ -63,7 +63,7 @@ export function snitcherProfileId(
   environment: ImportMetaEnv = import.meta.env,
 ): string | null {
   const profileId = environment.VITE_SNITCHER_PROFILE_ID?.trim();
-  return profileId && /^[A-Za-z0-9]+$/.test(profileId) ? profileId : null;
+  return profileId && /^[A-Za-z0-9_]+$/.test(profileId) ? profileId : null;
 }
 
 function isPublicPage(pathname: string) {
@@ -134,8 +134,45 @@ export function snitcherScripts(
   ];
 }
 
-/** Clears the visitor identity the tracker stored, when consent is revoked. */
+// The tracker stores its visitor identity under this prefix, in cookies on the
+// site's registrable domain and in localStorage.
+const storagePrefix = `${namespace.toLowerCase()}_`;
+
+function domainsOf(hostname: string): string[] {
+  const labels = hostname.split(".");
+  const domains: string[] = [];
+  for (let index = 0; index < labels.length - 1; index += 1) {
+    domains.push(labels.slice(index).join("."));
+  }
+  return domains;
+}
+
+/**
+ * Clears the visitor identity the tracker stored, when consent is revoked.
+ * The tracker only runs on public pages, so revoking consent elsewhere has no
+ * tracker to ask; remove its cookies and localStorage entries directly too.
+ */
 export function forgetSnitcherVisitor() {
   if (typeof window === "undefined") return;
   window.Snitcher?.denyCookieConsent?.();
+
+  try {
+    for (const key of Object.keys(window.localStorage)) {
+      if (key.startsWith(storagePrefix)) window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Storage can be unavailable, for example when the browser blocks it.
+  }
+
+  const cookieNames = document.cookie
+    .split(";")
+    .map((cookie) => cookie.split("=")[0]?.trim() ?? "")
+    .filter((name) => name.startsWith(storagePrefix));
+  const expired = "expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/";
+  for (const name of cookieNames) {
+    document.cookie = `${name}=; ${expired}`;
+    for (const domain of domainsOf(window.location.hostname)) {
+      document.cookie = `${name}=; ${expired}; domain=${domain}`;
+    }
+  }
 }

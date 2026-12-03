@@ -66,6 +66,12 @@ describe("snitcherProfileId", () => {
     expect(snitcher.snitcherProfileId()).toBe("abc123XYZ");
   });
 
+  it("accepts tracking script ids with an underscore", () => {
+    vi.stubEnv("VITE_SNITCHER_PROFILE_ID", "ts_abc123");
+
+    expect(snitcher.snitcherProfileId()).toBe("ts_abc123");
+  });
+
   it("rejects malformed profile ids", () => {
     vi.stubEnv("VITE_SNITCHER_PROFILE_ID", 'abc"><script>');
 
@@ -143,15 +149,61 @@ describe("snitcherScripts", () => {
 });
 
 describe("forgetSnitcherVisitor", () => {
-  it("does nothing when the tracker never started", () => {
-    vi.stubGlobal("window", {});
+  function stubStorage(cookie: string) {
+    const items = new Map([
+      ["snitcher_device_id", "device"],
+      ["snitcher_session", "session"],
+      ["c15t", "consent"],
+    ]);
+    const localStorage = {
+      removeItem: (key: string) => items.delete(key),
+    };
+    for (const key of items.keys()) {
+      Object.defineProperty(localStorage, key, {
+        enumerable: true,
+        get: () => items.get(key),
+      });
+    }
+    const writes: string[] = [];
+    const document = {
+      get cookie() {
+        return cookie;
+      },
+      set cookie(value: string) {
+        writes.push(value);
+      },
+    };
+    vi.stubGlobal("document", document);
+    return { items, localStorage, writes };
+  }
 
-    expect(() => snitcher.forgetSnitcherVisitor()).not.toThrow();
+  it("clears stored identity when the tracker never started", () => {
+    const { items, localStorage, writes } = stubStorage(
+      "c15t=c.marketing:1; snitcher_device_id=device",
+    );
+    vi.stubGlobal("window", {
+      localStorage,
+      location: { hostname: "www.example.com" },
+    });
+
+    snitcher.forgetSnitcherVisitor();
+
+    expect([...items.keys()]).toEqual(["c15t"]);
+    expect(writes).toEqual([
+      "snitcher_device_id=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/",
+      "snitcher_device_id=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; domain=www.example.com",
+      "snitcher_device_id=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; domain=example.com",
+    ]);
   });
 
-  it("asks the tracker to clear the visitor identity", () => {
+  it("asks a running tracker to clear the visitor identity", () => {
+    const { localStorage } = stubStorage("");
     const denyCookieConsent = vi.fn();
-    vi.stubGlobal("window", { Snitcher: { denyCookieConsent } });
+    vi.stubGlobal("window", {
+      localStorage,
+      location: { hostname: "example.com" },
+      Snitcher: { denyCookieConsent },
+    });
 
     snitcher.forgetSnitcherVisitor();
 
