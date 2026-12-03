@@ -79,21 +79,27 @@ function base64url(value: Buffer | string): string {
   return Buffer.from(value).toString("base64url");
 }
 
+// The base64url raw public key: "x" of an Ed25519 JWK, "pub" of an ML-DSA one.
 function publicKeyText(key: KeyObject): string {
-  const jwk = key.export({ format: "jwk" });
-  return jwk.x!;
+  const jwk = key.export({ format: "jwk" }) as { pub?: string; x?: string };
+  return (jwk.pub ?? jwk.x)!;
 }
 
 type Claims = Record<string, unknown>;
 
-function assertion(privateKey: KeyObject, claims: Claims, header: Claims = { alg: "EdDSA", typ: "JWT" }): string {
+function assertion(
+  privateKey: KeyObject,
+  claims: Claims,
+  header: Claims = { alg: privateKey.asymmetricKeyType === "ed25519" ? "EdDSA" : "ML-DSA-87", typ: "JWT" },
+): string {
   const signingInput = `${base64url(JSON.stringify(header))}.${base64url(JSON.stringify(claims))}`;
   return `${signingInput}.${base64url(sign(null, Buffer.from(signingInput), privateKey))}`;
 }
 
 describe("MCP requests forwarded by the old product with a signed assertion", () => {
-  const signer = generateKeyPairSync("ed25519");
-  const otherSigner = generateKeyPairSync("ed25519");
+  const signer = generateKeyPairSync("ml-dsa-87");
+  const otherSigner = generateKeyPairSync("ml-dsa-87");
+  const ed25519Signer = generateKeyPairSync("ed25519");
   const now = Math.floor(Date.now() / 1000);
 
   function claimsFor(body: string, overrides: Claims = {}): Claims {
@@ -113,8 +119,9 @@ describe("MCP requests forwarded by the old product with a signed assertion", ()
 
   function signedForward(
     message: unknown,
-    { claims = {}, headers = {}, key = signer.privateKey, rawBody }: {
+    { claims = {}, header, headers = {}, key = signer.privateKey, rawBody }: {
       claims?: Claims;
+      header?: Claims;
       headers?: Record<string, string>;
       key?: KeyObject;
       rawBody?: string;
@@ -126,7 +133,7 @@ describe("MCP requests forwarded by the old product with a signed assertion", ()
       headers: {
         accept: "application/json, text/event-stream",
         "content-type": "application/json",
-        "x-legacy-mcp-assertion": assertion(key, claimsFor(body, claims)),
+        "x-legacy-mcp-assertion": assertion(key, claimsFor(body, claims), header),
         ...headers,
       },
       method: "POST",
@@ -137,7 +144,7 @@ describe("MCP requests forwarded by the old product with a signed assertion", ()
     vi.stubEnv("BETTER_AUTH_URL", cellOrigin);
     vi.stubEnv(
       "LEGACY_MCP_FORWARD_PUBLIC_KEYS",
-      `${publicKeyText(otherSigner.publicKey)}, ${publicKeyText(signer.publicKey)}`,
+      `${publicKeyText(otherSigner.publicKey)}, ${publicKeyText(signer.publicKey)},${publicKeyText(ed25519Signer.publicKey)}`,
     );
     mocks.listCapabilities.mockResolvedValue([]);
     mocks.claimAssertion.mockResolvedValue(true);
@@ -195,10 +202,28 @@ describe("MCP requests forwarded by the old product with a signed assertion", ()
     expect(mocks.findForwardedMember).toHaveBeenCalledWith(legacyProjectId, "Ash@Example.com");
   });
 
+  it("accepts ML-DSA-87 and, while keys rotate, Ed25519 assertions", async () => {
+    expect((await signedForward(listTools)).status).toBe(200);
+    expect((await signedForward(listTools, { key: ed25519Signer.privateKey })).status).toBe(200);
+  });
+
+  it("refuses an assertion whose alg does not match its key", async () => {
+    const mlDsaAsEdDsa = await signedForward(listTools, { header: { alg: "EdDSA", typ: "JWT" } });
+    expect(mlDsaAsEdDsa.status).toBe(403);
+    const ed25519AsMlDsa = await signedForward(listTools, {
+      header: { alg: "ML-DSA-87", typ: "JWT" },
+      key: ed25519Signer.privateKey,
+    });
+    expect(ed25519AsMlDsa.status).toBe(403);
+    expect(mocks.findForwardedMember).not.toHaveBeenCalled();
+  });
+
   it("refuses an assertion signed by another key, or when no key is configured", async () => {
-    const unknownKey = await signedForward(listTools, { key: generateKeyPairSync("ed25519").privateKey });
-    expect(unknownKey.status).toBe(403);
-    expect(await unknownKey.json()).toMatchObject({ code: "forward_refused" });
+    for (const key of [generateKeyPairSync("ml-dsa-87").privateKey, generateKeyPairSync("ed25519").privateKey]) {
+      const unknownKey = await signedForward(listTools, { key });
+      expect(unknownKey.status).toBe(403);
+      expect(await unknownKey.json()).toMatchObject({ code: "forward_refused" });
+    }
 
     vi.stubEnv("LEGACY_MCP_FORWARD_PUBLIC_KEYS", "");
     expect((await signedForward(listTools)).status).toBe(403);
