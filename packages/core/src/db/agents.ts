@@ -733,11 +733,32 @@ export async function updateAgent(input: {
   });
 }
 
+function slackPostOnlyTagModeError() {
+  return new AgentConfigurationError(
+    "Slack is connected to post only, so tag mode cannot read mentions",
+    "slack_post_only",
+  );
+}
+
 export async function setAgentEnabled(input: {
   agentId: string;
   organizationId: string;
   enabled: boolean;
 }): Promise<boolean> {
+  if (
+    input.enabled &&
+    await organizationHasCapability(input.organizationId, "slack_post_only")
+  ) {
+    const [agent] = await getDatabase()
+      .select({ purpose: agents.purpose })
+      .from(agents)
+      .where(and(
+        eq(agents.id, input.agentId),
+        eq(agents.organizationId, input.organizationId),
+      ))
+      .limit(1);
+    if (agent?.purpose === "slack_thread") throw slackPostOnlyTagModeError();
+  }
   const updatedAgents = await getDatabase()
     .update(agents)
     .set({ enabled: input.enabled, updatedAt: new Date() })
@@ -1266,10 +1287,7 @@ export async function saveSlackThreadModeConfiguration(input: {
     input.configuration.enabled &&
     await organizationHasCapability(input.organizationId, "slack_post_only")
   ) {
-    throw new AgentConfigurationError(
-      "Slack is connected to post only, so tag mode cannot read mentions",
-      "slack_post_only",
-    );
+    throw slackPostOnlyTagModeError();
   }
 
   const configuration: AgentConfiguration = {
@@ -1329,7 +1347,8 @@ export async function saveSlackThreadModeConfiguration(input: {
 }
 
 // Connecting Slack turns tag mode on with its starting settings. A workspace
-// that already saved tag mode keeps its settings.
+// that already saved tag mode keeps its settings, unless its Slack is post
+// only, which turns tag mode off.
 export async function startDefaultSlackThreadMode(input: {
   organizationId: string;
   userId: string;
