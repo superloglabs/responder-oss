@@ -44,27 +44,21 @@ export function isLegacyMcpForward(headers: Headers): boolean {
 
 const base64url = /^[A-Za-z0-9_-]+$/;
 
-// Each key is a base64url raw public key: 2592 bytes for ML-DSA-87, or 32 for
-// Ed25519, accepted only so the old server's key can move to ML-DSA-87.
-// Several keys, comma separated, let the old server's key be replaced without
-// a gap.
+// Each key is the base64url raw ML-DSA-87 public key (2592 bytes, the JWK
+// "pub"). Several keys, comma separated, let the old server's key be replaced
+// without a gap.
 const mlDsa87PublicKeyBytes = 2592;
-const ed25519PublicKeyBytes = 32;
 
 export function legacyMcpForwardPublicKeys(value: string | undefined): KeyObject[] {
   const keys: KeyObject[] = [];
   for (const entry of value?.split(",") ?? []) {
     const text = entry.trim();
     if (!text || !base64url.test(text)) continue;
-    const length = Buffer.from(text, "base64url").length;
+    if (Buffer.from(text, "base64url").length !== mlDsa87PublicKeyBytes) continue;
     try {
-      if (length === mlDsa87PublicKeyBytes) {
-        // An ML-DSA JWK (kty AKP), which Node's JsonWebKey type does not list.
-        const jwk = { alg: "ML-DSA-87", kty: "AKP", pub: text };
-        keys.push(createPublicKey({ format: "jwk", key: jwk }));
-      } else if (length === ed25519PublicKeyBytes) {
-        keys.push(createPublicKey({ format: "jwk", key: { crv: "Ed25519", kty: "OKP", x: text } }));
-      }
+      // An ML-DSA JWK (kty AKP), which Node's JsonWebKey type does not list.
+      const jwk = { alg: "ML-DSA-87", kty: "AKP", pub: text };
+      keys.push(createPublicKey({ format: "jwk", key: jwk }));
     } catch {
       // An unusable key is skipped; with none left, every assertion is refused.
     }
@@ -72,11 +66,8 @@ export function legacyMcpForwardPublicKeys(value: string | undefined): KeyObject
   return keys;
 }
 
-// Each JWS algorithm and the key type that may verify it.
-const assertionKeyTypes = { EdDSA: "ed25519", "ML-DSA-87": "ml-dsa-87" } as const;
-
 const assertionHeaderSchema = z.object({
-  alg: z.enum(["EdDSA", "ML-DSA-87"]),
+  alg: z.literal("ML-DSA-87"),
   typ: z.literal("JWT").optional(),
 });
 const assertionClaimsSchema = z.object({
@@ -113,14 +104,13 @@ export function verifyLegacyMcpAssertion(
   const parts = assertion.split(".");
   if (parts.length !== 3) return null;
   const [header, payload, signature] = parts as [string, string, string];
-  const parsedHeader = assertionHeaderSchema.safeParse(decodeJson(header));
-  if (!parsedHeader.success) return null;
-  const keyType = assertionKeyTypes[parsedHeader.data.alg];
+  if (!assertionHeaderSchema.safeParse(decodeJson(header)).success) return null;
   if (!base64url.test(signature)) return null;
   const signingInput = Buffer.from(`${header}.${payload}`);
   const signatureBytes = Buffer.from(signature, "base64url");
+  // Node picks the algorithm from the key, so only ML-DSA-87 keys may verify.
   const verified = keys.some(
-    (key) => key.asymmetricKeyType === keyType && verify(null, signingInput, key, signatureBytes),
+    (key) => key.asymmetricKeyType === "ml-dsa-87" && verify(null, signingInput, key, signatureBytes),
   );
   if (!verified) return null;
   const claims = assertionClaimsSchema.safeParse(decodeJson(payload));

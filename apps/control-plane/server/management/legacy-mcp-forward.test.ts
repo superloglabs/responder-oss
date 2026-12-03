@@ -1,5 +1,6 @@
 import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { verifyLegacyMcpAssertion } from "./legacy-mcp-forward.js";
 import { managementMcpRoutes } from "./mcp.js";
 
 const organizationId = "15151515-1515-4515-8515-151515151515";
@@ -79,7 +80,7 @@ function base64url(value: Buffer | string): string {
   return Buffer.from(value).toString("base64url");
 }
 
-// The base64url raw public key: "x" of an Ed25519 JWK, "pub" of an ML-DSA one.
+// The base64url raw public key: "pub" of an ML-DSA JWK, "x" of an Ed25519 one.
 function publicKeyText(key: KeyObject): string {
   const jwk = key.export({ format: "jwk" }) as { pub?: string; x?: string };
   return (jwk.pub ?? jwk.x)!;
@@ -202,9 +203,9 @@ describe("MCP requests forwarded by the old product with a signed assertion", ()
     expect(mocks.findForwardedMember).toHaveBeenCalledWith(legacyProjectId, "Ash@Example.com");
   });
 
-  it("accepts ML-DSA-87 and, while keys rotate, Ed25519 assertions", async () => {
+  it("accepts ML-DSA-87 assertions and refuses Ed25519 ones, even with an Ed25519 key configured", async () => {
     expect((await signedForward(listTools)).status).toBe(200);
-    expect((await signedForward(listTools, { key: ed25519Signer.privateKey })).status).toBe(200);
+    expect((await signedForward(listTools, { key: ed25519Signer.privateKey })).status).toBe(403);
   });
 
   it("refuses an assertion whose alg does not match its key", async () => {
@@ -310,5 +311,38 @@ describe("MCP requests forwarded by the old product with a signed assertion", ()
 
     expect(response.status).toBe(403);
     expect(mocks.findForwardedMember).toHaveBeenCalledWith(legacyProjectId, "Ash@Example.com");
+  });
+});
+
+describe("verifyLegacyMcpAssertion", () => {
+  const now = Math.floor(Date.now() / 1000);
+  const claims = {
+    access: "read",
+    aud: cellOrigin,
+    body: base64url(createHash("sha256").update("{}").digest()),
+    email: "ash@example.com",
+    exp: now + 60,
+    iat: now,
+    iss: "superlog-legacy-mcp",
+    jti: randomUUID(),
+    project: legacyProjectId,
+  };
+  const header = { alg: "ML-DSA-87", typ: "JWT" };
+
+  it("verifies only with ML-DSA-87 keys, whatever keys it is given", () => {
+    const mlDsa = generateKeyPairSync("ml-dsa-87");
+    const ed25519 = generateKeyPairSync("ed25519");
+    expect(
+      verifyLegacyMcpAssertion(assertion(mlDsa.privateKey, claims, header), {
+        audience: cellOrigin,
+        keys: [mlDsa.publicKey],
+      }),
+    ).not.toBeNull();
+    expect(
+      verifyLegacyMcpAssertion(assertion(ed25519.privateKey, claims, header), {
+        audience: cellOrigin,
+        keys: [ed25519.publicKey],
+      }),
+    ).toBeNull();
   });
 });
