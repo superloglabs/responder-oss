@@ -79,7 +79,7 @@ function base64url(value: Buffer | string): string {
   return Buffer.from(value).toString("base64url");
 }
 
-// The base64url raw public key: "x" of an Ed25519 JWK, "pub" of an ML-DSA one.
+// The base64url raw public key: "pub" of an ML-DSA JWK, "x" of an Ed25519 one.
 function publicKeyText(key: KeyObject): string {
   const jwk = key.export({ format: "jwk" }) as { pub?: string; x?: string };
   return (jwk.pub ?? jwk.x)!;
@@ -202,9 +202,9 @@ describe("MCP requests forwarded by the old product with a signed assertion", ()
     expect(mocks.findForwardedMember).toHaveBeenCalledWith(legacyProjectId, "Ash@Example.com");
   });
 
-  it("accepts ML-DSA-87 and, while keys rotate, Ed25519 assertions", async () => {
+  it("accepts ML-DSA-87 assertions and refuses Ed25519 ones, even with an Ed25519 key configured", async () => {
     expect((await signedForward(listTools)).status).toBe(200);
-    expect((await signedForward(listTools, { key: ed25519Signer.privateKey })).status).toBe(200);
+    expect((await signedForward(listTools, { key: ed25519Signer.privateKey })).status).toBe(403);
   });
 
   it("refuses an assertion whose alg does not match its key", async () => {
