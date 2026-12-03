@@ -887,6 +887,9 @@ export const organizationCapabilityValues = [
   // Makes the workspace's logs at WARN level error issues too, for a team
   // that logs real failures as warnings.
   "warning_issues",
+  // Connects Slack with write scopes only: Superlog posts to the workspace's
+  // Slack but cannot read its messages, so tag mode is off.
+  "slack_post_only",
 ] as const;
 
 export type OrganizationCapability = (typeof organizationCapabilityValues)[number];
