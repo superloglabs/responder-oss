@@ -14,6 +14,7 @@ import {
 import { OpenConsentPreferences } from "../consent-preferences";
 import { forgetRedditClickId, rememberRedditClickId } from "../reddit-click-id";
 import { redditPixelScripts } from "../reddit-pixel";
+import { forgetSnitcherVisitor, snitcherScripts } from "../snitcher";
 import { forgetXClickId, rememberXClickId } from "../x-click-id";
 import { xPixelScripts } from "../x-pixel";
 import "./consent-manager.css";
@@ -57,7 +58,11 @@ const consentTheme = {
   },
 } satisfies Theme;
 
-const scripts = [...redditPixelScripts(), ...xPixelScripts()];
+const scripts = [
+  ...redditPixelScripts(),
+  ...xPixelScripts(),
+  ...snitcherScripts(),
+];
 
 function ConsentEffects({ landingSearch }: { landingSearch: string }) {
   const { has, identifyUser } = useConsentManager();
@@ -125,6 +130,7 @@ export function ConsentManager({
             if (!preferences.marketing) {
               forgetRedditClickId();
               forgetXClickId();
+              forgetSnitcherVisitor();
             }
           },
         },
