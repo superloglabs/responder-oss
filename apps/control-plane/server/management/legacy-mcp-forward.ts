@@ -108,7 +108,11 @@ export function verifyLegacyMcpAssertion(
   if (!base64url.test(signature)) return null;
   const signingInput = Buffer.from(`${header}.${payload}`);
   const signatureBytes = Buffer.from(signature, "base64url");
-  if (!keys.some((key) => verify(null, signingInput, key, signatureBytes))) return null;
+  // Node picks the algorithm from the key, so only ML-DSA-87 keys may verify.
+  const verified = keys.some(
+    (key) => key.asymmetricKeyType === "ml-dsa-87" && verify(null, signingInput, key, signatureBytes),
+  );
+  if (!verified) return null;
   const claims = assertionClaimsSchema.safeParse(decodeJson(payload));
   if (!claims.success) return null;
   const { aud, exp, iat } = claims.data;

@@ -1,5 +1,6 @@
 import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { verifyLegacyMcpAssertion } from "./legacy-mcp-forward.js";
 import { managementMcpRoutes } from "./mcp.js";
 
 const organizationId = "15151515-1515-4515-8515-151515151515";
@@ -310,5 +311,38 @@ describe("MCP requests forwarded by the old product with a signed assertion", ()
 
     expect(response.status).toBe(403);
     expect(mocks.findForwardedMember).toHaveBeenCalledWith(legacyProjectId, "Ash@Example.com");
+  });
+});
+
+describe("verifyLegacyMcpAssertion", () => {
+  const now = Math.floor(Date.now() / 1000);
+  const claims = {
+    access: "read",
+    aud: cellOrigin,
+    body: base64url(createHash("sha256").update("{}").digest()),
+    email: "ash@example.com",
+    exp: now + 60,
+    iat: now,
+    iss: "superlog-legacy-mcp",
+    jti: randomUUID(),
+    project: legacyProjectId,
+  };
+  const header = { alg: "ML-DSA-87", typ: "JWT" };
+
+  it("verifies only with ML-DSA-87 keys, whatever keys it is given", () => {
+    const mlDsa = generateKeyPairSync("ml-dsa-87");
+    const ed25519 = generateKeyPairSync("ed25519");
+    expect(
+      verifyLegacyMcpAssertion(assertion(mlDsa.privateKey, claims, header), {
+        audience: cellOrigin,
+        keys: [mlDsa.publicKey],
+      }),
+    ).not.toBeNull();
+    expect(
+      verifyLegacyMcpAssertion(assertion(ed25519.privateKey, claims, header), {
+        audience: cellOrigin,
+        keys: [ed25519.publicKey],
+      }),
+    ).toBeNull();
   });
 });
