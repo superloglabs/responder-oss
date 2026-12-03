@@ -276,6 +276,9 @@ describe("MCP requests forwarded by the old product with a signed assertion", ()
       },
     });
     expect(noneAlgorithm.status).toBe(403);
+    // A correctly signed assertion longer than 8192 characters.
+    const oversized = await signedForward(listTools, { claims: { padding: "x".repeat(3000) } });
+    expect(oversized.status).toBe(403);
     expect(mocks.findForwardedMember).not.toHaveBeenCalled();
   });
 

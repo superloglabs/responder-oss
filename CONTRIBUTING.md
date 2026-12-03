@@ -5,7 +5,7 @@ focused code changes are welcome.
 
 ## Before you start
 
-- Use Node.js 24 or newer, pnpm 11, and Docker.
+- Use Node.js 24.7 or newer, pnpm 11, and Docker.
 - Open an issue before a large refactor, a new runtime dependency, or a change
   to authentication, billing, credential handling, or tenant boundaries.
 - Report vulnerabilities privately through [SECURITY.md](SECURITY.md).

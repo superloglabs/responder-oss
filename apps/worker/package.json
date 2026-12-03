@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
-    "node": ">=24"
+    "node": ">=24.7.0"
   },
   "exports": {
     "./context-servers": "./src/context-servers.ts"
