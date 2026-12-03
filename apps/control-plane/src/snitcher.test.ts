@@ -197,7 +197,9 @@ describe("forgetSnitcherVisitor", () => {
   });
 
   it("asks a running tracker to clear the visitor identity", () => {
-    const { localStorage } = stubStorage("");
+    const { items, localStorage, writes } = stubStorage(
+      "snitcher_device_id=device",
+    );
     const denyCookieConsent = vi.fn();
     vi.stubGlobal("window", {
       localStorage,
@@ -208,5 +210,10 @@ describe("forgetSnitcherVisitor", () => {
     snitcher.forgetSnitcherVisitor();
 
     expect(denyCookieConsent).toHaveBeenCalledOnce();
+    expect([...items.keys()]).toEqual(["c15t"]);
+    expect(writes).toEqual([
+      "snitcher_device_id=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/",
+      "snitcher_device_id=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; domain=example.com",
+    ]);
   });
 });
