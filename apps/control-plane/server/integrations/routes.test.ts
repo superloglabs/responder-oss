@@ -717,7 +717,12 @@ describe("integration callback routing", () => {
 
     expect(response.status).toBe(302);
     const location = new URL(response.headers.get("location")!);
-    expect(location.searchParams.get("scope")).not.toContain("history");
+    const scopes = location.searchParams.get("scope")?.split(",") ?? [];
+    expect(scopes).toEqual(expect.arrayContaining(["chat:write", "chat:write.public", "channels:read"]));
+    expect(scopes).not.toContain("app_mentions:read");
+    expect(scopes).not.toContain("channels:history");
+    expect(scopes).not.toContain("groups:history");
+    expect(scopes).not.toContain("im:history");
     expect(location.searchParams.has("user_scope")).toBe(false);
   });
 

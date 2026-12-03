@@ -438,21 +438,26 @@ describe("tag mode saves", () => {
     );
     const database = returnSelects([[{ id: "slack-account" }]]);
 
-    await expect(saveSlackThreadModeConfiguration(startingTagMode)).rejects.toThrow(
-      "Slack is connected to post only, so tag mode cannot read mentions",
-    );
+    await expect(saveSlackThreadModeConfiguration(startingTagMode)).rejects.toMatchObject({
+      code: "slack_post_only",
+      message: "Slack is connected to post only, so tag mode cannot read mentions",
+    });
     expect(database.transaction).not.toHaveBeenCalled();
     vi.mocked(organizationHasCapability).mockImplementation(async () => false);
   });
 
-  it("does not start tag mode for a post-only workspace", async () => {
+  it("turns tag mode off instead of starting it for a post-only workspace", async () => {
     vi.mocked(organizationHasCapability).mockImplementation(
       async (_organizationId, capability) => capability === "slack_post_only",
     );
-    const database = returnSelects([[]]);
+    const set = vi.fn(() => ({ where: vi.fn().mockResolvedValue(undefined) }));
+    const database = { ...returnSelects([]), update: vi.fn(() => ({ set })) };
+    vi.mocked(getDatabase).mockReturnValue(database as never);
 
     await startDefaultSlackThreadMode({ organizationId: "workspace-1", userId: "user-1" });
 
+    expect(set).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
+    expect(database.select).not.toHaveBeenCalled();
     expect(database.transaction).not.toHaveBeenCalled();
     vi.mocked(organizationHasCapability).mockImplementation(async () => false);
   });

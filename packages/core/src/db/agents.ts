@@ -46,7 +46,8 @@ export class AgentConfigurationError extends Error {
       | "agent_not_found"
       | "integration_not_found"
       | "resource_not_found"
-      | "repository_not_found",
+      | "repository_not_found"
+      | "slack_post_only",
   ) {
     super(message);
   }
@@ -1267,7 +1268,7 @@ export async function saveSlackThreadModeConfiguration(input: {
   ) {
     throw new AgentConfigurationError(
       "Slack is connected to post only, so tag mode cannot read mentions",
-      "integration_not_found",
+      "slack_post_only",
     );
   }
 
@@ -1333,8 +1334,20 @@ export async function startDefaultSlackThreadMode(input: {
   organizationId: string;
   userId: string;
 }): Promise<void> {
+  // A post-only Slack install cannot read mentions, so tag mode saved before
+  // the workspace became post-only is turned off rather than kept.
+  if (await organizationHasCapability(input.organizationId, "slack_post_only")) {
+    await getDatabase()
+      .update(agents)
+      .set({ enabled: false, updatedAt: new Date() })
+      .where(and(
+        eq(agents.organizationId, input.organizationId),
+        eq(agents.purpose, "slack_thread"),
+        eq(agents.enabled, true),
+      ));
+    return;
+  }
   if (await getSlackThreadModeConfiguration(input.organizationId)) return;
-  if (await organizationHasCapability(input.organizationId, "slack_post_only")) return;
   const [options, assistant] = await Promise.all([
     listAgentOptions(input.organizationId),
     organizationHasCapability(input.organizationId, "simplified_navigation"),
