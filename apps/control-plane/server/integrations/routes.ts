@@ -1285,7 +1285,9 @@ export async function startIntegrationConnection(input: {
   });
 
   if (parsedProvider.data === "slack") {
-    return Response.redirect(slackAuthorizeUrl(state));
+    return Response.redirect(slackAuthorizeUrl(state, {
+      postOnly: await organizationHasCapability(tenant.organizationId, "slack_post_only"),
+    }));
   }
   if (parsedProvider.data === "discord") {
     return Response.redirect(discordAuthorizeUrl(state));
@@ -5012,8 +5014,12 @@ export const integrationRoutes = new Hono()
       const encryptedCredentials = encryptCredentials({
         accessToken: installation.access_token,
         tokenType: installation.token_type,
-        userAccessToken: installation.authed_user.access_token,
-        userTokenType: installation.authed_user.token_type,
+        ...(installation.authed_user.access_token
+          ? {
+            userAccessToken: installation.authed_user.access_token,
+            userTokenType: installation.authed_user.token_type,
+          }
+          : {}),
       });
       const accountId = await connectSlackTeamAccount({
         organizationId: connectionState.organizationId,
@@ -5027,7 +5033,7 @@ export const integrationRoutes = new Hono()
           connectedBySlackUserId: installation.authed_user.id,
           enterpriseId: installation.enterprise?.id ?? null,
           scopes: installation.scope.split(",").filter(Boolean),
-          userScopes: installation.authed_user.scope.split(",").filter(Boolean),
+          userScopes: (installation.authed_user.scope ?? "").split(",").filter(Boolean),
         },
         userId: connectionState.userId,
       });

@@ -1261,6 +1261,15 @@ export async function saveSlackThreadModeConfiguration(input: {
       "integration_not_found",
     );
   }
+  if (
+    input.configuration.enabled &&
+    await organizationHasCapability(input.organizationId, "slack_post_only")
+  ) {
+    throw new AgentConfigurationError(
+      "Slack is connected to post only, so tag mode cannot read mentions",
+      "integration_not_found",
+    );
+  }
 
   const configuration: AgentConfiguration = {
     name: "Responder tag mode",
@@ -1325,6 +1334,7 @@ export async function startDefaultSlackThreadMode(input: {
   userId: string;
 }): Promise<void> {
   if (await getSlackThreadModeConfiguration(input.organizationId)) return;
+  if (await organizationHasCapability(input.organizationId, "slack_post_only")) return;
   const [options, assistant] = await Promise.all([
     listAgentOptions(input.organizationId),
     organizationHasCapability(input.organizationId, "simplified_navigation"),

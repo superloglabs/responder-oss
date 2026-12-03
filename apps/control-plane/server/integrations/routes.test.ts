@@ -702,7 +702,26 @@ describe("integration callback routing", () => {
     });
   });
 
-  function connectSlack(options: { allowed?: boolean } = {}) {
+  it("asks Slack for write scopes only when the workspace is post-only", async () => {
+    vi.stubEnv("BETTER_AUTH_URL", "https://responder.example");
+    vi.stubEnv("SLACK_CLIENT_ID", "slack-client");
+    vi.stubEnv("SLACK_CLIENT_SECRET", "slack-secret");
+    vi.stubEnv("SLACK_SIGNING_SECRET", "slack-signing");
+    vi.mocked(getActiveTenant).mockResolvedValue(tenant);
+    vi.mocked(createIntegrationConnectionState).mockResolvedValue("slack-state");
+    vi.mocked(organizationHasCapability).mockImplementation(
+      async (_organizationId, capability) => capability === "slack_post_only",
+    );
+
+    const response = await app.request("/api/integrations/slack/start", sameOrigin);
+
+    expect(response.status).toBe(302);
+    const location = new URL(response.headers.get("location")!);
+    expect(location.searchParams.get("scope")).not.toContain("history");
+    expect(location.searchParams.has("user_scope")).toBe(false);
+  });
+
+  function connectSlack(options: { allowed?: boolean; userToken?: boolean } = {}) {
     vi.stubEnv("BETTER_AUTH_URL", "https://responder.example");
     vi.mocked(consumeIntegrationConnectionState).mockResolvedValue({
       organizationId: tenant.organizationId,
@@ -714,12 +733,14 @@ describe("integration callback routing", () => {
     vi.mocked(exchangeSlackCode).mockResolvedValue({
       access_token: "xoxb-token",
       app_id: "A123",
-      authed_user: {
-        access_token: "xoxp-token",
-        id: "U123",
-        scope: "search:read",
-        token_type: "user",
-      },
+      authed_user: options.userToken === false
+        ? { id: "U123" }
+        : {
+          access_token: "xoxp-token",
+          id: "U123",
+          scope: "search:read",
+          token_type: "user",
+        },
       bot_user_id: "B123",
       scope: "app_mentions:read,chat:write",
       team: { id: "T123", name: "Acme" },
@@ -765,6 +786,21 @@ describe("integration callback routing", () => {
       organizationId: tenant.organizationId,
       userId: tenant.user.id,
     });
+  });
+
+  it("connects a Slack install that has no user token", async () => {
+    vi.mocked(startDefaultSlackThreadMode).mockResolvedValue();
+
+    const response = await connectSlack({ userToken: false });
+
+    expect(response.headers.get("location")).toContain("status=connected");
+    expect(encryptCredentials).toHaveBeenCalledWith({
+      accessToken: "xoxb-token",
+      tokenType: "bot",
+    });
+    expect(connectSlackTeamAccount).toHaveBeenCalledWith(expect.objectContaining({
+      metadata: expect.objectContaining({ userScopes: [] }),
+    }));
   });
 
   it("keeps Slack connected when tag mode can't start", async () => {
