@@ -1200,10 +1200,12 @@ offers a pre-filled template as a file download for manual upload.
 Signal setup can connect AWS with one click, without asking for the account ID.
 One-click setup also needs the template bucket settings above, because Quick
 Create opens a presigned S3 URL. Set `AWS_INTEGRATION_REGISTRATION_TOPIC_ARN` to an SNS topic named
-`ResponderAwsRegistration` that any account may publish to, and subscribe
+`ResponderAwsRegistration` that any account may publish to and whose
+`SignatureVersion` attribute is `2`, and subscribe
 `<public>/api/integrations/aws/registrations` to it over HTTPS. Quick Create then
 opens in the topic's region, and the stack's custom resource reports its account
-through the topic. The endpoint checks the SNS signature and answers
+through the topic. The endpoint checks the SNS signature, accepting only
+version 2 (SHA-256) signatures, and answers
 CloudFormation; the connection completes only after Responder assumes the new
 role. Without the topic, one-click setup is unavailable and the account ID flow
 still works.

@@ -192,10 +192,15 @@ export function fetchSnsSigningKey(
   return loading;
 }
 
+// Only signature version 2 (SHA-256) is accepted. Version 1 signs with SHA-1,
+// and anyone may publish to the topic, so a chosen-prefix collision could
+// carry SNS's signature over to a message SNS never signed. The topic must
+// set SignatureVersion to 2.
 export async function verifySnsMessageSignature(
   message: SnsMessage,
   loadSigningKey: SnsSigningKeyLoader = (url) => fetchSnsSigningKey(url),
 ): Promise<boolean> {
+  if (message.SignatureVersion !== "2") return false;
   if (!isSnsSigningCertificateUrl(message.SigningCertURL)) return false;
   const signingString = snsSigningString(message);
   if (signingString === null) return false;
@@ -206,7 +211,7 @@ export async function verifySnsMessageSignature(
     return false;
   }
   try {
-    return createVerify(message.SignatureVersion === "1" ? "RSA-SHA1" : "RSA-SHA256")
+    return createVerify("RSA-SHA256")
       .update(signingString, "utf8")
       .verify(key, message.Signature, "base64");
   } catch {
