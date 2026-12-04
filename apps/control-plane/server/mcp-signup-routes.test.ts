@@ -90,6 +90,20 @@ describe("MCP sign-up routes", () => {
     );
   });
 
+  it("returns checkout to a coding agent's setup session, ignoring a malformed one", async () => {
+    vi.stubEnv("BETTER_AUTH_URL", "https://superlog.sh");
+    const { dependencies, post } = setup();
+    const session = "71717171-7171-4717-8717-717171717171";
+
+    await post("/trial", { flow: "web", session });
+    await post("/trial", { flow: "web", session: "../../evil" });
+
+    expect(vi.mocked(dependencies.createCheckout).mock.calls.map((call) => call[1])).toEqual([
+      `https://superlog.sh/telemetry/start?session=${session}&trial=started`,
+      "https://superlog.sh/telemetry/start?trial=started",
+    ]);
+  });
+
   it("refuses signed-out callers and bad names", async () => {
     const { dependencies, post } = setup({ getUserId: vi.fn(async () => null) });
     expect((await post("/workspace", { name: "Acme", oauthQuery, slug: "acme" })).status).toBe(401);

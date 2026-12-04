@@ -30,7 +30,7 @@ async function requireIngest(context: ManagementContext): Promise<void> {
   if (billing.required && !billing.active) {
     throw new ManagementError(
       403,
-      `This workspace sends telemetry after its 7-day free trial starts, which needs a card. Ask the person to start it at ${cellOrigin()}${TELEMETRY_TRIAL_PATH}, then try again.`,
+      `This workspace sends telemetry after its 7-day free trial starts, which needs a card. Send the person to ${cellOrigin()}${TELEMETRY_TRIAL_PATH} to start it, then try again.`,
       "telemetry_trial_required",
     );
   }

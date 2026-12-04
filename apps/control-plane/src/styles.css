@@ -332,6 +332,15 @@ body:has(.appShell--investigation) {
   flex: 0 0 auto;
 }
 
+.appShell--settings .settingsRoleSelect--apiKeyScope {
+  width: 168px;
+  flex: 0 0 auto;
+}
+
+.appShell--settings .memberRow--inactive .memberIdentity {
+  opacity: 0.5;
+}
+
 .appShell--settings .settingsRoleSelect .dsSelect__trigger {
   border-color: var(--ds-border-subtle);
 }
@@ -11899,6 +11908,20 @@ body:has(.appShell--scans) {
   line-height: 18px;
   text-align: left;
   white-space: pre;
+}
+.agentSetupCode {
+  margin: 0;
+  padding: 18px 16px;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 1px 1.5px #0000000f, 0 0 0 .5px #00000024;
+  color: #121212;
+  font-family: var(--ds-font-mono, ui-monospace, "SFMono-Regular", Menlo, monospace);
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 36px;
+  text-align: center;
 }
 .authPage .agentSignupCopy {
   display: inline-flex;

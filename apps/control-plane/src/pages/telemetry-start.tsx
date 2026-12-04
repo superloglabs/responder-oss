@@ -8,6 +8,15 @@ import { CardContentSkeleton } from "../components/screen-skeletons";
 import { useSessionScreen } from "../components/session-screen";
 import { workspaceSlug } from "../components/workspace";
 import { agentSetupKeyName, agentSetupPrompt, createIngestKey } from "../ingest-keys-api";
+import {
+  agentSetupClientLabel,
+  agentSetupClosedReason,
+  agentSetupSessionId,
+  approveAgentSetup,
+  denyAgentSetup,
+  fetchAgentSetupSummary,
+  type AgentSetupSummary,
+} from "../agent-setup";
 import { oauthErrorMessage, trialStartedOnReturn } from "../oauth-authorization";
 import { useDocumentTitle } from "../use-document-title";
 
@@ -211,6 +220,285 @@ function Start({ activeOrganizationId, email }: { activeOrganizationId: string |
   );
 }
 
+// A coding agent's setup session: the agent opened this page with
+// ?session=<id> and polls for an ingest key. The person picks or creates a
+// workspace, starts its trial when it needs one, and sends the key after
+// checking that the code matches the agent's.
+type SessionStep = "approve" | "cancelled" | "choose" | "done" | "name" | "trial";
+
+async function trialState(): Promise<"active" | "needed" | "none"> {
+  const response = await fetch("/api/mcp-signup/trial", { credentials: "include" });
+  // Workspaces not billed per GB have no trial.
+  if (response.status === 404) return "none";
+  const payload = (await response.json().catch(() => null)) as { active?: unknown } | null;
+  if (!response.ok) throw new Error(oauthErrorMessage(payload));
+  return payload?.active === true ? "active" : "needed";
+}
+
+function AgentSession({
+  activeOrganizationId,
+  email,
+  sessionId,
+}: {
+  activeOrganizationId: string | null;
+  email: string;
+  sessionId: string;
+}) {
+  const organizations = authClient.useListOrganizations();
+  const workspaces = organizations.data ?? [];
+  const [summary, setSummary] = useState<AgentSetupSummary | null | undefined>(undefined);
+  const [chosenStep, setStep] = useState<SessionStep | null>(() =>
+    trialStartedOnReturn(window.location.search) && activeOrganizationId ? "approve" : null,
+  );
+  const [selected, setSelected] = useState<string | null>(activeOrganizationId);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchAgentSetupSummary(sessionId)
+      .then((loaded) => { if (!cancelled) setSummary(loaded); })
+      .catch((cause: unknown) => {
+        if (cancelled) return;
+        setSummary(null);
+        setError(cause instanceof Error ? cause.message : "Could not load the setup session");
+      });
+    return () => { cancelled = true; };
+  }, [sessionId]);
+
+  // Until the person moves on, start on the list when they have workspaces.
+  const step: SessionStep | null =
+    chosenStep ?? (organizations.isPending ? null : workspaces.length > 0 ? "choose" : "name");
+
+  const agent = agentSetupClientLabel(summary?.client ?? null);
+  const pill = summary?.client ? `Connecting ${summary.client}` : "Set up with your coding agent";
+  const workspaceName = workspaces.find((workspace) => workspace.id === (selected ?? activeOrganizationId))?.name ?? "your workspace";
+
+  async function continueWith(organizationId: string) {
+    setError(null);
+    setIsSubmitting(true);
+    try {
+      await setActiveWorkspace(organizationId);
+      setSelected(organizationId);
+      setStep((await trialState()) === "needed" ? "trial" : "approve");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not choose the workspace");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function createWorkspace(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    const name = String(new FormData(event.currentTarget).get("organizationName") ?? "").trim();
+    const slug = workspaceSlug(name);
+    if (!slug) {
+      setError("Use at least one letter or number in the workspace name");
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const created = (await postSignupJson("/api/mcp-signup/workspace", { flow: "web", name, slug })) as {
+        id?: unknown;
+        trialRequired?: unknown;
+      } | null;
+      if (typeof created?.id !== "string") throw new Error("Could not create the workspace");
+      await setActiveWorkspace(created.id);
+      await organizations.refetch();
+      setSelected(created.id);
+      setStep(created.trialRequired !== false ? "trial" : "approve");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not create the workspace");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function startTrial() {
+    setError(null);
+    setIsSubmitting(true);
+    try {
+      const result = (await postSignupJson("/api/mcp-signup/trial", { flow: "web", session: sessionId })) as {
+        url?: unknown;
+      } | null;
+      if (typeof result?.url === "string" && result.url) {
+        window.location.assign(result.url);
+        return;
+      }
+      setStep("approve");
+      setIsSubmitting(false);
+    } catch (cause) {
+      setIsSubmitting(false);
+      setError(cause instanceof Error ? cause.message : "Could not start checkout");
+    }
+  }
+
+  async function decide(send: boolean) {
+    if (!summary) return;
+    setError(null);
+    setIsSubmitting(true);
+    try {
+      if (send) {
+        await approveAgentSetup(sessionId, summary.code);
+        setStep("done");
+      } else {
+        await denyAgentSetup(sessionId);
+        setStep("cancelled");
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not finish the setup");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  const signedInAs = (
+    <p className="authTerms">
+      Signed in as {email}.{" "}
+      {step === "done" || step === "cancelled" ? null : (
+        <button className="oauthSwitchAccount" disabled={isSubmitting} onClick={() => void authClient.signOut()} type="button">
+          Use a different account
+        </button>
+      )}
+    </p>
+  );
+
+  if (summary === undefined || step === null) return <CardContentSkeleton label="Loading the setup session…" />;
+  if (summary === null) {
+    return (
+      <div className="authIntro">
+        <h1>This setup link isn't valid</h1>
+        <p>{error ?? "Ask your agent to start again; it will open a new link."}</p>
+      </div>
+    );
+  }
+  if (step === "done") {
+    return (
+      <>
+        <div className="authIntro">
+          <SignupPill tone="done">Key sent</SignupPill>
+          <h1>Done</h1>
+          <p>Go back to {agent}. It has the keys for {workspaceName} and continues the setup.</p>
+        </div>
+        {signedInAs}
+      </>
+    );
+  }
+  if (step === "cancelled") {
+    return (
+      <div className="authIntro">
+        <h1>Setup cancelled</h1>
+        <p>{agent === "your agent" ? "Your agent" : agent} didn't get a key. Ask it to start again if you change your mind.</p>
+      </div>
+    );
+  }
+  const closed = agentSetupClosedReason(summary);
+  if (closed) {
+    return (
+      <div className="authIntro">
+        <h1>This setup link can't be used</h1>
+        <p>{closed}</p>
+      </div>
+    );
+  }
+
+  if (step === "choose") {
+    return (
+      <>
+        <div className="authIntro">
+          <SignupPill tone="client">{pill}</SignupPill>
+          <h1>Choose a workspace</h1>
+          <p>{agent === "your agent" ? "Your agent" : agent} gets keys to send telemetry to it and to set up its dashboards and alerts.</p>
+        </div>
+        <fieldset className="workspaceList oauthWorkspaceList">
+          <legend className="srOnly">Workspace</legend>
+          {workspaces.map((workspace) => (
+            <label className="workspaceChoice" key={workspace.id}>
+              <input
+                checked={selected === workspace.id}
+                className="srOnly"
+                disabled={isSubmitting}
+                name="workspace"
+                onChange={() => setSelected(workspace.id)}
+                type="radio"
+                value={workspace.id}
+              />
+              <span>{workspace.name}</span>
+            </label>
+          ))}
+        </fieldset>
+        {error ? <p className="authError oauthError">{error}</p> : null}
+        <div className="oauthActions">
+          <button
+            className="button button--primary authSubmit"
+            disabled={isSubmitting || !selected}
+            onClick={() => selected && void continueWith(selected)}
+            type="button"
+          >
+            {isSubmitting ? "Please wait…" : "Continue"}
+          </button>
+          <button
+            className="button button--secondary authSubmit oauthSecondary"
+            disabled={isSubmitting}
+            onClick={() => { setError(null); setStep("name"); }}
+            type="button"
+          >
+            Create a new workspace
+          </button>
+        </div>
+        {signedInAs}
+      </>
+    );
+  }
+
+  if (step === "name") {
+    return (
+      <NameWorkspaceStep
+        description={`Telemetry from your apps lands here. ${agent === "your agent" ? "Your agent" : agent} gets keys for it at the end.`}
+        error={error}
+        footer={signedInAs}
+        isSubmitting={isSubmitting}
+        onBack={workspaces.length > 0 ? () => { setError(null); setStep("choose"); } : undefined}
+        onSubmit={(event) => void createWorkspace(event)}
+        pill={pill}
+      />
+    );
+  }
+
+  if (step === "trial") {
+    return (
+      <StartTrialStep error={error} footer={signedInAs} isSubmitting={isSubmitting} onStart={() => void startTrial()} pill={pill} />
+    );
+  }
+
+  return (
+    <>
+      <div className="authIntro">
+        <SignupPill tone="client">{pill}</SignupPill>
+        <h1>Check the code</h1>
+        <p>Only continue if {agent} shows this code. It gets a key to send telemetry to {workspaceName}, and for the next 24 hours a key to manage it as you: dashboards, alerts, and Slack notifications.</p>
+      </div>
+      <div className="authForm">
+        <p aria-label="Setup code" className="agentSetupCode">{summary.code}</p>
+        {error ? <p className="authError oauthError">{error}</p> : null}
+        <button className="button button--primary authSubmit" disabled={isSubmitting} onClick={() => void decide(true)} type="button">
+          {isSubmitting ? "Please wait…" : `Send keys to ${agent}`}
+        </button>
+        <button
+          className="button button--secondary authSubmit oauthSecondary"
+          disabled={isSubmitting}
+          onClick={() => void decide(false)}
+          type="button"
+        >
+          Cancel
+        </button>
+      </div>
+      {signedInAs}
+    </>
+  );
+}
+
 // People arrive here new, so a signed-out visitor starts on account
 // creation, which the sign-in form reads from ?signup.
 function startOnAccountCreation(): void {
@@ -244,7 +532,14 @@ export function TelemetryStartPage() {
   } else if (!session.data) {
     content = <SignIn allowLegacyHandoff={false} />;
   } else {
-    content = (
+    const sessionId = agentSetupSessionId(window.location.search);
+    content = sessionId ? (
+      <AgentSession
+        activeOrganizationId={session.data.session.activeOrganizationId ?? null}
+        email={session.data.user.email}
+        sessionId={sessionId}
+      />
+    ) : (
       <Start
         activeOrganizationId={session.data.session.activeOrganizationId ?? null}
         email={session.data.user.email}

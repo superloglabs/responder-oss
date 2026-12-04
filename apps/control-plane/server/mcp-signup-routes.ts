@@ -91,6 +91,7 @@ function appUrl(requestUrl: string, path: string): string {
   return new URL(path, origin).toString();
 }
 
+const sessionIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 
 function errorMessage(error: unknown): string | null {
@@ -189,8 +190,14 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
       if (access.ok === false) return context.json({ error: access.error }, access.status);
       const { tenant } = access;
       if (!dependencies.billingEnabled()) return context.json({ url: null });
-      const body = (await context.req.json().catch(() => null)) as { flow?: unknown; oauthQuery?: unknown } | null;
+      const body = (await context.req.json().catch(() => null)) as
+        | { flow?: unknown; oauthQuery?: unknown; session?: unknown }
+        | null;
       let returnPath = body?.flow === "web" ? "/telemetry/start?trial=started" : "/telemetry/trial?status=started";
+      // A coding agent's setup session continues on the same page.
+      if (body?.flow === "web" && typeof body.session === "string" && sessionIdPattern.test(body.session)) {
+        returnPath = `/telemetry/start?session=${body.session}&trial=started`;
+      }
       if (typeof body?.oauthQuery === "string" && body.oauthQuery) {
         if (!(await dependencies.verifyQuery(body.oauthQuery))) {
           return context.json({ error: "This sign-in link has expired. Connect Superlog again from your MCP client." }, 400);

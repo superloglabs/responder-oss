@@ -41,14 +41,17 @@ function summary(row: {
 }
 
 // Creates a key for the workspace. Returns the key once; only its digest is
-// stored.
-export async function createTelemetryIngestKey(input: {
-  createdBy: string;
-  name: string;
-  organizationId: string;
-}): Promise<{ key: TelemetryIngestKeySummary; token: string }> {
+// stored. A caller inside a transaction passes it as `database`.
+export async function createTelemetryIngestKey(
+  input: {
+    createdBy: string;
+    name: string;
+    organizationId: string;
+  },
+  database: Pick<ReturnType<typeof getDatabase>, "insert"> = getDatabase(),
+): Promise<{ key: TelemetryIngestKeySummary; token: string }> {
   const token = `${tokenPrefix}${randomBytes(32).toString("base64url")}`;
-  const [row] = await getDatabase()
+  const [row] = await database
     .insert(telemetryIngestKeys)
     .values({
       createdBy: input.createdBy,

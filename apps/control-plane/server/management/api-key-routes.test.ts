@@ -9,6 +9,7 @@ const apiKeyId = "31313131-3131-4131-8131-313131313131";
 
 const mocks = vi.hoisted(() => ({
   create: vi.fn(),
+  createScoped: vi.fn(),
   list: vi.fn(),
   revoke: vi.fn(),
   tenant: vi.fn(),
@@ -19,6 +20,7 @@ vi.mock("../../../../packages/core/src/db/api-keys.js", async (importOriginal) =
   EndedSessionError: (await importOriginal<typeof import("../../../../packages/core/src/db/api-keys.js")>())
     .EndedSessionError,
   createApiKey: mocks.create,
+  createScopedApiKey: mocks.createScoped,
   listApiKeys: mocks.list,
   revokeApiKey: mocks.revoke,
 }));
@@ -92,6 +94,37 @@ describe("API key settings routes", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toMatchObject({ token: "slk_secret" });
     expect(mocks.create).toHaveBeenCalledWith({ name: "CI", organizationId, sessionId: "session-1", user });
+  });
+
+  it("creates a key limited to source map uploads without the session lock", async () => {
+    signedIn("member");
+    mocks.createScoped.mockResolvedValue({ key: { ...key(userId), scopes: ["source_maps:write"] }, token: "slk_maps" });
+
+    const response = await app.request("/api/api-keys", {
+      body: JSON.stringify({ name: "storefront CI", scope: "source_maps:write" }),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    });
+
+    expect(response.status).toBe(201);
+    expect(mocks.createScoped).toHaveBeenCalledWith({
+      name: "storefront CI",
+      organizationId,
+      scopes: ["source_maps:write"],
+      user,
+    });
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses an unknown scope", async () => {
+    signedIn("member");
+    const response = await app.request("/api/api-keys", {
+      body: JSON.stringify({ name: "CI", scope: "everything" }),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    });
+
+    expect(response.status).toBe(400);
   });
 
   it("revokes with the member's role", async () => {

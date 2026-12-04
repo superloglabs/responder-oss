@@ -897,6 +897,13 @@
       "when": 1796385361583,
       "tag": "0127_telemetry_usage",
       "breakpoints": true
+    },
+    {
+      "idx": 128,
+      "version": "7",
+      "when": 1796395043381,
+      "tag": "0128_agent_setup_sessions",
+      "breakpoints": true
     }
   ]
 }

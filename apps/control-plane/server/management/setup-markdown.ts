@@ -1,6 +1,7 @@
 import {
-  telemetrySetupGuide,
+  telemetrySetupMotivation,
   telemetrySetupStackGuide,
+  telemetrySetupSteps,
   telemetrySetupStacks,
   telemetrySetupStackSummaries,
 } from "./telemetry-setup-guide.js";
@@ -13,9 +14,8 @@ const euOrigin = "https://superlog.sh";
 const usOrigin = "https://us.superlog.sh";
 
 // Stack headings in the guide are level one; on this page they sit under
-// "Install by stack".
-// "Install by stack". Lines inside fenced code, such as shell comments, stay
-// as they are.
+// "Stacks". Lines inside fenced code, such as shell comments, stay as they
+// are.
 function nested(markdown: string): string {
   let fenced = false;
   return markdown
@@ -32,42 +32,33 @@ export function setupMarkdown(): string {
   const stacks = telemetrySetupStacks
     .map((stack) => nested(nested(telemetrySetupStackGuide(stack, endpoint))).trim())
     .join("\n\n");
-  return `# Superlog setup for coding agents
+  return `# Set up Superlog
 
-Superlog stores a project's logs, traces, and metrics, groups its errors into issues, and runs dashboards and alerts over them. Applications send telemetry with the standard OpenTelemetry SDKs over OTLP/HTTP.
+${telemetrySetupMotivation}
 
-This page is for coding agents that set up Superlog in a project. Examples use the EU region (${euOrigin}); workspaces in the US region use ${usOrigin} in every URL instead.
+You are setting it up end to end: account, instrumentation, dashboards, alerts, and deploy. Don't stop to ask the person what to set up; set up everything below and say what you are doing as you go.
 
-## Ways to start
+## 1. Connect to Superlog
 
-- **The Superlog MCP server.** Connect it, then run its \`setup\` prompt (in Claude Code, \`/mcp__superlog__setup\`). It signs the person up in the browser, creates ingest keys, checks that data arrives, and builds dashboards and alerts.
+The person signs up in their browser; you get the keys by polling. Use the EU region (${euOrigin}) unless the person says US (${usOrigin}).
 
-      claude mcp add --transport http superlog ${euOrigin}/api/mcp
-      # US region: ${usOrigin}/api/mcp
+1. Create a setup session:
 
-- **An ingest key.** The web sign-up at ${euOrigin}/telemetry/start ends with a prompt that holds an ingest key. With the MCP connected, create_ingest_key returns one too. A key can only send telemetry to its workspace.
+       curl -s -X POST ${euOrigin}/api/agent-setup/sessions \\
+         -H 'content-type: application/json' -d '{"client":"<your name, such as Claude Code>"}'
 
-## OTLP settings
+   The response has \`url\`, \`code\`, \`pollUrl\`, \`pollToken\`, and \`interval\`.
+2. Open \`url\` in their browser (\`open\`, \`xdg-open\`, or \`start\`) and print it. Tell them the \`code\`; the page asks them to check it before sending you the keys. There they sign up, name the workspace, and start the free trial.
+3. Keep working on step 2 while they do. Every \`interval\` seconds, poll:
 
-Server SDKs read these standard variables and add /v1/traces, /v1/logs, and /v1/metrics to the endpoint themselves:
+       curl -s "$pollUrl" -H "authorization: Bearer $pollToken"
 
-    OTEL_EXPORTER_OTLP_ENDPOINT=${euOrigin}/api/ingest   # US region: ${usOrigin}/api/ingest
-    OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-    OTEL_EXPORTER_OTLP_HEADERS=x-api-key=<ingest key>
+   202 means keep polling. 200 returns \`environment\` (the OTLP settings with an ingest key), \`apiKey\`, and \`apiBase\`, once. 410 means the session expired or was cancelled: start again.
+4. Write \`environment\` into the app's untracked env file (such as \`.env.local\`, in \`.gitignore\`) and the variable names, without values, into the example env file. Keep \`apiKey\` in your shell as \`SUPERLOG_API_KEY\`, never in a file in the repository. Call the API with \`authorization: Bearer $SUPERLOG_API_KEY\`; the full reference is \`$apiBase/openapi.json\`.
 
-Put the key in the app's environment or secret manager, never in a committed file. Browser and mobile apps embed a separate key in the bundle; that is expected, like a Sentry DSN.
+${telemetrySetupSteps("api")}
 
-## Without the MCP
-
-The guide below names MCP tools. Without the MCP:
-
-- Skip the steps that need it: telemetry sources, check_telemetry_setup, Slack, dashboards, and alerts. Connect the MCP later for those.
-- Verify by reading the exporter's HTTP responses: 2xx means Superlog accepted the data, 401 a wrong or revoked key, 402 a workspace whose trial has not started, and a connection error a wrong endpoint. No requests at all means the SDK never started or never flushed.
-- Ask the person to open Logs, Traces, and Metrics in Superlog and confirm that every service appears.
-
-${nested(telemetrySetupGuide(endpoint)).trim()}
-
-## Install by stack
+## Stacks
 
 ${telemetrySetupStacks.map((stack) => `- **${stack}**: ${telemetrySetupStackSummaries[stack]}`).join("\n")}
 

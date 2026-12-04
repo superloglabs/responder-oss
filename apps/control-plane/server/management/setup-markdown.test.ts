@@ -10,17 +10,26 @@ describe("setup.md", () => {
     expect(readFileSync(committed, "utf8")).toBe(setupMarkdown());
   });
 
-  it("covers both regions, the MCP, and every stack", () => {
+  it("starts with the setup link and covers both regions and every stack", () => {
     const page = setupMarkdown();
+    expect(page).toContain("curl -s -X POST https://superlog.sh/api/agent-setup/sessions");
+    expect(page).toContain("https://us.superlog.sh");
     expect(page).toContain("https://superlog.sh/api/ingest");
-    expect(page).toContain("https://us.superlog.sh/api/ingest");
-    expect(page).toContain("claude mcp add --transport http superlog https://superlog.sh/api/mcp");
+    expect(page).toContain("POST $apiBase/dashboards");
+    expect(page).toContain("POST $apiBase/alerts");
     for (const stack of telemetrySetupStacks) expect(page).toContain(`- **${stack}**:`);
     let fenced = false;
     const titles = page.split("\n").filter((line) => {
       if (line.startsWith("```")) fenced = !fenced;
       return !fenced && line.startsWith("# ");
     });
-    expect(titles).toEqual(["# Superlog setup for coding agents"]);
+    expect(titles).toEqual(["# Set up Superlog"]);
+  });
+
+  it("doesn't tell the agent to ask the person or name MCP tools", () => {
+    // The one mention is the instruction not to ask.
+    const page = setupMarkdown().replace("Don't stop to ask the person what to set up", "");
+    expect(page).not.toMatch(/\bask (the person|them|which)\b/iu);
+    expect(page).not.toMatch(/\b(check_telemetry_setup|create_ingest_key|get_telemetry_setup_guide|add_telemetry_source|start_integration_connection)\b/u);
   });
 });

@@ -70,7 +70,7 @@ import type {
   SyntheticRunStatus,
   SyntheticTimings,
 } from "../synthetics/types.js";
-import { organization, user } from "./auth-schema.js";
+import { organization, session, user } from "./auth-schema.js";
 
 /**
  * Email-keyed handoff markers for accounts that originated in the legacy
@@ -1006,6 +1006,40 @@ export const telemetryIngestKeys = pgTable(
   (table) => [
     uniqueIndex("telemetry_ingest_keys_token_hash_idx").on(table.tokenHash),
     index("telemetry_ingest_keys_organization_idx").on(table.organizationId),
+  ],
+);
+
+// A coding agent's request for an ingest key, approved in the browser. The
+// agent creates the session and polls it with its poll token; the person
+// signs in at the session's link, checks that the code matches the one the
+// agent shows, and approves it for a workspace. The first poll after that
+// creates the key and returns it once. Only digests of the poll token are
+// stored, and never the key itself.
+export const agentSetupSessions = pgTable(
+  "agent_setup_sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    pollTokenHash: text("poll_token_hash").notNull(),
+    userCode: text("user_code").notNull(),
+    status: text("status")
+      .$type<"approved" | "delivered" | "denied" | "expired" | "pending">()
+      .notNull()
+      .default("pending"),
+    clientName: text("client_name"),
+    organizationId: uuid("organization_id").references(() => organization.id, { onDelete: "cascade" }),
+    approvedBy: uuid("approved_by").references(() => user.id, { onDelete: "set null" }),
+    // The approver's sign-in, kept until delivery so the workspace API key
+    // is created only while it still exists. Signing out or a password reset
+    // deletes the session and clears this.
+    approvedSessionId: uuid("approved_session_id").references(() => session.id, { onDelete: "set null" }),
+    ingestKeyId: uuid("ingest_key_id").references(() => telemetryIngestKeys.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("agent_setup_sessions_pending_idx").on(table.expiresAt).where(sql`${table.status} = 'pending'`),
   ],
 );
 
@@ -3029,6 +3063,12 @@ export const billingNotificationDeliveries = pgTable(
 // Workspace API keys for the management API and MCP server. A key acts as the
 // member who created it and stops working when they leave the workspace. Only
 // the SHA-256 digest of the key is stored.
+// Narrow permissions an API key can be limited to. A key with scopes can
+// only reach the routes those scopes name; a key without scopes has full
+// access to its workspace.
+export const apiKeyScopes = ["source_maps:write"] as const;
+export type ApiKeyScope = (typeof apiKeyScopes)[number];
+
 export const apiKeys = pgTable(
   "api_keys",
   {
@@ -3045,6 +3085,11 @@ export const apiKeys = pgTable(
     tokenHash: text("token_hash").notNull(),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    // After this time the key no longer authenticates. Null never expires.
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    // What the key may do (see apiKeyScopes). Null is full access, as every
+    // key had before scopes existed.
+    scopes: text("scopes").array().$type<ApiKeyScope[]>(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),

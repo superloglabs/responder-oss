@@ -183,7 +183,17 @@ types. `drizzle/` contains the ordered schema history.
   workspace API keys sent as bearer tokens; session cookies do not
   authenticate them. Only a SHA-256 digest of each key is stored. A key acts
   as the member who created it, so changes record that member, and the key
-  stops working when they leave the workspace or the key is revoked.
+  stops working when they leave the workspace, the key is revoked, or its
+  `expires_at` passes (null never expires).
+- An API key may carry scopes (`api_keys.scopes`; null is full access). The
+  only scope is `source_maps:write`. `authenticateManagementRequest` refuses
+  a scoped key with `ApiKeyScopeError` unless the route names one of its
+  scopes in `allowScope`, so the management API and the MCP server answer it
+  with 403 `api_key_scope`, and only the source map upload route accepts it.
+  `create_source_map_key` (`POST /api/v1/source-map-keys`) and the scope
+  choice in Settings → API keys create such a key. Unlike a full-access key,
+  it is not created under a lock on the creator's browser session, so an
+  agent or CI job may create one through the API or MCP.
 - The MCP server also accepts OAuth access tokens (`slo_`) from Better Auth's
   OAuth provider at `/api/auth/oauth2/*`. Clients register dynamically as
   public clients and must use PKCE. Each grant is bound to the person who
@@ -224,9 +234,39 @@ types. `drizzle/` contains the ordered schema history.
   and the command that connects the MCP for dashboards and alerts. The key is
   shown once: a reload in the same browser offers "Create a new key" instead
   of making one silently.
+- A coding agent with no key and no MCP gets its keys through the browser,
+  like a device sign-in (`/api/agent-setup`, table
+  `agent_setup_sessions`). It creates a session with `POST
+  /api/agent-setup/sessions` (no sign-in; ten per client address every ten
+  minutes, at most 2,000 pending at once), opens the returned link
+  (`/telemetry/start?session=<id>`), shows the person its code, and polls
+  `GET /api/agent-setup/sessions/<id>` with the poll token every five seconds.
+  On that page the person signs up or in, picks a workspace or creates one
+  (same capabilities as above), starts the trial when the workspace needs
+  one (checkout returns to the same session), checks that the code matches,
+  and sends the keys. Approval needs the code, a workspace that receives
+  telemetry, and its trial when it is billed per GB; it records the
+  approver's sign-in session on the row. The first poll after approval
+  creates, in the same transaction that marks the session delivered, an
+  ingest key and a workspace API key (both "Coding agent setup", created by
+  the approver; the API key expires after 24 hours, returned as
+  `apiKeyExpiresAt`), and returns them with this cell's OTLP settings, `apiBase`
+  (`<cell>/api/v1`), and MCP URL; later polls answer 410. The API key acts as
+  the approver, so the agent builds dashboards, alerts, and Slack
+  notifications through the REST API in the same session. Like any API key,
+  it is created only while the approver's session still exists (the session
+  row is locked while the key is created); if they signed out or reset their
+  password before the poll, only the ingest key is delivered, with `apiKey:
+  null` and an `apiKeyError`. Delivery clears the stored session ID. Polls answer 202 `pending` or `waiting_for_trial` until then, 404 for
+  a wrong token, and 410 once the session is cancelled or past its thirty
+  minutes. Only digests of poll tokens are stored, never the key.
 - `/setup.md` is the public page coding agents read to set up Superlog
-  without the MCP: both regions, the ways to start, the OTLP settings, and the
-  setup guide with every stack. It is generated from the guide the MCP tools
+  without the MCP. It starts with the setup session above, then the same
+  steps as the MCP guide (plan what to watch, instrument every service, build
+  dashboards and alerts from the planned names before data arrives, connect
+  platforms, verify, deploy, and tell the person what they have now) with
+  REST calls in place of tools, then every stack. It never tells the agent to
+  ask the person what to set up. It is generated from the guide the MCP tools
   return (`pnpm setup-md:generate` writes `apps/control-plane/public/setup.md`),
   and a test fails when the committed file differs.
   Responses are parsed with their documented schemas, so undocumented fields

@@ -215,7 +215,7 @@ export const telemetrySetupOperations = [
     name: "list_telemetry_source_choices",
     summary: "List what a connection can send",
     description:
-      "Lists what one Railway, Render, or PostHog connection can send to the workspace: Railway environments, Render services and workspaces, or PostHog projects, and which are already sources. Ask the person which ones to read before adding them.",
+      "Lists what one Railway, Render, or PostHog connection can send to the workspace: Railway environments, Render services and workspaces, or PostHog projects, and which are already sources. Add every one that belongs to the project.",
     method: "GET",
     path: "/telemetry/sources/choices",
     tag: "Telemetry",
@@ -279,7 +279,7 @@ export const telemetrySetupOperations = [
     name: "add_telemetry_source",
     summary: "Add a telemetry source",
     description:
-      "Makes a cloud platform send this workspace telemetry without code changes. vercel creates log and trace drains for the projects a Vercel connection shares (Pro or Enterprise team). railway, render, and posthog read the environment, service, or project you pass. gcp reads the connected Google Cloud project's logging and monitoring. aws returns a CloudFormation stack for one region that streams CloudWatch logs and metrics: show the person what it creates, then with their consent run `commands` with their AWS credentials, or give them `launchUrl`. Ask the person before adding a source.",
+      "Makes a cloud platform send this workspace telemetry without code changes. vercel creates log and trace drains for the projects a Vercel connection shares (Pro or Enterprise team). railway, render, and posthog read the environment, service, or project you pass. gcp reads the connected Google Cloud project's logging and monitoring. aws returns a CloudFormation stack for one region that streams CloudWatch logs and metrics: run `commands` with the person's AWS credentials, or give them `launchUrl`.",
     method: "POST",
     path: "/telemetry/sources",
     tag: "Telemetry",

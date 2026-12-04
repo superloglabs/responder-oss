@@ -1,6 +1,6 @@
 import * as Sentry from "@sentry/hono/node";
 import { createConcurrencyLimiter, WorkspaceBusyError, workspaceOperations } from "../workspace-limits.js";
-import { authenticateApiKey } from "../../../../packages/core/src/db/api-keys.js";
+import { authenticateApiKey, type ApiKeyScope } from "../../../../packages/core/src/db/api-keys.js";
 import { authenticateOAuthAccessToken } from "../../../../packages/core/src/db/oauth-access-tokens.js";
 import { organizationHasCapability } from "../../../../packages/core/src/db/organization-capabilities.js";
 import { mcpAccessTokenPrefix, mcpOAuthScope } from "../mcp-oauth.js";
@@ -16,12 +16,38 @@ export type ManagementResult = {
   status: number;
 };
 
+// A scoped API key used where its scopes don't reach. Routes turn it into
+// 403 with apiKeyScopeBody.
+export class ApiKeyScopeError extends Error {
+  constructor(readonly scopes: readonly ApiKeyScope[]) {
+    super("The API key's scopes do not cover this request");
+    this.name = "ApiKeyScopeError";
+  }
+}
+
+const scopeNames: Record<ApiKeyScope, string> = {
+  "source_maps:write": "uploading source maps",
+};
+
+export function apiKeyScopeBody(scopes: readonly ApiKeyScope[]): Record<string, unknown> {
+  const allowed = scopes.map((scope) => scopeNames[scope] ?? scope).join(" and ") || "nothing";
+  return {
+    code: "api_key_scope",
+    error: `This API key is limited to ${allowed}. Use a full-access key for this request.`,
+  };
+}
+
 // Accepts `Authorization: Bearer <key>` only. Session cookies never
 // authenticate management requests. The MCP server also accepts OAuth access
 // tokens; the REST API takes API keys only.
+//
+// A scoped API key is refused with ApiKeyScopeError unless the route names
+// one of its scopes in `allowScope`, so routes that don't opt in never see
+// one.
 export async function authenticateManagementRequest(
   headers: Headers,
   source: ManagementContext["source"],
+  options: { allowScope?: ApiKeyScope } = {},
 ): Promise<ManagementContext | null> {
   const match = /^Bearer\s+(\S+)\s*$/iu.exec(headers.get("authorization") ?? "");
   const token = match?.[1];
@@ -38,9 +64,12 @@ export async function authenticateManagementRequest(
     }
   } else {
     const principal = await authenticateApiKey(token);
+    if (principal?.scopes && !(options.allowScope && principal.scopes.includes(options.allowScope))) {
+      throw new ApiKeyScopeError(principal.scopes);
+    }
     if (principal) {
-      const { apiKeyName, ...rest } = principal;
-      context = { ...rest, clientName: apiKeyName, oauthClientId: null, source };
+      const { apiKeyId, organizationId, role, user } = principal;
+      context = { apiKeyId, clientName: principal.apiKeyName, oauthClientId: null, organizationId, role, source, user };
     }
   }
   if (!context) return null;

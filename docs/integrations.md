@@ -1446,9 +1446,13 @@ person's credentials. The `setup` prompt (`/mcp__superlog__setup` in Claude
 Code) starts the guided setup. These tools are in the Telemetry group, so a
 Signal workspace sees them too.
 
-Agents without the MCP follow `/setup.md`, the same guide as a static page.
-The web agent sign-up (`/telemetry/start`) ends with a prompt that holds a new
-ingest key and points the agent there (see `architecture.md`).
+Agents without the MCP follow `/setup.md`, the same steps as a static page
+with REST calls. It starts with a setup session: the agent opens a sign-up
+link for the person and polls `/api/agent-setup/sessions/<id>` until they
+approve, then gets an ingest key and a workspace API key and does every
+step, dashboards and alerts included, through `/api/v1` (see
+`architecture.md`). The web agent sign-up (`/telemetry/start` without a
+session) still ends with a prompt that holds an ingest key.
 
 ## Error issues
 
@@ -1496,7 +1500,10 @@ Browser errors group by their original source once a build uploads its
 source maps. `@superlog/sourcemaps` writes a debug ID into each built
 JavaScript file and its map and uploads the map with
 `PUT /api/v1/source-maps/<debug ID>?file=<path>&release=<version>`, using a
-workspace API key. Maps are stored gzipped in `source_maps`, up to 64 MB each;
+workspace API key limited to `source_maps:write` (from `create_source_map_key`,
+`POST /api/v1/source-map-keys`, or Settings → API keys) or a full-access key.
+The setup guide and `/setup.md` tell agents to upload only with a source map
+key. Maps are stored gzipped in `source_maps`, up to 64 MB each;
 uploading the same ID again replaces the map. The browser SDK sends the debug
 ID of each file in an error's stack as `app.debug_ids`.
 

@@ -48,6 +48,7 @@ import {
 } from "../../../packages/core/src/db/legacy-account-redirect.js";
 import { billingRoutes } from "./billing/routes.js";
 import { createMcpSignupRoutes } from "./mcp-signup-routes.js";
+import { createAgentSetupRoutes } from "./agent-setup-routes.js";
 import { consentBasePath, handleConsentRequest } from "./consent.js";
 import { smsConsentRoutes } from "./sms-consent.js";
 import { integrationRoutes } from "./integrations/routes.js";
@@ -611,6 +612,7 @@ export const app = instrumentedApp
   .route("/api/memories", memoryRoutes)
   .route("/api/billing", billingRoutes)
   .route("/api/mcp-signup", createMcpSignupRoutes())
+  .route("/api/agent-setup", createAgentSetupRoutes())
   .route("/api/issues", issueRoutes)
   .route("/api/scans", scanRoutes)
   .route("/api/suggestions", suggestionRoutes)

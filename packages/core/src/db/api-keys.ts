@@ -1,8 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, isNull, lt, lte, or } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, lt, lte, or } from "drizzle-orm";
 import { member, session, user } from "./auth-schema.js";
 import { getDatabase } from "./client.js";
-import { apiKeys } from "./schema.js";
+import { apiKeys, apiKeyScopes, type ApiKeyScope } from "./schema.js";
+
+export { apiKeyScopes, type ApiKeyScope };
 
 const apiKeyTokenPrefix = "slk_";
 const apiKeyTokenPattern = /^slk_[A-Za-z0-9_-]{43}$/u;
@@ -15,9 +17,13 @@ export interface ApiKeySummary {
   createdAt: Date;
   createdBy: { email: string; id: string; name: string };
   id: string;
+  // When the key stops working. Null never expires.
+  expiresAt: Date | null;
   lastUsedAt: Date | null;
   name: string;
   prefix: string;
+  // What the key is limited to. Null is full access.
+  scopes: ApiKeyScope[] | null;
 }
 
 export interface ApiKeyPrincipal {
@@ -25,6 +31,8 @@ export interface ApiKeyPrincipal {
   apiKeyName: string;
   organizationId: string;
   role: string;
+  // Null is full access.
+  scopes: ApiKeyScope[] | null;
   user: { email: string; id: string; name: string };
 }
 
@@ -55,14 +63,35 @@ export class EndedSessionError extends Error {
 // the session that asked for it is locked and still exists, so it cannot
 // slip in after a password reset or ban ends that session: revocation
 // deletes sessions first, waits for this lock, then revokes keys.
-export async function createApiKey(input: {
-  name: string;
-  organizationId: string;
-  sessionId: string;
-  user: { email: string; id: string; name: string };
-}): Promise<{ key: ApiKeySummary; token: string }> {
+//
+// Pass `transaction` to create the key inside a caller's transaction, which
+// then holds the session lock until it commits.
+const keyColumns = {
+  createdAt: apiKeys.createdAt,
+  expiresAt: apiKeys.expiresAt,
+  id: apiKeys.id,
+  lastUsedAt: apiKeys.lastUsedAt,
+  name: apiKeys.name,
+  prefix: apiKeys.prefix,
+  scopes: apiKeys.scopes,
+};
+
+type ApiKeyTransaction = Parameters<Parameters<ReturnType<typeof getDatabase>["transaction"]>[0]>[0];
+
+export async function createApiKey(
+  input: {
+    // After this time the key stops working. Leave it out for a key that
+    // never expires.
+    expiresAt?: Date;
+    name: string;
+    organizationId: string;
+    sessionId: string;
+    user: { email: string; id: string; name: string };
+  },
+  transaction?: ApiKeyTransaction,
+): Promise<{ key: ApiKeySummary; token: string }> {
   const token = generateApiKeyToken();
-  const row = await getDatabase().transaction(async (tx) => {
+  const create = async (tx: ApiKeyTransaction) => {
     const sessions = await tx
       .select({ id: session.id })
       .from(session)
@@ -73,20 +102,49 @@ export async function createApiKey(input: {
       .insert(apiKeys)
       .values({
         createdBy: input.user.id,
+        expiresAt: input.expiresAt ?? null,
         name: input.name,
         organizationId: input.organizationId,
         prefix: apiKeyDisplayPrefix(token),
         tokenHash: hashApiKeyToken(token),
       })
-      .returning({
-        createdAt: apiKeys.createdAt,
-        id: apiKeys.id,
-        lastUsedAt: apiKeys.lastUsedAt,
-        name: apiKeys.name,
-        prefix: apiKeys.prefix,
-      });
+      .returning(keyColumns);
     return rows[0];
-  });
+  };
+  const row = transaction ? await create(transaction) : await getDatabase().transaction(create);
+  if (!row) throw new Error("Unable to create API key");
+  return { key: { ...row, createdBy: input.user }, token };
+}
+
+// A key limited to narrow scopes, such as uploading source maps from CI.
+// Unlike createApiKey, it is not created under a browser session's lock:
+// that lock keeps a full-access key from appearing after a password reset
+// or ban ends the session that asked for it. A scoped key reaches only the
+// routes its scopes name, so an agent or CI job acting through the
+// management API or MCP may create one. It still stops working when its
+// creator leaves the workspace or is banned, like every key.
+export async function createScopedApiKey(input: {
+  expiresAt?: Date;
+  name: string;
+  organizationId: string;
+  scopes: readonly ApiKeyScope[];
+  user: { email: string; id: string; name: string };
+}): Promise<{ key: ApiKeySummary; token: string }> {
+  if (input.scopes.length === 0) throw new Error("A scoped key needs at least one scope");
+  const token = generateApiKeyToken();
+  const rows = await getDatabase()
+    .insert(apiKeys)
+    .values({
+      createdBy: input.user.id,
+      expiresAt: input.expiresAt ?? null,
+      name: input.name,
+      organizationId: input.organizationId,
+      prefix: apiKeyDisplayPrefix(token),
+      scopes: [...input.scopes],
+      tokenHash: hashApiKeyToken(token),
+    })
+    .returning(keyColumns);
+  const row = rows[0];
   if (!row) throw new Error("Unable to create API key");
   return { key: { ...row, createdBy: input.user }, token };
 }
@@ -100,10 +158,12 @@ export async function listApiKeys(
       creatorEmail: user.email,
       creatorId: user.id,
       creatorName: user.name,
+      expiresAt: apiKeys.expiresAt,
       id: apiKeys.id,
       lastUsedAt: apiKeys.lastUsedAt,
       name: apiKeys.name,
       prefix: apiKeys.prefix,
+      scopes: apiKeys.scopes,
     })
     .from(apiKeys)
     .innerJoin(user, eq(user.id, apiKeys.createdBy))
@@ -143,8 +203,8 @@ export async function revokeApiKey(input: {
   return rows.length > 0;
 }
 
-// Resolves an active key whose creator is still a member of its workspace
-// and is not banned.
+// Resolves an active, unexpired key whose creator is still a member of its
+// workspace and is not banned.
 export async function authenticateApiKey(
   token: string,
   now = new Date(),
@@ -160,6 +220,7 @@ export async function authenticateApiKey(
       name: user.name,
       organizationId: apiKeys.organizationId,
       role: member.role,
+      scopes: apiKeys.scopes,
       userId: user.id,
     })
     .from(apiKeys)
@@ -175,6 +236,7 @@ export async function authenticateApiKey(
       and(
         eq(apiKeys.tokenHash, hashApiKeyToken(token)),
         isNull(apiKeys.revokedAt),
+        or(isNull(apiKeys.expiresAt), gt(apiKeys.expiresAt, now)),
         or(
           isNull(user.banned),
           eq(user.banned, false),
@@ -210,6 +272,7 @@ export async function authenticateApiKey(
     apiKeyName: row.apiKeyName,
     organizationId: row.organizationId,
     role: row.role,
+    scopes: row.scopes ?? null,
     user: { email: row.email, id: row.userId, name: row.name },
   };
 }

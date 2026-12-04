@@ -311,6 +311,8 @@ describe("setupCheckProblems", () => {
 
 describe("setupPromptText", () => {
   it("starts the guided setup", () => {
-    expect(setupPromptText()).toContain("telemetry sources");
+    expect(setupPromptText()).toContain("get_telemetry_setup_guide");
+    expect(setupPromptText()).toContain("Don't stop to ask me what to set up");
+    expect(setupPromptText()).not.toMatch(/ask (me|the person) (before|which)/u);
   });
 });
