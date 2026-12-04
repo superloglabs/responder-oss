@@ -244,7 +244,7 @@ function Consent({
     return (
       <>
         <div className="authIntro">
-          <ClientPill tone="client">{`Connecting ${clientName ?? "your agent"}`}</ClientPill>
+          <ClientPill tone="client">{`Connecting ${client}`}</ClientPill>
           <h1>Name your workspace</h1>
           <p>Telemetry from your apps lands here. {client === "your agent" ? "Your agent" : client} will work in it as you.</p>
         </div>
@@ -285,7 +285,7 @@ function Consent({
     return (
       <>
         <div className="authIntro">
-          <ClientPill tone="client">{`Connecting ${clientName ?? "your agent"}`}</ClientPill>
+          <ClientPill tone="client">{`Connecting ${client}`}</ClientPill>
           <h1>Start your 7-day free trial</h1>
           <p>Then pay only for what you send. Add a card now; you won't be charged until the trial ends.</p>
         </div>
@@ -341,7 +341,7 @@ function Consent({
               onClick={() => void decide(true)}
               type="button"
             >
-              {isSubmitting ? "Please wait…" : `Return to ${clientName ?? "your agent"}`}
+              {isSubmitting ? "Please wait…" : `Return to ${client}`}
             </button>
           )}
         </div>

@@ -81,15 +81,22 @@ export function trialStartedOnReturn(search: string): boolean {
   return new URLSearchParams(search).get("trial") === "started";
 }
 
+// Claude Code registers as "Claude Code (<server name>)", where the server
+// name is what the person called Superlog in `claude mcp add`.
+const claudeCodeClient = /^claude code \(([^)]+)\)$/iu;
+
 // What to send the agent if it does not start setup on its own. Claude Code
-// lists MCP prompts as slash commands; other clients get the request as text.
+// lists MCP prompts as slash commands named after the server, with
+// characters other than letters, digits, - and _ replaced by _; other
+// clients get the request as text.
 export function mcpSetupPrompt(clientName: string | null): string {
-  return clientName && /claude code/iu.test(clientName)
-    ? "/mcp__superlog__setup"
-    : "Set up Superlog in this project";
+  if (!clientName || !/claude code/iu.test(clientName)) return "Set up Superlog in this project";
+  const server = claudeCodeClient.exec(clientName.trim())?.[1]?.trim().replace(/[^A-Za-z0-9_-]/gu, "_");
+  return `/mcp__${server || "superlog"}__setup`;
 }
 
 // The client's name in copy, for clients that registered none.
 export function mcpClientLabel(clientName: string | null): string {
+  if (clientName && claudeCodeClient.test(clientName.trim())) return "Claude Code";
   return clientName && clientName !== "An MCP client" ? clientName : "your agent";
 }

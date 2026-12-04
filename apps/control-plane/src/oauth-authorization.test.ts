@@ -76,12 +76,15 @@ describe("MCP sign-up helpers", () => {
   it("offers Claude Code its slash command and others plain text", () => {
     expect(mcpSetupPrompt("Claude Code")).toBe("/mcp__superlog__setup");
     expect(mcpSetupPrompt("claude-code (Claude Code)")).toBe("/mcp__superlog__setup");
+    expect(mcpSetupPrompt("Claude Code (superlog-local)")).toBe("/mcp__superlog-local__setup");
+    expect(mcpSetupPrompt("Claude Code (my superlog)")).toBe("/mcp__my_superlog__setup");
     expect(mcpSetupPrompt("Cursor")).toBe("Set up Superlog in this project");
     expect(mcpSetupPrompt(null)).toBe("Set up Superlog in this project");
   });
 
   it("names the client in copy", () => {
     expect(mcpClientLabel("Codex")).toBe("Codex");
+    expect(mcpClientLabel("Claude Code (superlog-local)")).toBe("Claude Code");
     expect(mcpClientLabel("An MCP client")).toBe("your agent");
     expect(mcpClientLabel(null)).toBe("your agent");
   });
