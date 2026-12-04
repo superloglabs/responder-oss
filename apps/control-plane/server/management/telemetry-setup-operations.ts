@@ -349,9 +349,13 @@ export const telemetrySetupOperations = [
 export function setupCheckProblems(input: {
   keys: Array<{ lastUsedAt: string | Date | null; name: string }>;
   service?: string;
-  services: Array<{ name: string }>;
+  services: Array<{ name: string; problems?: string[] }>;
 }): string[] {
   const problems: string[] = [];
+  const withProblems = input.services.filter((service) => (service.problems?.length ?? 0) > 0).map((service) => service.name);
+  if (withProblems.length > 0) {
+    problems.push(`${withProblems.length === 1 ? "This service has" : "These services have"} problems listed under it: ${withProblems.join(", ")}.`);
+  }
   if (input.services.length === 0) {
     problems.push(input.service
       ? `Nothing arrived from ${input.service} in this window. Check that the service is running with its ingest key, and that service.name is set to exactly this name.`

@@ -291,6 +291,13 @@ describe("setupCheckProblems", () => {
     })).toEqual([]);
   });
 
+  it("points to the services that have their own problems", () => {
+    expect(setupCheckProblems({
+      keys: [{ lastUsedAt: "2026-12-04T10:00:00.000Z", name: "api" }],
+      services: [{ name: "api", problems: ["No metrics arrived."] }, { name: "web", problems: [] }],
+    })).toEqual(["This service has problems listed under it: api."]);
+  });
+
   it("asks for a key when there is none", () => {
     expect(setupCheckProblems({ keys: [], services: [{ name: "api" }] })).toEqual([
       expect.stringContaining("no ingest keys"),

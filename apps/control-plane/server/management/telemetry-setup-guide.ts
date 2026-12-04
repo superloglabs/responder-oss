@@ -62,7 +62,7 @@ Then ask which way they want, and continue with step 2, step 3, or both.
 ## 2. Install OpenTelemetry in the code
 
 1. **Map the project.** List every runnable app and service: web front ends, APIs, workers, queue consumers, cron jobs, CLIs, mobile apps, and serverless or edge functions. Check workspace manifests (pnpm-workspace.yaml, package.json workspaces, go.work, Cargo workspaces, pyproject files, apps/* and services/*) and deploy configuration (Dockerfiles, Procfile, vercel.json, fly.toml, railway.json, render.yaml, serverless.yml, Kubernetes manifests). Skip packages with no entry point. Note each service's language, framework, logger, and existing observability. Show the list and the stack you will use for each, and ask the person to correct it.
-2. **Create ingest keys.** Call create_ingest_key once per deploy environment, named after what it is for, such as "api production". Keys can only add telemetry to this workspace. The endpoint is ${endpoint}. Server SDKs read it from these standard variables and add /v1/traces, /v1/logs, and /v1/metrics themselves:
+2. **Create ingest keys.** Call create_ingest_key for each deploy environment once there is a place to store its key (the key is shown once), named after what it is for, such as "api production"; for now, create the local one and say which to create when they deploy. Keys can only add telemetry to this workspace. The endpoint is ${endpoint}. Server SDKs read it from these standard variables and add /v1/traces, /v1/logs, and /v1/metrics themselves:
 
        OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint}
        OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
@@ -89,11 +89,11 @@ Then ask which way they want, and continue with step 2, step 3, or both.
 
 ## 4. Verify
 
-Drive real work through each service: request routes that write logs, run a job, open a page. Then call check_telemetry_setup with range 15m. Every instrumented service should show spans, logs, and metrics, and an empty problems list; fix each problem and check again. Sources show as active in list_telemetry_sources once data arrives. If nothing arrived from the code, read the exporter's HTTP responses: 401 means a wrong or revoked key, 402 means the workspace's trial has not started, a connection error means a wrong endpoint, and no requests at all means the SDK never started or never flushed.
+Drive real work through each service: request routes that write logs, run a job, open a page. Wait at least 60 seconds, since SDKs export metrics once a minute, then call check_telemetry_setup with range 15m. Every instrumented service should show spans, logs, and metrics. Read each service's own problems list as well as the top-level one; fix each problem and check again. Sources show as active in list_telemetry_sources once data arrives. If nothing arrived from the code, read the exporter's HTTP responses: 401 means a wrong or revoked key, 402 means the workspace's trial has not started, a connection error means a wrong endpoint, and no requests at all means the SDK never started or never flushed.
 
 ## 5. Connect Slack
 
-Ask which Slack workspace and channels should receive alerts and error notifications. Call start_integration_connection with slack, then list_slack_channels. Turn on new and regressed error issue notifications with update_error_notifications for the channel they choose.
+Ask which Slack workspace and channels should receive alerts and error notifications. Call start_integration_connection with slack, then list_slack_channels. Turn on new and regressed error issue notifications with update_error_notifications for the channel they choose. Without Slack, create the alerts in step 7 without a channel: they still record when they fire and show in Superlog, and the person can add a channel later.
 
 ## 6. Build dashboards
 
@@ -101,7 +101,7 @@ Build every dashboard that is relevant to monitoring these services, not a fixed
 
 ## 7. Add alerts
 
-Add an alert for every fault that a person or an agent would need to look at: error rates and new exceptions per service, latency past what users tolerate, failed or stuck jobs and growing queues, a service or source that stops sending, failed payments or sign-ups, model call failures and cost spikes, and anything the code's own metrics show going wrong. Check each rule and threshold with preview_alert against recent data so it would not fire constantly, post it to the Slack channel they chose, and list the alerts for the person to confirm. Add synthetic checks for public URLs and health endpoints.
+Add an alert for every fault that a person or an agent would need to look at: error rates and new exceptions per service, latency past what users tolerate, failed or stuck jobs and growing queues, a service or source that stops sending (an alert for fewer than one span fires on a service that has never sent, so create it disabled until the service is deployed), failed payments or sign-ups, model call failures and cost spikes, and anything the code's own metrics show going wrong. Check each rule and threshold with preview_alert against recent data so it would not fire constantly, post it to the Slack channel they chose, and list the alerts for the person to confirm. Add synthetic checks for public URLs and health endpoints.
 
 ## 8. Hand off
 
@@ -138,7 +138,7 @@ const sdk = new NodeSDK({
   }),
   traceExporter: new OTLPTraceExporter(),
   metricReaders: [new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() })],
-  logRecordProcessors: [new BatchLogRecordProcessor(new OTLPLogExporter())],
+  logRecordProcessors: [new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() })],
   instrumentations: [getNodeAutoInstrumentations({
     "@opentelemetry/instrumentation-fs": { enabled: false },
   })],
@@ -150,12 +150,12 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
 }
 \`\`\`
 
-${javascriptExporters} Older @opentelemetry/sdk-node versions take \`metricReader\` (singular); match the installed version's types. Use the platform's commit variable for service.version (VERCEL_GIT_COMMIT_SHA, RAILWAY_GIT_COMMIT_SHA, RENDER_GIT_COMMIT, GITHUB_SHA) if it has one.
+${javascriptExporters} @opentelemetry/sdk-logs 3.x takes the processor's options as an object (\`{ exporter }\`); passing the exporter directly, as older versions did, starts without an error and drops every log record. Older @opentelemetry/sdk-node versions take \`metricReader\` (singular). Match the installed versions' types. Use the platform's commit variable for service.version (VERCEL_GIT_COMMIT_SHA, RAILWAY_GIT_COMMIT_SHA, RENDER_GIT_COMMIT, GITHUB_SHA) if it has one.
 
 Logs:
 - pino and bunyan: the instrumentations in auto-instrumentations-node add trace IDs and send records to the logs SDK. Log errors as \`logger.error({ err }, "message")\` so the record carries the exception.
 - winston: also install @opentelemetry/winston-transport; the winston instrumentation uses it to send records.
-- console only: console output is not exported. Use the project's logger if it has one; otherwise add pino, or emit records with \`logs.getLogger(name).emit(...)\` from @opentelemetry/api-logs where errors are handled.
+- console only: console output is not exported. Use the project's logger if it has one; otherwise add pino and write a log line per request (info, warn for 4xx, error with the error object for 5xx) and in error handlers, so the service has logs to send.
 
 Business spans: \`const tracer = trace.getTracer("checkout")\` at module scope, then \`tracer.startActiveSpan("order.submit", async (span) => { try { ... } catch (error) { span.recordException(error); span.setStatus({ code: SpanStatusCode.ERROR }); throw error; } finally { span.end(); } })\`.
 
@@ -187,7 +187,7 @@ export function register() {
       "deployment.environment.name": process.env.VERCEL_ENV ?? process.env.NODE_ENV,
       "service.version": process.env.VERCEL_GIT_COMMIT_SHA ?? "dev",
     },
-    logRecordProcessors: [new BatchLogRecordProcessor(new OTLPLogExporter())],
+    logRecordProcessors: [new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() })],
     metricReaders: [new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() })],
   });
 }
@@ -210,7 +210,8 @@ The simplest complete install is the zero-code agent, which wires traces, metric
 
 \`\`\`sh
 pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
-opentelemetry-bootstrap -a install   # adds instrumentation for the installed libraries; pin what it adds in the project's dependency file
+opentelemetry-bootstrap -a requirements   # lists instrumentation for the installed libraries
+# install only the lines for libraries the app imports (always opentelemetry-instrumentation-logging), and pin them
 \`\`\`
 
 Run the app through the agent, in the start command and the Dockerfile:
@@ -224,13 +225,13 @@ With these variables, next to the OTEL_EXPORTER_OTLP_* ones:
     OTEL_TRACES_EXPORTER=otlp
     OTEL_METRICS_EXPORTER=otlp
     OTEL_LOGS_EXPORTER=otlp
-    OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED=true
+    OTEL_SEMCONV_STABILITY_OPT_IN=http
 
-The last one attaches a handler to the root logger, so stdlib logging records (and loguru or structlog routed through stdlib) are exported with their trace IDs. \`logger.exception(...)\` and \`exc_info=True\` record the exception.
+opentelemetry-instrumentation-logging attaches a handler to the root logger, so stdlib logging records (and loguru or structlog routed through stdlib) are exported with their trace IDs. Don't set OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED: it turns on the SDK's deprecated handler, which logs a warning on every start. The root logger defaults to WARNING, so an app with no logging configuration exports no INFO records: set a level (logging.basicConfig(level=logging.INFO)) and log each request's outcome if the app logs nothing. OTEL_SEMCONV_STABILITY_OPT_IN=http makes the HTTP instrumentations use the current attribute names (http.route, http.response.status_code) that dashboards and alerts filter on. \`logger.exception(...)\` and \`exc_info=True\` record the exception.
 
 Pre-fork servers: the agent's export threads do not survive a fork, and uvicorn's --workers and --reload are not supported under it. Run one uvicorn worker per container, or use gunicorn (with uvicorn workers for ASGI) and initialize OpenTelemetry in its post_fork hook instead of running through opentelemetry-instrument. uWSGI needs the same in a postfork hook.
 
-Configure in code when the agent doesn't fit (gunicorn, Celery workers, Lambda, notebooks): build a TracerProvider with BatchSpanProcessor(OTLPSpanExporter()), a MeterProvider with PeriodicExportingMetricReader(OTLPMetricExporter()), and a LoggerProvider with BatchLogRecordProcessor(OTLPLogExporter()) from opentelemetry.exporter.otlp.proto.http; set each globally; attach \`LoggingHandler(logger_provider=...)\` to the root logger; then call the instrumentors (FastAPIInstrumentor.instrument_app(app), DjangoInstrumentor().instrument(), FlaskInstrumentor().instrument_app(app), CeleryInstrumentor().instrument() in worker_process_init, RequestsInstrumentor, SQLAlchemyInstrumentor, and so on). Shut the providers down at exit.
+Configure in code when the agent doesn't fit (gunicorn, Celery workers, Lambda, notebooks): build a TracerProvider with BatchSpanProcessor(OTLPSpanExporter()), a MeterProvider with PeriodicExportingMetricReader(OTLPMetricExporter()), and a LoggerProvider with BatchLogRecordProcessor(OTLPLogExporter()) from opentelemetry.exporter.otlp.proto.http; set each globally; attach a logging handler for that provider to the root logger (current versions ship it in opentelemetry-instrumentation-logging; the SDK's own LoggingHandler is deprecated); then call the instrumentors (FastAPIInstrumentor.instrument_app(app), DjangoInstrumentor().instrument(), FlaskInstrumentor().instrument_app(app), CeleryInstrumentor().instrument() in worker_process_init, RequestsInstrumentor, SQLAlchemyInstrumentor, and so on). Shut the providers down at exit.
 
 Business spans: \`tracer = trace.get_tracer(__name__)\` at module scope, then \`@tracer.start_as_current_span("order.submit")\` on the function, or \`with tracer.start_as_current_span(...)\` for part of one. Exceptions that leave the span are recorded on it.`;
 
@@ -239,7 +240,9 @@ Business spans: \`tracer = trace.get_tracer(__name__)\` at module scope, then \`
 
 Go has no automatic agent. Set up providers in main and wrap the server, clients, and database driver with contrib instrumentation.
 
-Modules: go.opentelemetry.io/otel, go.opentelemetry.io/otel/sdk, go.opentelemetry.io/otel/sdk/metric, go.opentelemetry.io/otel/sdk/log, go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp, go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp, go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp, go.opentelemetry.io/contrib/bridges/otelslog.
+Modules: go.opentelemetry.io/otel, go.opentelemetry.io/otel/sdk, go.opentelemetry.io/otel/sdk/metric, go.opentelemetry.io/otel/sdk/log, go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp, go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp, go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp, go.opentelemetry.io/contrib/bridges/otelslog, go.opentelemetry.io/contrib/instrumentation/runtime, and the instrumentation for the framework (for Gin, go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin). These need a recent Go and may upgrade the framework: tell the person which versions changed in go.mod.
+
+Go does not read env files. Put the OTEL_* variables in the deploy platform's environment; for a local run, export them in the shell (for example \`set -a; . ./.env.local; set +a\`).
 
 - In main, create the three exporters with no options (they read OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_HEADERS), a resource from resource.New with service.name, service.version, and deployment.environment.name (or OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES with resource.WithFromEnv), then sdktrace.NewTracerProvider(WithBatcher, WithResource), metric.NewMeterProvider(WithReader(metric.NewPeriodicReader(exp))), and log.NewLoggerProvider(WithProcessor(log.NewBatchProcessor(exp))). Register the tracer and meter providers with otel.SetTracerProvider and otel.SetMeterProvider, and the log provider with global.SetLoggerProvider. Set the propagator to propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}).
 - Shut each provider down with a timeout context when main returns or on SIGTERM.

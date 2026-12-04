@@ -65,7 +65,7 @@ export function setupProblems(service: Omit<SetupStatusService, "problems">): st
     problems.push("No log records arrived. Connect the service's logger to the OpenTelemetry logs SDK with an OTLP log exporter; console output alone is not exported.");
   }
   if (!service.metrics) {
-    problems.push("No metrics arrived. Add a meter provider with a periodic OTLP metric reader, and record at least the runtime or HTTP server metrics.");
+    problems.push("No metrics arrived. SDKs export metrics once a minute, so check again a minute after the service started. If they still don't arrive, add a meter provider with a periodic OTLP metric reader, and record at least the runtime or HTTP server metrics.");
   }
   if (service.spans > 0 && service.logs >= 20 && service.logsWithTrace / service.logs < 0.5) {
     const unlinked = Math.round(((service.logs - service.logsWithTrace) / service.logs) * 100);
