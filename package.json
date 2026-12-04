@@ -42,6 +42,7 @@
     "local:down": "bash scripts/local-down.sh",
     "local:setup": "bash scripts/local-setup.sh",
     "local:trust": "bash scripts/local-trust.sh",
+    "setup-md:generate": "tsx apps/control-plane/scripts/generate-setup-md.ts",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "tunnel:claim": "bash scripts/local-tunnel.sh claim",

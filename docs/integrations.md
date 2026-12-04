@@ -1446,6 +1446,10 @@ person's credentials. The `setup` prompt (`/mcp__superlog__setup` in Claude
 Code) starts the guided setup. These tools are in the Telemetry group, so a
 Signal workspace sees them too.
 
+Agents without the MCP follow `/setup.md`, the same guide as a static page.
+The web agent sign-up (`/telemetry/start`) ends with a prompt that holds a new
+ingest key and points the agent there (see `architecture.md`).
+
 ## Error issues
 
 The worker groups a telemetry workspace's exceptions into error issues by

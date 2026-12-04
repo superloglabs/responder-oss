@@ -213,6 +213,22 @@ types. `drizzle/` contains the ordered schema history.
   to connect again from their client and choose the new workspace. Without
   billing (local development) the trial step is skipped. Choosing an
   existing workspace keeps the plain Allow/Cancel consent.
+- The web agent sign-up at `/telemetry/start` creates the same workspace
+  without an MCP client: account creation, then naming a new workspace, then
+  the trial, then a prompt for a coding agent. The page sends `flow: "web"`
+  to `POST /api/mcp-signup/workspace`, which needs no signed request: the
+  capabilities only bill, since ingest refuses the workspace's telemetry until
+  its trial with a card starts. The server logs `agent_signup_workspace_created`.
+  Checkout returns to `/telemetry/start?trial=started`. The prompt holds a new
+  ingest key ("Coding agent setup"), this cell's OTLP settings, `/setup.md`,
+  and the command that connects the MCP for dashboards and alerts. The key is
+  shown once: a reload in the same browser offers "Create a new key" instead
+  of making one silently.
+- `/setup.md` is the public page coding agents read to set up Superlog
+  without the MCP: both regions, the ways to start, the OTLP settings, and the
+  setup guide with every stack. It is generated from the guide the MCP tools
+  return (`pnpm setup-md:generate` writes `apps/control-plane/public/setup.md`),
+  and a test fails when the committed file differs.
   Responses are parsed with their documented schemas, so undocumented fields
   are dropped. Operations that take a secret value, such as storing a
   workspace secret or a model API key, are not offered as MCP tools.

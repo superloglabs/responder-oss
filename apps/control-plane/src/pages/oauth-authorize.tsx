@@ -5,7 +5,9 @@ import { CardContentSkeleton, WorkspaceListSkeleton } from "../components/screen
 import { useSessionScreen } from "../components/session-screen";
 import { workspaceSlug } from "../components/workspace";
 import { CopyPromptButton } from "../components/copy-prompt-button";
-import { McpSetupSteps, TelemetryTrialPrice } from "../components/telemetry-trial";
+import { McpSetupSteps } from "../components/telemetry-trial";
+import { NameWorkspaceStep, SignupPill, StartTrialStep } from "../components/mcp-signup";
+import { postSignupJson } from "../mcp-signup-api";
 import {
   mcpClientLabel,
   mcpSetupPrompt,
@@ -64,32 +66,6 @@ function useClientName(clientId: string): string | null {
 // name it, start the telemetry trial, then the "all set" screen, whose
 // button approves the client.
 type ConsentStep = "choose" | "name" | "trial" | "ready";
-
-async function postJson(path: string, body: Record<string, unknown>) {
-  const response = await fetch(path, {
-    body: JSON.stringify(body),
-    credentials: "include",
-    headers: { "content-type": "application/json" },
-    method: "POST",
-  });
-  const payload: unknown = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(apiError(payload));
-  return payload;
-}
-
-function apiError(payload: unknown): string {
-  const error = (payload as { error?: unknown } | null)?.error;
-  return typeof error === "string" && error ? error : "Something went wrong. Try again.";
-}
-
-function ClientPill({ children, tone }: { children: string; tone: "client" | "done" }) {
-  return (
-    <span className={`mcpSignupPill mcpSignupPill--${tone}`}>
-      <span aria-hidden="true" className="mcpSignupPill__dot" />
-      {children}
-    </span>
-  );
-}
 
 function Consent({
   activeOrganizationId,
@@ -186,7 +162,7 @@ function Consent({
     }
     setIsSubmitting(true);
     try {
-      const created = (await postJson("/api/mcp-signup/workspace", { name, oauthQuery, slug })) as {
+      const created = (await postSignupJson("/api/mcp-signup/workspace", { name, oauthQuery, slug })) as {
         id?: unknown;
         trialRequired?: unknown;
       } | null;
@@ -208,7 +184,7 @@ function Consent({
     setError(null);
     setIsSubmitting(true);
     try {
-      const result = (await postJson("/api/mcp-signup/trial", { oauthQuery })) as { url?: unknown } | null;
+      const result = (await postSignupJson("/api/mcp-signup/trial", { oauthQuery })) as { url?: unknown } | null;
       if (typeof result?.url === "string" && result.url) {
         window.location.assign(result.url);
         return;
@@ -242,67 +218,27 @@ function Consent({
 
   if (shownStep === "name") {
     return (
-      <>
-        <div className="authIntro">
-          <ClientPill tone="client">{`Connecting ${client}`}</ClientPill>
-          <h1>Name your workspace</h1>
-          <p>Telemetry from your apps lands here. {client === "your agent" ? "Your agent" : client} will work in it as you.</p>
-        </div>
-        <form className="authForm workspaceCreate oauthWorkspaceCreate" onSubmit={createWorkspace}>
-          <label className="authField">
-            <span>Workspace name</span>
-            <input
-              autoFocus
-              disabled={isSubmitting}
-              minLength={2}
-              name="organizationName"
-              placeholder="Acme"
-              required
-              type="text"
-            />
-          </label>
-          {errorLine}
-          <button className="button button--primary authSubmit" disabled={isSubmitting} type="submit">
-            {isSubmitting ? "Please wait…" : "Continue"}
-          </button>
-          {workspaces.length > 0 ? (
-            <button
-              className="button button--secondary authSubmit oauthSecondary"
-              disabled={isSubmitting}
-              onClick={() => setStep("choose")}
-              type="button"
-            >
-              Back
-            </button>
-          ) : null}
-        </form>
-        {signedInAs}
-      </>
+      <NameWorkspaceStep
+        description={`Telemetry from your apps lands here. ${client === "your agent" ? "Your agent" : client} will work in it as you.`}
+        error={error}
+        footer={signedInAs}
+        isSubmitting={isSubmitting}
+        onBack={workspaces.length > 0 ? () => setStep("choose") : undefined}
+        onSubmit={(event) => void createWorkspace(event)}
+        pill={`Connecting ${client}`}
+      />
     );
   }
 
   if (shownStep === "trial") {
     return (
-      <>
-        <div className="authIntro">
-          <ClientPill tone="client">{`Connecting ${client}`}</ClientPill>
-          <h1>Start your 7-day free trial</h1>
-          <p>Then pay only for what you send. Add a card now; you won't be charged until the trial ends.</p>
-        </div>
-        <div className="authForm">
-          <TelemetryTrialPrice />
-          {errorLine}
-          <button
-            className="button button--primary authSubmit"
-            disabled={isSubmitting}
-            onClick={() => void startTrial()}
-            type="button"
-          >
-            {isSubmitting ? "Opening checkout…" : "Add card and start trial"}
-          </button>
-        </div>
-        {signedInAs}
-      </>
+      <StartTrialStep
+        error={error}
+        footer={signedInAs}
+        isSubmitting={isSubmitting}
+        onStart={() => void startTrial()}
+        pill={`Connecting ${client}`}
+      />
     );
   }
 
@@ -312,7 +248,7 @@ function Consent({
     return (
       <>
         <div className="authIntro">
-          <ClientPill tone="done">{billingEnabled ? "Trial started" : "Workspace created"}</ClientPill>
+          <SignupPill tone="done">{billingEnabled ? "Trial started" : "Workspace created"}</SignupPill>
           <h1>{workspaceName} is ready</h1>
           <p>
             Go back to {client === "your agent" ? "your agent" : client}. It will set up Superlog in your

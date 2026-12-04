@@ -107,6 +107,7 @@ const TraceDetailPage = lazyNamed(() => import("./pages/trace-detail"), "TraceDe
 const TelemetryOverviewPage = lazyNamed(() => import("./pages/telemetry-overview"), "TelemetryOverviewPage");
 const TelemetrySetupPage = lazyNamed(() => import("./pages/telemetry-setup"), "TelemetrySetupPage");
 const TelemetryTrialPage = lazyNamed(() => import("./pages/telemetry-trial"), "TelemetryTrialPage");
+const TelemetryStartPage = lazyNamed(() => import("./pages/telemetry-start"), "TelemetryStartPage");
 const TelemetrySourcePage = lazyNamed(() => import("./pages/telemetry-source"), "TelemetrySourcePage");
 const TracesPage = lazyNamed(() => import("./pages/traces"), "TracesPage");
 const TracesOverviewPage = lazyNamed(() => import("./pages/traces-overview"), "TracesOverviewPage");
@@ -182,6 +183,7 @@ export function App() {
       <Route element={<SmsConsentPage />} path="/sms" />
       <Route element={<SharedAutomationTemplatePage />} path="/templates/:slug" />
       <Route element={<OAuthAuthorizePage />} path="/oauth/authorize" />
+      <Route element={<TelemetryStartPage />} path="/telemetry/start" />
       <Route element={<ResetPasswordPage />} path="/reset-password" />
       <Route
         element={<BlogArticlePage />}

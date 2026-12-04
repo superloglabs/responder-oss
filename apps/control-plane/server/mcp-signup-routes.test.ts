@@ -66,6 +66,30 @@ describe("MCP sign-up routes", () => {
     expect(dependencies.createOrganization).not.toHaveBeenCalled();
   });
 
+  it("creates the same workspace for the web agent sign-up without an authorization request", async () => {
+    const { dependencies, post } = setup();
+
+    const response = await post("/workspace", { flow: "web", name: "Acme", slug: "acme" });
+
+    expect(response.status).toBe(201);
+    expect(dependencies.verifyQuery).not.toHaveBeenCalled();
+    expect(vi.mocked(dependencies.grantCapability).mock.calls.map(([call]) => call.capability)).toEqual([...mcpSignupCapabilities]);
+    expect(console.info).toHaveBeenCalledWith(expect.stringContaining("agent_signup_workspace_created"));
+  });
+
+  it("returns checkout from the web agent sign-up to its prompt", async () => {
+    vi.stubEnv("BETTER_AUTH_URL", "https://superlog.sh");
+    const { dependencies, post } = setup();
+
+    await post("/trial", { flow: "web" });
+
+    expect(dependencies.createCheckout).toHaveBeenCalledWith(
+      organizationId,
+      "https://superlog.sh/telemetry/start?trial=started",
+      expect.anything(),
+    );
+  });
+
   it("refuses signed-out callers and bad names", async () => {
     const { dependencies, post } = setup({ getUserId: vi.fn(async () => null) });
     expect((await post("/workspace", { name: "Acme", oauthQuery, slug: "acme" })).status).toBe(401);

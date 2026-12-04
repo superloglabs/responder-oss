@@ -25,6 +25,13 @@ import { getActiveTenant, type ActiveTenantResult } from "./tenant.js";
 // proves only that the workspace was made during an MCP sign-in, which is
 // the case these capabilities are for. It grants nothing a person could not
 // get by connecting an MCP client.
+//
+// The web agent sign-up (/telemetry/start) creates the same workspace
+// without an OAuth request: it ends with a prompt holding an ingest key for
+// the person's coding agent. It needs no proof of where it came from, since
+// the capabilities only bill: ingest refuses the workspace's telemetry until
+// its trial, which needs a card, has started. Where billing is off, nothing
+// is charged anyway.
 
 // telemetry_payg comes first: a workspace must never hold telemetry without
 // the billing that pays for it.
@@ -116,15 +123,16 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
       const userId = await dependencies.getUserId(context.req.raw.headers);
       if (!userId) return context.json({ error: "Unauthorized" }, 401);
       const body = (await context.req.json().catch(() => null)) as
-        | { name?: unknown; oauthQuery?: unknown; slug?: unknown }
+        | { flow?: unknown; name?: unknown; oauthQuery?: unknown; slug?: unknown }
         | null;
+      const web = body?.flow === "web";
       const name = typeof body?.name === "string" ? body.name.trim() : "";
       const slug = typeof body?.slug === "string" ? body.slug : "";
       const oauthQuery = typeof body?.oauthQuery === "string" ? body.oauthQuery : "";
       if (name.length < 2 || name.length > 100 || !slugPattern.test(slug) || slug.length > 100) {
         return context.json({ error: "Use at least two characters, including a letter or number" }, 400);
       }
-      if (!oauthQuery || !(await dependencies.verifyQuery(oauthQuery))) {
+      if (!web && (!oauthQuery || !(await dependencies.verifyQuery(oauthQuery)))) {
         return context.json({ error: "This sign-in link has expired. Connect Superlog again from your MCP client." }, 400);
       }
       let organizationId: string;
@@ -149,7 +157,10 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
         }));
         return context.json({ error: "Could not set up the workspace. Try again." }, 502);
       }
-      console.info(JSON.stringify({ event: "mcp_signup_workspace_created", organizationId }));
+      console.info(JSON.stringify({
+        event: web ? "agent_signup_workspace_created" : "mcp_signup_workspace_created",
+        organizationId,
+      }));
       return context.json({ id: organizationId, trialRequired: dependencies.billingEnabled() }, 201);
     })
     // Whether the active workspace still needs to start its trial.
@@ -172,14 +183,14 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
     })
     // Starts checkout for the trial. From the OAuth page, checkout returns to
     // the same signed authorization request, so the flow resumes; from the
-    // app, it returns to the trial page.
+    // web agent sign-up, to its prompt; from the app, to the trial page.
     .post("/trial", async (context) => {
       const access = await adminTenant(context.req.raw.headers);
       if (access.ok === false) return context.json({ error: access.error }, access.status);
       const { tenant } = access;
       if (!dependencies.billingEnabled()) return context.json({ url: null });
-      const body = (await context.req.json().catch(() => null)) as { oauthQuery?: unknown } | null;
-      let returnPath = "/telemetry/trial?status=started";
+      const body = (await context.req.json().catch(() => null)) as { flow?: unknown; oauthQuery?: unknown } | null;
+      let returnPath = body?.flow === "web" ? "/telemetry/start?trial=started" : "/telemetry/trial?status=started";
       if (typeof body?.oauthQuery === "string" && body.oauthQuery) {
         if (!(await dependencies.verifyQuery(body.oauthQuery))) {
           return context.json({ error: "This sign-in link has expired. Connect Superlog again from your MCP client." }, 400);
