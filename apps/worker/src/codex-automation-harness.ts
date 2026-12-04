@@ -175,8 +175,10 @@ function turnDidWork(output: string): boolean {
   return output.split("\n").some((line) => {
     if (!line.includes("\"item.")) return false;
     try {
-      const event: { type?: unknown } = JSON.parse(line);
-      return typeof event.type === "string" && event.type.startsWith("item.");
+      const event: { item?: { type?: unknown }; type?: unknown } = JSON.parse(line);
+      // Codex reports its own notices, such as a failed WebSocket attempt
+      // before it retries over HTTPS, as error items. They are not work.
+      return typeof event.type === "string" && event.type.startsWith("item.") && event.item?.type !== "error";
     } catch {
       return false;
     }

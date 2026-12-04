@@ -542,6 +542,28 @@ describe("when the ChatGPT subscription has hit its usage limit", () => {
     await expect(run).rejects.toBeInstanceOf(AutomationSubscriptionRefusalError);
     await expect(run).rejects.toHaveProperty("workStarted", true);
   });
+
+  it("does not count Codex's transport notice as work", async () => {
+    const notSupported = JSON.stringify({ detail: "The 'gpt-5.4' model is not supported when using Codex with a ChatGPT account." });
+    const run = runWith([
+      JSON.stringify({ type: "turn.started" }),
+      // Codex reports a failed WebSocket attempt as an error item before it
+      // retries over HTTPS.
+      JSON.stringify({
+        type: "item.completed",
+        item: { id: "item_0", type: "error", message: `Falling back from WebSockets to HTTPS transport. ${notSupported}` },
+      }),
+      JSON.stringify({ type: "error", message: notSupported }),
+      JSON.stringify({ type: "turn.failed", error: { message: notSupported } }),
+    ]);
+
+    await expect(run).rejects.toBeInstanceOf(AutomationSubscriptionRefusalError);
+    await expect(run).rejects.toHaveProperty(
+      "message",
+      "gpt-5.4 is not available with the connected ChatGPT subscription. Choose another model for this automation.",
+    );
+    await expect(run).rejects.toHaveProperty("workStarted", false);
+  });
 });
 
 it("names only the refusal that ended the turn", async () => {
