@@ -890,6 +890,10 @@ export const organizationCapabilityValues = [
   // Connects Slack with write scopes only: Superlog posts to the workspace's
   // Slack but cannot read its messages, so tag mode is off.
   "slack_post_only",
+  // Bills the workspace's telemetry per GB received, after a trial that
+  // needs a card. Workspaces created through an MCP client's sign-in get
+  // it; ingest is refused until the trial has started.
+  "telemetry_payg",
 ] as const;
 
 export type OrganizationCapability = (typeof organizationCapabilityValues)[number];
@@ -1002,6 +1006,32 @@ export const telemetryIngestKeys = pgTable(
   (table) => [
     uniqueIndex("telemetry_ingest_keys_token_hash_idx").on(table.tokenHash),
     index("telemetry_ingest_keys_organization_idx").on(table.organizationId),
+  ],
+);
+
+// Telemetry a workspace billed per GB sent, by hour and signal: the
+// uncompressed OTLP bytes Superlog accepted. Ingest adds to `bytes`; the
+// worker reports what is past `reported_bytes` to billing. While a report is
+// in flight, `reporting_bytes` holds the total it reports, so a report cut
+// off midway is resent with the same idempotency key.
+export const telemetryUsage = pgTable(
+  "telemetry_usage",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    signal: text("signal").$type<"logs" | "metrics" | "traces">().notNull(),
+    hour: timestamp("hour", { withTimezone: true }).notNull(),
+    bytes: bigint("bytes", { mode: "number" }).notNull().default(0),
+    reportedBytes: bigint("reported_bytes", { mode: "number" }).notNull().default(0),
+    reportingBytes: bigint("reporting_bytes", { mode: "number" }),
+    reportingStartedAt: timestamp("reporting_started_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("telemetry_usage_organization_signal_hour_idx").on(table.organizationId, table.signal, table.hour),
+    index("telemetry_usage_unreported_idx").on(table.updatedAt).where(sql`${table.bytes} > ${table.reportedBytes}`),
   ],
 );
 

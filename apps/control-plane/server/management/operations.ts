@@ -9,6 +9,7 @@ import { signalOperations } from "./signal-operations.js";
 import { syntheticOperations } from "./synthetic-operations.js";
 import { terraformOperations } from "./terraform-operations.js";
 import { telemetryOperations } from "./telemetry-operations.js";
+import { telemetrySetupOperations } from "./telemetry-setup-operations.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
@@ -1079,6 +1080,7 @@ export const managementOperations: ManagementOperation[] = [
   }),
   ...telemetryOperations,
   ...ingestKeyOperations,
+  ...telemetrySetupOperations,
   ...errorIssueOperations,
   ...errorNotificationOperations,
   ...dashboardOperations,

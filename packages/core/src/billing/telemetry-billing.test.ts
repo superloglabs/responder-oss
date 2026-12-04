@@ -1,0 +1,181 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  attach: vi.fn(),
+  capability: vi.fn(),
+  getOrCreate: vi.fn(),
+  track: vi.fn(),
+}));
+
+vi.mock("../db/organization-capabilities.js", () => ({
+  organizationHasCapability: mocks.capability,
+}));
+vi.mock("../db/telemetry-usage.js", () => ({
+  claimUnreportedTelemetryUsage: vi.fn(),
+  completeTelemetryUsageReport: vi.fn(),
+  releaseTelemetryUsageReport: vi.fn(),
+}));
+vi.mock("./autumn.js", () => ({
+  billingIsEnabled: () => process.env.BILLING_ENABLED === "true",
+  getAutumnClient: () => ({
+    billing: { attach: mocks.attach },
+    customers: { getOrCreate: mocks.getOrCreate },
+    track: mocks.track,
+  }),
+}));
+
+const {
+  createTelemetryTrialCheckout,
+  forgetTelemetryBilling,
+  reportTelemetryUsage,
+  telemetryBillingStatus,
+  telemetryIngestAllowed,
+  telemetryIsMetered,
+  telemetryUsageIdempotencyKey,
+} = await import("./telemetry-billing.js");
+
+const organizationId = "a1a1a1a1-a1a1-41a1-81a1-a1a1a1a1a1a1";
+const trialEndsAt = Date.parse("2026-12-11T12:00:00.000Z");
+
+function customer(subscriptions: Array<{ planId: string; status: string; trialEndsAt?: number | null }>) {
+  return { id: organizationId, subscriptions: subscriptions.map((subscription) => ({ trialEndsAt: null, ...subscription })) };
+}
+
+describe("telemetry billing", () => {
+  beforeEach(() => {
+    process.env.BILLING_ENABLED = "true";
+    forgetTelemetryBilling();
+    mocks.capability.mockResolvedValue(true);
+    mocks.getOrCreate.mockResolvedValue(customer([]));
+  });
+
+  afterEach(() => {
+    delete process.env.BILLING_ENABLED;
+    vi.clearAllMocks();
+  });
+
+  it("requires nothing of workspaces without the per-GB capability or with billing off", async () => {
+    mocks.capability.mockResolvedValue(false);
+    expect(await telemetryBillingStatus(organizationId)).toEqual({ active: false, required: false, trialEndsAt: null });
+    expect(await telemetryIngestAllowed(organizationId)).toBe(true);
+    expect(await telemetryIsMetered(organizationId)).toBe(false);
+
+    delete process.env.BILLING_ENABLED;
+    forgetTelemetryBilling();
+    mocks.capability.mockResolvedValue(true);
+    expect(await telemetryIngestAllowed(organizationId)).toBe(true);
+    expect(await telemetryIsMetered(organizationId)).toBe(false);
+    expect(mocks.getOrCreate).not.toHaveBeenCalled();
+  });
+
+  it("reports a trialing plan as active with its end", async () => {
+    mocks.getOrCreate.mockResolvedValue(customer([
+      { planId: "responder_free", status: "active" },
+      { planId: "telemetry_payg", status: "active", trialEndsAt },
+    ]));
+
+    expect(await telemetryBillingStatus(organizationId)).toEqual({
+      active: true,
+      required: true,
+      trialEndsAt: "2026-12-11T12:00:00.000Z",
+    });
+  });
+
+  it("refuses ingest before the trial and caches the answer briefly", async () => {
+    expect(await telemetryIngestAllowed(organizationId)).toBe(false);
+    expect(await telemetryIngestAllowed(organizationId)).toBe(false);
+    expect(mocks.getOrCreate).toHaveBeenCalledTimes(1);
+
+    mocks.getOrCreate.mockResolvedValue(customer([{ planId: "telemetry_payg", status: "active" }]));
+    forgetTelemetryBilling(organizationId);
+    expect(await telemetryIngestAllowed(organizationId)).toBe(true);
+  });
+
+  it("lets ingest through when billing cannot be reached", async () => {
+    mocks.getOrCreate.mockRejectedValue(new Error("Autumn is down"));
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    expect(await telemetryIngestAllowed(organizationId)).toBe(true);
+  });
+
+  it("starts the trial through checkout, and not again once it is active", async () => {
+    mocks.attach.mockResolvedValue({ paymentUrl: "https://checkout.stripe.com/c/pay/abc" });
+
+    expect(await createTelemetryTrialCheckout(organizationId, "https://superlog.sh/oauth/authorize?x=1", { email: "ash@example.com" }))
+      .toBe("https://checkout.stripe.com/c/pay/abc");
+    expect(mocks.attach).toHaveBeenCalledWith(expect.objectContaining({
+      customerId: organizationId,
+      planId: "telemetry_payg",
+      redirectMode: "always",
+      successUrl: "https://superlog.sh/oauth/authorize?x=1",
+    }));
+
+    mocks.attach.mockClear();
+    mocks.getOrCreate.mockResolvedValue(customer([{ planId: "telemetry_payg", status: "active" }]));
+    expect(await createTelemetryTrialCheckout(organizationId, "https://superlog.sh/")).toBeNull();
+    expect(mocks.attach).not.toHaveBeenCalled();
+  });
+});
+
+describe("telemetry usage reports", () => {
+  const hour = new Date("2026-12-04T09:00:00.000Z");
+  const report = (id: string, reportedBytes: number, reportingBytes: number) => ({
+    hour,
+    id,
+    organizationId,
+    reportedBytes,
+    reportingBytes,
+    signal: "logs" as const,
+  });
+
+  beforeEach(() => {
+    process.env.BILLING_ENABLED = "true";
+  });
+
+  afterEach(() => {
+    delete process.env.BILLING_ENABLED;
+  });
+
+  function dependencies(reports: ReturnType<typeof report>[], track = vi.fn(async () => undefined)) {
+    return {
+      claim: vi.fn().mockResolvedValueOnce(reports).mockResolvedValue([]),
+      complete: vi.fn(async () => undefined),
+      now: () => new Date("2026-12-04T12:00:00.000Z"),
+      release: vi.fn(async () => undefined),
+      track,
+    };
+  }
+
+  it("reports each row's unreported bytes as GB and marks them reported", async () => {
+    const deps = dependencies([report("row-1", 0, 2_500_000_000), report("row-2", 1_000_000_000, 1_500_000_000)]);
+
+    expect(await reportTelemetryUsage(deps)).toEqual({ failed: 0, reported: 2 });
+    expect(deps.track).toHaveBeenNthCalledWith(1, expect.objectContaining({ id: "row-1" }), 2.5);
+    expect(deps.track).toHaveBeenNthCalledWith(2, expect.objectContaining({ id: "row-2" }), 0.5);
+    expect(deps.complete).toHaveBeenCalledWith("row-1", 2_500_000_000);
+    expect(deps.complete).toHaveBeenCalledWith("row-2", 1_500_000_000);
+    expect(deps.claim).toHaveBeenCalledWith(expect.objectContaining({
+      settledBefore: new Date("2026-12-04T10:55:00.000Z"),
+    }));
+  });
+
+  it("releases a failed report for a later pass with the same key", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const deps = dependencies([report("row-1", 0, 1_000)], vi.fn(async () => {
+      throw new Error("timeout");
+    }));
+
+    expect(await reportTelemetryUsage(deps)).toEqual({ failed: 1, reported: 0 });
+    expect(deps.complete).not.toHaveBeenCalled();
+    expect(deps.release).toHaveBeenCalledWith("row-1");
+    expect(telemetryUsageIdempotencyKey(report("row-1", 0, 1_000))).toBe("telemetry-usage:row-1:1000");
+  });
+
+  it("does nothing with billing off", async () => {
+    delete process.env.BILLING_ENABLED;
+    const deps = dependencies([report("row-1", 0, 1_000)]);
+
+    expect(await reportTelemetryUsage(deps)).toEqual({ failed: 0, reported: 0 });
+    expect(deps.claim).not.toHaveBeenCalled();
+  });
+});

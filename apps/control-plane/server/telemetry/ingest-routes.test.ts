@@ -382,3 +382,77 @@ describe("ingest key lookups", () => {
     expect(findKey).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("ingest for a workspace billed per GB", () => {
+  function billing(overrides: { allowed?: boolean; metered?: boolean } = {}) {
+    return {
+      allowed: vi.fn(async () => overrides.allowed ?? true),
+      metered: vi.fn(async () => overrides.metered ?? true),
+      record: vi.fn(),
+    };
+  }
+
+  it("counts the uncompressed bytes of telemetry the collector accepts", async () => {
+    const meter = billing();
+    const { app } = routes({ billing: meter });
+    const payload = new Uint8Array(1_000).fill(7);
+
+    const response = await app.request("/v1/logs", {
+      body: gzipSync(payload),
+      headers: { authorization: `Bearer ${token}`, "content-encoding": "gzip", "content-type": "application/x-protobuf" },
+      method: "POST",
+    });
+
+    expect(response.status).toBe(200);
+    expect(meter.record).toHaveBeenCalledWith(organizationId, "logs", 1_000);
+
+    await app.request("/v1/traces", {
+      body: payload,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/x-protobuf" },
+      method: "POST",
+    });
+    expect(meter.record).toHaveBeenLastCalledWith(organizationId, "traces", 1_000);
+  });
+
+  it("counts nothing the collector refused, or for a workspace that is not metered", async () => {
+    const refused = billing();
+    const rejected = routes({ billing: refused, forward: vi.fn(async () => new Response("bad", { status: 400 })) });
+    await send(rejected.app, "/v1/logs");
+    expect(refused.record).not.toHaveBeenCalled();
+
+    const free = billing({ metered: false });
+    await send(routes({ billing: free }).app, "/v1/logs");
+    expect(free.record).not.toHaveBeenCalled();
+  });
+
+  it("refuses telemetry with 402 until the trial starts, pointing to the trial page", async () => {
+    const meter = billing({ allowed: false });
+    const { app, dependencies } = routes({ billing: meter });
+
+    const response = await send(app, "/v1/logs");
+
+    expect(response.status).toBe(402);
+    expect(await response.json()).toMatchObject({
+      code: "telemetry_trial_required",
+      error: expect.stringContaining("/telemetry/trial"),
+    });
+    const drain = await app.request("/vercel/logs", { body: "[]", headers: { "x-api-key": token }, method: "POST" });
+    expect(drain.status).toBe(402);
+    expect(dependencies.forward).not.toHaveBeenCalled();
+    expect(meter.record).not.toHaveBeenCalled();
+  });
+
+  it("counts the converted OTLP of a Vercel drain", async () => {
+    const meter = billing();
+    const { app, dependencies } = routes({ billing: meter });
+
+    await app.request("/vercel/logs", {
+      body: JSON.stringify([{ message: "hello", projectName: "shop", timestamp: 1 }]),
+      headers: { "content-type": "application/json", "x-api-key": token },
+      method: "POST",
+    });
+
+    const [, init] = vi.mocked(dependencies.forward).mock.calls[0]!;
+    expect(meter.record).toHaveBeenCalledWith(organizationId, "logs", Buffer.byteLength(init!.body as string));
+  });
+});

@@ -890,6 +890,13 @@
       "when": 1795628349256,
       "tag": "0126_agent_pull_request_safeguards",
       "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1796385361583,
+      "tag": "0127_telemetry_usage",
+      "breakpoints": true
     }
   ]
 }

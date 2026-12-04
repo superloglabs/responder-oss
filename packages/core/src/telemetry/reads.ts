@@ -165,7 +165,8 @@ function isTimeout(error: unknown): boolean {
 
 // A query that runs out of time is answered with how to narrow it, so an
 // agent can retry instead of giving up.
-async function read<T>(query: () => Promise<T>): Promise<T> {
+// Runs a read, turning a ClickHouse timeout into a TelemetryReadError.
+export async function timedRead<T>(query: () => Promise<T>): Promise<T> {
   try {
     return await query();
   } catch (error) {
@@ -192,7 +193,7 @@ export async function searchTelemetryLogs(
   now: Date,
 ) {
   const range = telemetryWindow(input, now);
-  const rows = await read(() => queryLogs(client, organizationId, {
+  const rows = await timedRead(() => queryLogs(client, organizationId, {
     limit: input.limit,
     range,
     ...(input.attributes ? { logAttrs: input.attributes } : {}),
@@ -220,7 +221,7 @@ export async function searchTelemetrySpans(
   now: Date,
 ) {
   const range = telemetryWindow(input, now);
-  const rows = await read(() => queryTraces(client, organizationId, {
+  const rows = await timedRead(() => queryTraces(client, organizationId, {
     limit: input.limit,
     range,
     ...(input.attributes ? { spanAttrs: input.attributes } : {}),
@@ -234,7 +235,7 @@ export async function searchTelemetrySpans(
 }
 
 export async function readTelemetryTrace(client: ClickHouseClient, organizationId: string, traceId: string) {
-  const trace = await read(() => getTraceDetail(client, organizationId, traceId.toLowerCase()));
+  const trace = await timedRead(() => getTraceDetail(client, organizationId, traceId.toLowerCase()));
   if (trace.spans.length === 0) {
     throw new TelemetryReadError("Trace not found", "trace_not_found");
   }
@@ -256,7 +257,7 @@ export async function readTelemetryMetricPoints(
   now: Date,
 ) {
   const range = telemetryWindow(input, now);
-  const rows = await read(() => queryMetrics(client, organizationId, {
+  const rows = await timedRead(() => queryMetrics(client, organizationId, {
     limit: input.limit,
     range,
     ...(input.name ? { metricName: input.name } : {}),
@@ -273,6 +274,6 @@ export async function listTelemetryServices(
   now: Date,
 ) {
   const range = telemetryWindow(input, now);
-  const services = await read(() => listServices(client, organizationId, range));
+  const services = await timedRead(() => listServices(client, organizationId, range));
   return { services, ...range };
 }

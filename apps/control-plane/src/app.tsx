@@ -106,6 +106,7 @@ const SharedAutomationTemplatePage = lazyNamed(() => import("./pages/shared-auto
 const TraceDetailPage = lazyNamed(() => import("./pages/trace-detail"), "TraceDetailPage");
 const TelemetryOverviewPage = lazyNamed(() => import("./pages/telemetry-overview"), "TelemetryOverviewPage");
 const TelemetrySetupPage = lazyNamed(() => import("./pages/telemetry-setup"), "TelemetrySetupPage");
+const TelemetryTrialPage = lazyNamed(() => import("./pages/telemetry-trial"), "TelemetryTrialPage");
 const TelemetrySourcePage = lazyNamed(() => import("./pages/telemetry-source"), "TelemetrySourcePage");
 const TracesPage = lazyNamed(() => import("./pages/traces"), "TracesPage");
 const TracesOverviewPage = lazyNamed(() => import("./pages/traces-overview"), "TracesOverviewPage");
@@ -257,6 +258,7 @@ export function App() {
         <Route element={<AiModelsPage />} path="/ai-models" />
         <Route element={<TelemetryOverviewPage />} path="/telemetry" />
         <Route element={<TelemetrySetupPage />} path="/telemetry/setup" />
+        <Route element={<TelemetryTrialPage />} path="/telemetry/trial" />
         <Route element={<TelemetrySourcePage />} path="/telemetry/setup/:source" />
         <Route element={<DashboardsPage />} path="/dashboards" />
         <Route element={<DashboardPage />} path="/dashboards/:dashboardId" />

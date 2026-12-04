@@ -26,6 +26,9 @@ const { startAwsLogSubscriptionScheduler, stopAwsLogSubscriptionScheduler } = aw
   "./integrations/aws-log-subscriptions.js"
 );
 startAwsLogSubscriptionScheduler();
+const { flushTelemetryUsage } = await import(
+  "../../../packages/core/src/telemetry/usage-meter.js"
+);
 const { startQueueHealthMetrics } = await import("./queue-health-metrics.js");
 startQueueHealthMetrics();
 
@@ -94,6 +97,8 @@ async function shutdown(signal: NodeJS.Signals) {
       );
       process.exitCode = 1;
     });
+    // Bytes counted for workspaces billed per GB are written before exit.
+    await flushTelemetryUsage().catch(() => undefined);
     await flushServerMonitoring();
   });
 }

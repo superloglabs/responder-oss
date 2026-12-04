@@ -51,3 +51,45 @@ export function oauthErrorMessage(body: unknown): string {
   }
   return "Could not finish connecting. Start again from your MCP client.";
 }
+
+// The signed authorization request in the page's query, without parameters
+// the page added afterwards (such as `trial`). The server verifies it to
+// know a workspace was created during an MCP sign-in, and checkout returns
+// to it. Mirrors the OAuth provider client's own reconstruction: the
+// signature, the list of signed names, and the parameters it names.
+export function signedOAuthQuery(search: string): string | null {
+  const params = new URLSearchParams(search);
+  if (!params.has("sig")) return null;
+  const signedNames = new Set(params.getAll("ba_param"));
+  if (signedNames.size === 0) return null;
+  const signed = new URLSearchParams();
+  for (const [key, value] of params.entries()) {
+    if (key === "sig" || key === "ba_param" || signedNames.has(key)) signed.append(key, value);
+  }
+  return signed.toString();
+}
+
+// Whether the signed request has expired, after which the authorization
+// server refuses consent and the person must start again from their client.
+export function oauthRequestExpired(search: string, now = Date.now()): boolean {
+  const exp = Number(new URLSearchParams(search).get("exp"));
+  return Number.isFinite(exp) && exp > 0 && exp * 1000 < now;
+}
+
+// Checkout sends the person back with `trial=started`.
+export function trialStartedOnReturn(search: string): boolean {
+  return new URLSearchParams(search).get("trial") === "started";
+}
+
+// What to send the agent if it does not start setup on its own. Claude Code
+// lists MCP prompts as slash commands; other clients get the request as text.
+export function mcpSetupPrompt(clientName: string | null): string {
+  return clientName && /claude code/iu.test(clientName)
+    ? "/mcp__superlog__setup"
+    : "Set up Superlog in this project";
+}
+
+// The client's name in copy, for clients that registered none.
+export function mcpClientLabel(clientName: string | null): string {
+  return clientName && clientName !== "An MCP client" ? clientName : "your agent";
+}

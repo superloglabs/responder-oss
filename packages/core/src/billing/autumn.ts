@@ -44,7 +44,8 @@ export function billingIsEnabled(): boolean {
   return process.env.BILLING_ENABLED === "true";
 }
 
-function getAutumnClient(): Autumn | null {
+// The Autumn client, or null when no secret key is configured.
+export function getAutumnClient(): Autumn | null {
   const secretKey = process.env.AUTUMN_SECRET_KEY;
   if (!secretKey) return null;
 

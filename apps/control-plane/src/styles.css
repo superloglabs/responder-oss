@@ -11723,6 +11723,191 @@ body:has(.appShell--scans) {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.authPage .oauthCreateWorkspace {
+  align-self: center;
+  padding: 4px 0 0;
+  background: transparent;
+  color: #202020;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* MCP sign-up: name the workspace, start the telemetry trial, all set. */
+.mcpSignupPill {
+  width: fit-content;
+  margin: 0 auto 12px;
+  padding: 3px 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 0 0 .5px #00000029;
+  color: #444;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+.mcpSignupPill__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #4e58f9;
+}
+.mcpSignupPill--done .mcpSignupPill__dot {
+  background: #168255;
+}
+.mcpSignupPrice,
+.mcpSignupSteps {
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 1px 1.5px #0000000f, 0 0 0 .5px #00000024;
+  list-style: none;
+}
+.mcpSignupPrice__rate {
+  padding: 16px 16px 14px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  color: #666;
+  font-size: 13px;
+  line-height: 20px;
+}
+.mcpSignupPrice__rate strong {
+  margin-right: 4px;
+  color: #121212;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 32px;
+}
+.mcpSignupPrice__included {
+  margin: 0;
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: .5px solid #e8e8e8;
+  list-style: none;
+}
+.mcpSignupPrice__included li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #202020;
+  font-size: 13px;
+  line-height: 20px;
+}
+.mcpSignupPrice__included svg {
+  flex-shrink: 0;
+  color: #168255;
+}
+.mcpSignupSteps li {
+  padding: 14px 16px;
+  display: flex;
+  gap: 12px;
+  text-align: left;
+}
+.mcpSignupSteps li + li {
+  border-top: .5px solid #e8e8e8;
+}
+.mcpSignupSteps__number {
+  width: 16px;
+  flex-shrink: 0;
+  color: #777;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 20px;
+}
+.mcpSignupSteps__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #666;
+  font-size: 13px;
+  line-height: 20px;
+}
+.mcpSignupSteps__body strong {
+  color: #121212;
+  font-weight: 500;
+}
+.mcpSignupPrompt {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: #444;
+  font-size: 13px;
+  line-height: 20px;
+}
+.mcpSignupPrompt__box {
+  height: 32px;
+  padding: 0 6px 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-radius: 6px;
+  background: #f5f5f5;
+  box-shadow: 0 0 0 .5px #00000014;
+}
+.mcpSignupPrompt__box code {
+  overflow: hidden;
+  color: #202020;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mcpSignupPrompt .mcpSignupPrompt__copy {
+  height: 22px;
+  padding: 0 8px;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 5px;
+  background: #fff;
+  color: #202020;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  border: 0;
+  border-radius: 4px;
+  box-shadow: 0 1px 1px #00000014, 0 0 0 .5px #00000024;
+}
+
+.telemetryTrial {
+  width: min(100%, 420px);
+  padding: 48px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.telemetryTrial__intro h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 24px;
+}
+.telemetryTrial__intro p {
+  margin: 4px 0 0;
+  color: #666;
+  font-size: 14px;
+  line-height: 20px;
+}
+.telemetryTrial__start {
+  width: 100%;
+}
 
 .appShell--settings .billingSectionTitle {
   margin: 12px 0 0;
