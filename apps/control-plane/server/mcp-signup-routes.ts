@@ -6,6 +6,8 @@ import {
   telemetryBillingStatus,
 } from "../../../packages/core/src/billing/telemetry-billing.js";
 import {
+  deleteNewOrganization,
+  listMemberOrganizationsWithCapability,
   organizationHasCapability,
   setOrganizationCapability,
 } from "../../../packages/core/src/db/organization-capabilities.js";
@@ -49,10 +51,13 @@ export type McpSignupRouteDependencies = {
   billingEnabled: () => boolean;
   createCheckout: typeof createTelemetryTrialCheckout;
   createOrganization: (input: { headers: Headers; name: string; slug: string }) => Promise<{ id: string }>;
+  deleteOrganization: (organizationId: string) => Promise<void>;
   getTenant: (headers: Headers) => Promise<ActiveTenantResult>;
   getUserId: (headers: Headers) => Promise<string | null>;
   grantCapability: typeof setOrganizationCapability;
   hasCapability: typeof organizationHasCapability;
+  // The person's workspaces that are billed per GB.
+  paygWorkspaces: (userId: string) => Promise<Array<{ id: string; name: string }>>;
   status: typeof telemetryBillingStatus;
   verifyQuery: (query: string) => Promise<boolean>;
 };
@@ -65,6 +70,7 @@ const defaultDependencies: McpSignupRouteDependencies = {
     if (!created?.id) throw new Error("Organization was not created");
     return { id: created.id };
   },
+  deleteOrganization: deleteNewOrganization,
   getTenant: getActiveTenant,
   async getUserId(headers) {
     const session = await getAuth().api.getSession({ headers });
@@ -72,6 +78,7 @@ const defaultDependencies: McpSignupRouteDependencies = {
   },
   grantCapability: setOrganizationCapability,
   hasCapability: organizationHasCapability,
+  paygWorkspaces: (userId) => listMemberOrganizationsWithCapability(userId, "telemetry_payg"),
   status: telemetryBillingStatus,
   async verifyQuery(query) {
     const secret = process.env.BETTER_AUTH_SECRET;
@@ -93,6 +100,8 @@ function appUrl(requestUrl: string, path: string): string {
 
 const sessionIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+// A slug is the name's letters and digits plus a 37-character unique suffix.
+const maximumSlugLength = 140;
 
 function errorMessage(error: unknown): string | null {
   if (typeof error !== "object" || error === null) return null;
@@ -130,11 +139,24 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
       const name = typeof body?.name === "string" ? body.name.trim() : "";
       const slug = typeof body?.slug === "string" ? body.slug : "";
       const oauthQuery = typeof body?.oauthQuery === "string" ? body.oauthQuery : "";
-      if (name.length < 2 || name.length > 100 || !slugPattern.test(slug) || slug.length > 100) {
+      if (name.length < 2 || name.length > 100 || !slugPattern.test(slug) || slug.length > maximumSlugLength) {
         return context.json({ error: "Use at least two characters, including a letter or number" }, 400);
       }
       if (!web && (!oauthQuery || !(await dependencies.verifyQuery(oauthQuery)))) {
         return context.json({ error: "This sign-in link has expired. Connect Superlog again from your MCP client." }, 400);
+      }
+      // One trial at a time: while one of the person's per-GB workspaces has
+      // not started its trial, they finish that one instead of making more.
+      if (dependencies.billingEnabled()) {
+        for (const workspace of await dependencies.paygWorkspaces(userId)) {
+          if (!(await dependencies.status(workspace.id)).active) {
+            return context.json({
+              code: "trial_not_started",
+              error: `Start the free trial for ${workspace.name} first, or use that workspace.`,
+              workspace,
+            }, 409);
+          }
+        }
       }
       let organizationId: string;
       try {
@@ -144,7 +166,10 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
           slug,
         }));
       } catch (error) {
-        return context.json({ error: errorMessage(error) ?? "Could not create the workspace" }, 400);
+        const message = errorMessage(error);
+        if (message) return context.json({ error: message }, 400);
+        console.error("Unable to create the workspace", error);
+        return context.json({ error: "Could not create the workspace. Try again." }, 500);
       }
       try {
         for (const capability of mcpSignupCapabilities) {
@@ -156,6 +181,15 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
           event: "mcp_signup_capability_grant_failed",
           organizationId,
         }));
+        // Without its billing the workspace must not stay half set up; a
+        // retry creates a new one.
+        await dependencies.deleteOrganization(organizationId).catch((cause: unknown) => {
+          console.error(JSON.stringify({
+            errorCode: cause instanceof Error ? cause.constructor.name : "unknown",
+            event: "mcp_signup_workspace_cleanup_failed",
+            organizationId,
+          }));
+        });
         return context.json({ error: "Could not set up the workspace. Try again." }, 502);
       }
       console.info(JSON.stringify({
@@ -171,12 +205,13 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
       if (!(await dependencies.hasCapability(tenant.organizationId, "telemetry_payg"))) {
         return context.json({ error: "Not found" }, 404);
       }
+      const canStart = isWorkspaceAdmin(tenant.role);
       if (!dependencies.billingEnabled()) {
-        return context.json({ active: true, billingEnabled: false, trialEndsAt: null });
+        return context.json({ active: true, billingEnabled: false, canStart, trialEndsAt: null });
       }
       try {
         const status = await dependencies.status(tenant.organizationId);
-        return context.json({ active: status.active, billingEnabled: true, trialEndsAt: status.trialEndsAt });
+        return context.json({ active: status.active, billingEnabled: true, canStart, trialEndsAt: status.trialEndsAt });
       } catch (error) {
         console.error("Unable to load telemetry billing", error);
         return context.json({ error: "Unable to load billing" }, 502);

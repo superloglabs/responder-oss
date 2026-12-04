@@ -141,7 +141,7 @@ Slack: ${call.connect("slack")}. Then pick the channel meant for alerts from ${c
 
 ## 5. Connect the platforms
 
-For each platform the project deploys to that Superlog reads (Vercel, Railway, Render, AWS, Google Cloud, PostHog), add a source: ${call.listSources}, connect the platform first if it isn't (${call.connect("<provider>")}), read ${call.sourceChoices} and add every environment, service, or project of this project, ${call.addSource}. Vercel drains need a Pro or Enterprise team. For AWS this returns a CloudFormation stack and the command to deploy it with the person's AWS credentials, once per region.
+For each platform the project deploys to that Superlog reads (Vercel, Railway, Render, AWS, Google Cloud, PostHog), add a source: ${call.listSources}, connect the platform first if it isn't (${call.connect("<provider>")}), read ${call.sourceChoices} and add every environment, service, or project of this project, ${call.addSource}. Vercel drains need a Pro or Enterprise team. For AWS this returns a CloudFormation stack and the command to deploy it with the person's AWS credentials, once per region. A region holds one account-level CloudWatch Logs subscription policy: first run \`aws logs describe-account-policies --policy-type SUBSCRIPTION_FILTER_POLICY --region <region>\`, and if another stack's policy is there, leave it alone and add \`EnableLogs=false\` to the deploy command's parameter overrides, so the stack streams metrics only.
 
 ## 6. Verify and deploy
 

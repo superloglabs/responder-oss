@@ -166,15 +166,15 @@ function isTimeout(error: unknown): boolean {
 // A query that runs out of time is answered with how to narrow it, so an
 // agent can retry instead of giving up.
 // Runs a read, turning a ClickHouse timeout into a TelemetryReadError.
-export async function timedRead<T>(query: () => Promise<T>): Promise<T> {
+export async function timedRead<T>(
+  query: () => Promise<T>,
+  timeoutMessage = "The query did not finish in time. Retry with a shorter window, more filters, or a lower limit.",
+): Promise<T> {
   try {
     return await query();
   } catch (error) {
     if (!isTimeout(error)) throw error;
-    throw new TelemetryReadError(
-      "The query did not finish in time. Retry with a shorter window, more filters, or a lower limit.",
-      "telemetry_query_timeout",
-    );
+    throw new TelemetryReadError(timeoutMessage, "telemetry_query_timeout");
   }
 }
 

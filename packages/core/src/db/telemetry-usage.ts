@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { getDatabase } from "./client.js";
 import { telemetryUsage } from "./schema.js";
 
@@ -12,6 +12,8 @@ export type TelemetryUsageIncrement = {
 };
 
 export type TelemetryUsageReport = {
+  // When this claim started; a release only clears its own claim.
+  claimedAt: Date;
   hour: Date;
   id: string;
   organizationId: string;
@@ -43,11 +45,13 @@ export async function addTelemetryUsage(increments: TelemetryUsageIncrement[]): 
 }
 
 // Claims rows with bytes not yet reported, once their hour has ended and the
-// meters have had time to write it. A claim fixes the total being reported in
-// `reporting_bytes`; a claim older than `staleMs` was cut off and is claimed
-// again with the same total, so its report keeps its idempotency key.
+// meters have had time to write it, and while the hour is not older than
+// `notBefore`. A claim fixes the total being reported in `reporting_bytes`; a
+// claim older than `staleMs` was cut off and is claimed again with the same
+// total, so its report keeps its idempotency key.
 export async function claimUnreportedTelemetryUsage(input: {
   limit: number;
+  notBefore: Date;
   settledBefore: Date;
   staleMs: number;
 }): Promise<TelemetryUsageReport[]> {
@@ -59,6 +63,7 @@ export async function claimUnreportedTelemetryUsage(input: {
       .where(and(
         sql`${telemetryUsage.bytes} > ${telemetryUsage.reportedBytes}`,
         lt(telemetryUsage.hour, input.settledBefore),
+        gte(telemetryUsage.hour, input.notBefore),
         or(
           isNull(telemetryUsage.reportingBytes),
           isNull(telemetryUsage.reportingStartedAt),
@@ -72,10 +77,13 @@ export async function claimUnreportedTelemetryUsage(input: {
       .update(telemetryUsage)
       .set({
         reportingBytes: sql`coalesce(${telemetryUsage.reportingBytes}, ${telemetryUsage.bytes})`,
-        reportingStartedAt: sql`now()`,
+        // Milliseconds, so the claim time round-trips through a JavaScript Date
+        // and a release can match it exactly.
+        reportingStartedAt: sql`date_trunc('milliseconds', now())`,
       })
       .where(inArray(telemetryUsage.id, due))
       .returning({
+        claimedAt: telemetryUsage.reportingStartedAt,
         hour: telemetryUsage.hour,
         id: telemetryUsage.id,
         organizationId: telemetryUsage.organizationId,
@@ -83,7 +91,11 @@ export async function claimUnreportedTelemetryUsage(input: {
         reportingBytes: telemetryUsage.reportingBytes,
         signal: telemetryUsage.signal,
       });
-    return rows.map((row) => ({ ...row, reportingBytes: row.reportingBytes ?? row.reportedBytes }));
+    return rows.map((row) => ({
+      ...row,
+      claimedAt: row.claimedAt ?? new Date(),
+      reportingBytes: row.reportingBytes ?? row.reportedBytes,
+    }));
   });
 }
 
@@ -96,10 +108,12 @@ export async function completeTelemetryUsageReport(id: string, reportingBytes: n
 }
 
 // Releases a failed report for the next pass. The claimed total stays, so the
-// retry reports the same amount with the same idempotency key.
-export async function releaseTelemetryUsageReport(id: string): Promise<void> {
+// retry reports the same amount with the same idempotency key. Scoped to the
+// claim's start, so a pass whose claim went stale can't release the claim
+// another pass took over.
+export async function releaseTelemetryUsageReport(id: string, claimedAt: Date): Promise<void> {
   await getDatabase()
     .update(telemetryUsage)
     .set({ reportingStartedAt: null })
-    .where(eq(telemetryUsage.id, id));
+    .where(and(eq(telemetryUsage.id, id), eq(telemetryUsage.reportingStartedAt, claimedAt)));
 }

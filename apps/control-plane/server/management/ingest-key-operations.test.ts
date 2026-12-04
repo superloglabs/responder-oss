@@ -163,6 +163,16 @@ describe("ingest key operations", () => {
     expect(mocks.create).not.toHaveBeenCalled();
   });
 
+  it("answers a retryable 503 when billing can't be read", async () => {
+    mocks.billing.mockRejectedValue(new Error("Autumn is down"));
+
+    expect(await callTool("create_ingest_key", { name: "web" })).toMatchObject({
+      body: { code: "billing_unavailable" },
+      isError: true,
+    });
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
   it("refuses keys to a workspace billed per GB until its trial starts", async () => {
     mocks.billing.mockResolvedValue({ active: false, required: true, trialEndsAt: null });
 

@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
-import { gunzip } from "node:zlib";
+import { createGunzip, gunzip } from "node:zlib";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import {
@@ -112,6 +112,20 @@ const keyCacheLimit = 10_000;
 const maxDecompressedBytes = 16 * 1024 * 1024;
 const gunzipAsync = promisify(gunzip);
 
+// The uncompressed size of a gzip body, counted as it streams so a body of
+// any size is measured without holding it decompressed. The forwarded body
+// is not capped here, so its billed size isn't either.
+function gunzippedSize(body: ArrayBuffer): Promise<number> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const stream = createGunzip();
+    stream.on("data", (chunk: Buffer) => { size += chunk.length; });
+    stream.on("end", () => resolve(size));
+    stream.on("error", reject);
+    stream.end(Buffer.from(body));
+  });
+}
+
 // The request body, decompressed off the event loop when it was sent with
 // gzip.
 async function requestBody(request: Request): Promise<Buffer> {
@@ -135,6 +149,21 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
   const cloudWatchLogsToken = dependencies.cloudWatchLogsToken ?? cloudWatchLogsIngestToken;
   const inFlight = dependencies.inFlight ?? workspaceIngestRequests;
   const billing = dependencies.billing ?? defaultBilling;
+
+  // Whether the workspace may send telemetry. A failed billing check lets it
+  // through, as telemetry-billing.ts documents.
+  async function allowed(organizationId: string): Promise<boolean> {
+    try {
+      return await billing.allowed(organizationId);
+    } catch (error) {
+      console.warn(JSON.stringify({
+        errorMessage: error instanceof Error ? error.message : String(error),
+        event: "telemetry_billing_check_failed",
+        organizationId,
+      }));
+      return true;
+    }
+  }
 
   // Counts accepted bytes for a workspace billed per GB. `size` is only
   // computed for those, since it may decompress the body.
@@ -277,7 +306,7 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
       const token = bearerToken(context.req.raw.headers);
       const key = token ? await workspaceFor(token) : null;
       if (!key) return context.json({ error: "Send a valid ingest key as Authorization: Bearer <key>" }, 401);
-      if (!(await billing.allowed(key.organizationId))) return context.json(trialRequiredBody(), 402);
+      if (!(await allowed(key.organizationId))) return context.json(trialRequiredBody(), 402);
       const release = inFlight.tryAcquire(key.organizationId);
       if (!release) return context.json(busyBody, 429, { "retry-after": "1" });
 
@@ -301,9 +330,7 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
       void dependencies.recordUse(key.keyId).catch(() => undefined);
       if (response.ok) {
         await meter(key.organizationId, signal as "logs" | "metrics" | "traces", async () =>
-          contentEncoding?.toLowerCase() === "gzip"
-            ? (await gunzipAsync(Buffer.from(body), { maxOutputLength: maxDecompressedBytes })).length
-            : body.byteLength);
+          contentEncoding?.toLowerCase() === "gzip" ? await gunzippedSize(body) : body.byteLength);
       }
       // The collector's answer, such as a partial success or a retry hint.
       const answer = new Headers({ "content-type": response.headers.get("content-type") ?? "application/json" });
@@ -318,7 +345,7 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
       const token = bearerToken(context.req.raw.headers);
       const key = token ? await workspaceFor(token) : null;
       if (!key) return context.json({ error: "Send a valid ingest key as x-api-key" }, 401);
-      if (!(await billing.allowed(key.organizationId))) return context.json(trialRequiredBody(), 402);
+      if (!(await allowed(key.organizationId))) return context.json(trialRequiredBody(), 402);
       const release = inFlight.tryAcquire(key.organizationId);
       if (!release) return context.json(busyBody, 429, { "retry-after": "1" });
       try {
@@ -353,7 +380,7 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
       const token = context.req.header("x-amz-firehose-access-key")?.trim();
       const key = token ? await workspaceFor(token) : null;
       if (!key) return reply(401, "Invalid Superlog ingest key in the Firehose access key");
-      if (!(await billing.allowed(key.organizationId))) return reply(402, trialRequiredBody().error);
+      if (!(await allowed(key.organizationId))) return reply(402, trialRequiredBody().error);
       // Firehose retries any answer other than 200.
       const release = inFlight.tryAcquire(key.organizationId);
       if (!release) return reply(503, busyBody.error);
@@ -400,7 +427,7 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
       let busy: string | null = null;
       for (const group of groups.values()) {
         const organizationId = await subscriptionWorkspaceFor(group.awsAccountId, group.region);
-        if (!organizationId || !(await billing.allowed(organizationId))) {
+        if (!organizationId || !(await allowed(organizationId))) {
           dropped += group.messages.length;
           continue;
         }

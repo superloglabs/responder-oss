@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { authClient } from "../auth-client";
 import { AuthFrame, SignIn } from "../components/auth-gate";
 import { CardContentSkeleton, WorkspaceListSkeleton } from "../components/screen-skeletons";
@@ -82,6 +82,9 @@ function Consent({
   const client = mcpClientLabel(clientName);
   const organizations = authClient.useListOrganizations();
   const [selected, setSelected] = useState<string | null>(activeOrganizationId);
+  // The workspace this page created, so a retry after a later failure doesn't
+  // create another one.
+  const createdWorkspace = useRef<{ id: string; trialRequired: boolean } | null>(null);
   const [step, setStep] = useState<ConsentStep>(() =>
     trialStartedOnReturn(window.location.search) ? "ready" : "choose",
   );
@@ -162,15 +165,18 @@ function Consent({
     }
     setIsSubmitting(true);
     try {
-      const created = (await postSignupJson("/api/mcp-signup/workspace", { name, oauthQuery, slug })) as {
-        id?: unknown;
-        trialRequired?: unknown;
-      } | null;
-      if (typeof created?.id !== "string") throw new Error("Could not create the workspace");
-      await postAuth("/organization/set-active", { organizationId: created.id });
+      if (!createdWorkspace.current) {
+        const response = (await postSignupJson("/api/mcp-signup/workspace", { name, oauthQuery, slug })) as {
+          id?: unknown;
+          trialRequired?: unknown;
+        } | null;
+        if (typeof response?.id !== "string") throw new Error("Could not create the workspace");
+        createdWorkspace.current = { id: response.id, trialRequired: response.trialRequired !== false };
+      }
+      const { id, trialRequired } = createdWorkspace.current;
+      await postAuth("/organization/set-active", { organizationId: id });
       await organizations.refetch();
-      setSelected(created.id);
-      const trialRequired = created.trialRequired !== false;
+      setSelected(id);
       setBillingEnabled(trialRequired);
       setStep(trialRequired ? "trial" : "ready");
     } catch (cause) {

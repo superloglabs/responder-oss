@@ -26,7 +26,9 @@ async function requireIngest(context: ManagementContext): Promise<void> {
   if (!telemetryCollectorUrl() || !(await organizationReceivesTelemetry(context.organizationId))) {
     throw new ManagementError(404, "Sending telemetry is not available in this workspace.", "telemetry_unavailable");
   }
-  const billing = await telemetryBillingStatus(context.organizationId);
+  const billing = await telemetryBillingStatus(context.organizationId).catch(() => {
+    throw new ManagementError(503, "Telemetry billing can't be read right now. Try again shortly.", "billing_unavailable");
+  });
   if (billing.required && !billing.active) {
     throw new ManagementError(
       403,

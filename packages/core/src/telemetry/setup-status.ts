@@ -9,6 +9,10 @@ import { timedRead } from "./reads.js";
 
 // The most services one check reports, by volume.
 export const SETUP_STATUS_SERVICE_LIMIT = 50;
+// The most services each signal's query returns. It is well above the
+// report's limit, so a service among the busiest by logs and spans together
+// is not missing from either list.
+const SIGNAL_SERVICE_LIMIT = 1000;
 // How long each raw-table query may run.
 const SETUP_STATUS_QUERY_SECONDS = 10;
 
@@ -17,12 +21,19 @@ const EXCEPTION_LOG =
   "(LogAttributes['exception.type'] != '' OR LogAttributes['exception.message'] != '' OR LogAttributes['exception.stacktrace'] != '')";
 const ERROR_STATUS = "('Error', 'STATUS_CODE_ERROR')";
 
-// Resource attributes a service should set, with the older key each one
-// replaced, which still counts.
+// Resource attributes a service should set. Each query counts the records
+// that carry one; deployment.environment, the key it replaced, still counts.
 const expectedResourceAttributes = [
-  { key: "service.version", older: null },
-  { key: "deployment.environment.name", older: "deployment.environment" },
+  { column: "with_service_version", count: "serviceVersion", key: "service.version", sql: "ResourceAttributes['service.version'] != ''" },
+  {
+    column: "with_deployment_environment",
+    count: "deploymentEnvironment",
+    key: "deployment.environment.name",
+    sql: "(ResourceAttributes['deployment.environment.name'] != '' OR ResourceAttributes['deployment.environment'] != '')",
+  },
 ] as const;
+
+type AttributeCounts = { deploymentEnvironment: number; records: number; serviceVersion: number };
 
 export type SetupStatusService = {
   errorLogs: number;
@@ -42,13 +53,11 @@ type Row = Record<string, unknown>;
 
 const number = (value: unknown) => Number(value) || 0;
 
-function resourceOf(value: unknown): Record<string, string> {
-  return value && typeof value === "object" ? (value as Record<string, string>) : {};
-}
-
-export function missingResourceAttributes(resource: Record<string, string>): string[] {
+// The expected attributes that some of the service's records lack, such as
+// one instance that is configured differently.
+export function missingResourceAttributes(counts: AttributeCounts): string[] {
   return expectedResourceAttributes
-    .filter(({ key, older }) => !resource[key] && !(older && resource[older]))
+    .filter(({ count }) => counts[count] < counts.records)
     .map(({ key }) => key);
 }
 
@@ -75,7 +84,7 @@ export function setupProblems(service: Omit<SetupStatusService, "problems">): st
     problems.push(`${service.errorLogsWithoutException} of ${service.errorLogs} error logs have no exception.type, exception.message or exception.stacktrace, so they group into issues by message only. Pass the caught error object to the logger.`);
   }
   if (service.missingResourceAttributes.length > 0) {
-    problems.push(`Resource attributes not set: ${service.missingResourceAttributes.join(", ")}.`);
+    problems.push(`Resource attributes not set on all of the service's telemetry: ${service.missingResourceAttributes.join(", ")}.`);
   }
   return problems;
 }
@@ -85,7 +94,7 @@ export function summarizeSetupStatus(input: {
   metricServices: string[];
   spans: Row[];
 }): SetupStatusService[] {
-  const services = new Map<string, Omit<SetupStatusService, "problems" | "missingResourceAttributes"> & { resource: Record<string, string> }>();
+  const services = new Map<string, Omit<SetupStatusService, "problems" | "missingResourceAttributes"> & { attributes: AttributeCounts }>();
   const entry = (name: string) => {
     let found = services.get(name);
     if (!found) {
@@ -95,9 +104,9 @@ export function summarizeSetupStatus(input: {
         errorSpans: 0,
         logs: 0,
         logsWithTrace: 0,
+        attributes: { deploymentEnvironment: 0, records: 0, serviceVersion: 0 },
         metrics: false,
         name,
-        resource: {},
         spans: 0,
         spansWithException: 0,
       };
@@ -111,24 +120,33 @@ export function summarizeSetupStatus(input: {
     service.logsWithTrace = number(row.logs_with_trace);
     service.errorLogs = number(row.error_logs);
     service.errorLogsWithoutException = number(row.error_logs_without_exception);
-    service.resource = { ...resourceOf(row.resource), ...service.resource };
+    addAttributeCounts(service.attributes, row, service.logs);
   }
   for (const row of input.spans) {
     const service = entry(String(row.service ?? ""));
     service.spans = number(row.spans);
     service.errorSpans = number(row.error_spans);
     service.spansWithException = number(row.spans_with_exception);
-    service.resource = { ...service.resource, ...resourceOf(row.resource) };
+    addAttributeCounts(service.attributes, row, service.spans);
   }
   for (const name of input.metricServices) entry(name).metrics = true;
   return [...services.values()]
-    .map(({ resource, ...service }) => {
-      const summary = { ...service, missingResourceAttributes: missingResourceAttributes(resource) };
+    .map(({ attributes, ...service }) => {
+      const summary = { ...service, missingResourceAttributes: missingResourceAttributes(attributes) };
       return { ...summary, problems: setupProblems(summary) };
     })
     .sort((a, b) => b.logs + b.spans - (a.logs + a.spans) || a.name.localeCompare(b.name))
     .slice(0, SETUP_STATUS_SERVICE_LIMIT);
 }
+
+function addAttributeCounts(counts: AttributeCounts, row: Row, records: number): void {
+  counts.records += records;
+  for (const { column, count } of expectedResourceAttributes) counts[count] += number(row[column]);
+}
+
+const attributeCountColumns = expectedResourceAttributes
+  .map(({ column, sql }) => `countIf(${sql}) AS ${column}`)
+  .join(",\n        ");
 
 export async function telemetrySetupStatus(
   ch: ClickHouseClient,
@@ -153,7 +171,8 @@ export async function telemetrySetupStatus(
     });
     return (await result.json()) as Row[];
   };
-  // One query at a time, so a check holds one of the workspace's query slots.
+  // Logs and spans are read one after the other; metric discovery then reads
+  // the metric tables in parallel.
   return timedRead(async () => {
     const logs = await query(`
       SELECT
@@ -162,14 +181,14 @@ export async function telemetrySetupStatus(
         countIf(TraceId != '') AS logs_with_trace,
         countIf(${ERROR_LOG}) AS error_logs,
         countIf(${ERROR_LOG} AND NOT ${EXCEPTION_LOG}) AS error_logs_without_exception,
-        any(ResourceAttributes) AS resource
+        ${attributeCountColumns}
       FROM otel_logs
       WHERE ${window}
         AND TimestampTime >= (${sinceExpr}) - INTERVAL 1 SECOND
         AND TimestampTime <= ${untilExpr}
       GROUP BY service
       ORDER BY logs DESC
-      LIMIT ${SETUP_STATUS_SERVICE_LIMIT}
+      LIMIT ${SIGNAL_SERVICE_LIMIT}
     `);
     const spans = await query(`
       SELECT
@@ -177,15 +196,20 @@ export async function telemetrySetupStatus(
         count() AS spans,
         countIf(StatusCode IN ${ERROR_STATUS}) AS error_spans,
         countIf(has(Events.Name, 'exception')) AS spans_with_exception,
-        any(ResourceAttributes) AS resource
+        ${attributeCountColumns}
       FROM otel_traces
       WHERE ${window}
       GROUP BY service
       ORDER BY spans DESC
-      LIMIT ${SETUP_STATUS_SERVICE_LIMIT}
+      LIMIT ${SIGNAL_SERVICE_LIMIT}
     `);
-    const metricServices = (await listServices(ch, organizationId, range, "metrics"))
-      .filter((name) => !service || name === service);
+    const metricServices = await listServices(
+      ch,
+      organizationId,
+      range,
+      "metrics",
+      service ? { service } : { limit: SIGNAL_SERVICE_LIMIT },
+    );
     return summarizeSetupStatus({ logs, metricServices, spans });
-  });
+  }, "The setup check did not finish in time. Retry with a shorter range, or for one service.");
 }

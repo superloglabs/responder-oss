@@ -1,5 +1,5 @@
 import type { FormEvent, ReactNode } from "react";
-import { TelemetryTrialPrice } from "./telemetry-trial";
+import { TelemetryTrialPrice, telemetryTrialDays } from "./telemetry-trial";
 
 // The steps shared by the two sign-ups that end in a workspace billed per GB:
 // the MCP client's sign-in (/oauth/authorize) and the web agent sign-up
@@ -51,7 +51,7 @@ export function NameWorkspaceStep({
             type="text"
           />
         </label>
-        {error ? <p className="authError oauthError">{error}</p> : null}
+        {error ? <p className="authError oauthError" role="alert">{error}</p> : null}
         <button className="button button--primary authSubmit" disabled={isSubmitting} type="submit">
           {isSubmitting ? "Please wait…" : "Continue"}
         </button>
@@ -88,12 +88,12 @@ export function StartTrialStep({
     <>
       <div className="authIntro">
         <SignupPill tone="client">{pill}</SignupPill>
-        <h1>Start your 7-day free trial</h1>
+        <h1>Start your {telemetryTrialDays}-day free trial</h1>
         <p>Then pay only for what you send. Add a card now; you won't be charged until the trial ends.</p>
       </div>
       <div className="authForm">
         <TelemetryTrialPrice />
-        {error ? <p className="authError oauthError">{error}</p> : null}
+        {error ? <p className="authError oauthError" role="alert">{error}</p> : null}
         <button
           className="button button--primary authSubmit"
           disabled={isSubmitting}

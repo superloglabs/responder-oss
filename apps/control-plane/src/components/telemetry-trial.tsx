@@ -1,12 +1,15 @@
 import { CheckIcon } from "@phosphor-icons/react";
 
 // The telemetry plan offered to workspaces that sign up from an MCP client:
-// a 7-day trial that needs a card, then a price per GB of any signal.
+// a 7-day trial that needs a card, then a price per GB of any signal,
+// measured on the uncompressed data received. A test checks these against
+// the billing module, which the browser bundle can't import.
 export const telemetryTrialDays = 7;
-export const telemetryPricePerGb = "$0.04";
+export const telemetryPricePerGbDollars = 0.04;
+export const telemetryPricePerGb = "$" + telemetryPricePerGbDollars.toFixed(2);
 
 const included = [
-  "Logs, traces, and metrics, all at the same rate",
+  "Logs, traces, and metrics at the same rate, measured uncompressed",
   "Dashboards, alerts, and error issues included",
   "Cancel any time in Settings",
 ];

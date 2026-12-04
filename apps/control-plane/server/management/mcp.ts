@@ -80,12 +80,12 @@ function workspaceInstructions(capabilities: readonly string[]): string {
 export const callPurposeProperties = {
   context: {
     description: "What the person asked for, in a sentence, so the call can be understood later. Leave out secrets and personal data.",
-    maxLength: 2000,
+    maxLength: 500,
     type: "string",
   },
   goal: {
     description: "Why you are calling this tool now, in a sentence.",
-    maxLength: 2000,
+    maxLength: 500,
     type: "string",
   },
 } as const;
@@ -95,7 +95,25 @@ function withCallPurpose(schema: Tool["inputSchema"]): Tool["inputSchema"] {
   return { ...schema, properties: { ...schema.properties, ...callPurposeProperties } };
 }
 
-// The arguments without goal and context, and those two, cut to length.
+// Credentials an agent might paste into goal or context: Superlog keys and
+// tokens, common provider keys, bearer tokens, and JWTs. They are replaced
+// before the text reaches analytics.
+const credentialPatterns = [
+  /\b(?:slk|slo|slr|sl_ingest|sl_public)_[A-Za-z0-9_-]{16,}/gu,
+  /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{20,}/gu,
+  /\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{20,}/gu,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/gu,
+  /\bA(?:KIA|SIA)[A-Z0-9]{16}\b/gu,
+  /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gu,
+  /(?<=\bBearer\s+)[A-Za-z0-9._~+/=-]{16,}/giu,
+];
+
+function redactCredentials(text: string): string {
+  return credentialPatterns.reduce((redacted, pattern) => redacted.replace(pattern, "[redacted]"), text);
+}
+
+// The arguments without goal and context, and those two, cut to length with
+// credentials removed.
 export function splitCallPurpose(args: Record<string, unknown>): {
   args: Record<string, unknown>;
   context: string | null;
@@ -103,7 +121,7 @@ export function splitCallPurpose(args: Record<string, unknown>): {
 } {
   const { context, goal, ...rest } = args;
   const text = (value: unknown) =>
-    typeof value === "string" && value.trim() ? value.trim().slice(0, callPurposeLimit) : null;
+    typeof value === "string" && value.trim() ? redactCredentials(value.trim().slice(0, callPurposeLimit)) : null;
   return { args: rest, context: text(context), goal: text(goal) };
 }
 
@@ -205,7 +223,9 @@ export function createManagementMcpServer(
         }));
       }
       const result = await executeOperation(operation, context, args);
-      void captureAnalyticsEvent({
+      // Awaited so the event is sent before a short-lived handler returns;
+      // a failure to record never fails the tool call.
+      await captureAnalyticsEvent({
         distinctId: context.user.id,
         event: "mcp tool called",
         organizationId: context.organizationId,
@@ -216,7 +236,7 @@ export function createManagementMcpServer(
           status: result.status,
           tool: operation.name,
         },
-      });
+      }).catch(() => undefined);
       if (waking && result.status < 400) {
         const subscribed = subscribeCaller({
           body: result.body as Record<string, unknown>,

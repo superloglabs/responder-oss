@@ -14,6 +14,7 @@ function setup(overrides: Partial<McpSignupRouteDependencies> = {}) {
     billingEnabled: vi.fn(() => true),
     createCheckout: vi.fn(async () => "https://checkout.example/session"),
     createOrganization: vi.fn(async () => ({ id: organizationId })),
+    deleteOrganization: vi.fn(async () => undefined),
     getTenant: vi.fn(async () => ({
       ok: true as const,
       organizationId,
@@ -23,6 +24,7 @@ function setup(overrides: Partial<McpSignupRouteDependencies> = {}) {
     getUserId: vi.fn(async () => userId),
     grantCapability: vi.fn(async () => undefined),
     hasCapability: vi.fn(async () => true),
+    paygWorkspaces: vi.fn(async () => []),
     status: vi.fn(async () => ({ active: false, required: true, trialEndsAt: null })),
     verifyQuery: vi.fn(async (query: string) => query === oauthQuery),
     ...overrides,
@@ -114,12 +116,61 @@ describe("MCP sign-up routes", () => {
     expect(dependencies.createOrganization).not.toHaveBeenCalled();
   });
 
-  it("reports a failed grant instead of leaving the workspace half set up silently", async () => {
+  it("removes the workspace when a grant fails, so a retry starts clean", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const { post } = setup({ grantCapability: vi.fn().mockRejectedValueOnce(new Error("database down")) });
+    const { dependencies, post } = setup({ grantCapability: vi.fn().mockRejectedValueOnce(new Error("database down")) });
 
     expect((await post("/workspace", { name: "Acme", oauthQuery, slug: "acme" })).status).toBe(502);
+    expect(dependencies.deleteOrganization).toHaveBeenCalledWith(organizationId);
     consoleError.mockRestore();
+  });
+
+  it("accepts the longest name with the slug's unique suffix", async () => {
+    const { post } = setup();
+    const name = "a".repeat(100);
+    const slug = `${name}-71717171-7171-4717-8717-717171717171`;
+
+    expect((await post("/workspace", { name, oauthQuery, slug })).status).toBe(201);
+  });
+
+  it("answers 500 when creating the workspace fails without a message for the person", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const failing = setup({ createOrganization: vi.fn().mockRejectedValue(new Error("connection reset")) });
+    expect((await failing.post("/workspace", { name: "Acme", oauthQuery, slug: "acme" })).status).toBe(500);
+
+    const refused = setup({
+      createOrganization: vi.fn().mockRejectedValue({ body: { message: "Organization already exists" } }),
+    });
+    const response = await refused.post("/workspace", { name: "Acme", oauthQuery, slug: "acme" });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "Organization already exists" });
+    consoleError.mockRestore();
+  });
+
+  it("refuses another per-GB workspace while one of the person's has not started its trial", async () => {
+    const { dependencies, post } = setup({
+      paygWorkspaces: vi.fn(async () => [{ id: "81818181-8181-4818-8818-818181818181", name: "Acme" }]),
+      status: vi.fn(async () => ({ active: false, required: true, trialEndsAt: null })),
+    });
+
+    const response = await post("/workspace", { name: "Acme 2", oauthQuery, slug: "acme-2" });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "trial_not_started", workspace: { name: "Acme" } });
+    expect(dependencies.createOrganization).not.toHaveBeenCalled();
+  });
+
+  it("allows another per-GB workspace once the person's others have a plan, or when billing is off", async () => {
+    const other = [{ id: "81818181-8181-4818-8818-818181818181", name: "Acme" }];
+    const funded = setup({
+      paygWorkspaces: vi.fn(async () => other),
+      status: vi.fn(async () => ({ active: true, required: true, trialEndsAt: null })),
+    });
+    expect((await funded.post("/workspace", { name: "Acme 2", oauthQuery, slug: "acme-2" })).status).toBe(201);
+
+    const free = setup({ billingEnabled: vi.fn(() => false), paygWorkspaces: vi.fn(async () => other) });
+    expect((await free.post("/workspace", { name: "Acme 2", oauthQuery, slug: "acme-2" })).status).toBe(201);
+    expect(free.dependencies.status).not.toHaveBeenCalled();
   });
 
   it("says no trial is needed when billing is off", async () => {
@@ -158,7 +209,18 @@ describe("MCP sign-up routes", () => {
     );
   });
 
-  it("lets only owners and admins of a per-GB workspace start the trial", async () => {
+  it("lets an owner start the trial, whatever else their role lists", async () => {
+    const owner = setup({
+      getTenant: vi.fn(async () => ({
+        ok: true as const, organizationId, role: "member, owner", user: { email: "o@example.com", id: userId, name: "O" },
+      })),
+    });
+
+    expect((await owner.post("/trial", {})).status).toBe(200);
+    expect(owner.dependencies.createCheckout).toHaveBeenCalled();
+  });
+
+  it("refuses members, workspaces not billed per GB, and forged requests", async () => {
     const member = setup({
       getTenant: vi.fn(async () => ({
         ok: true as const, organizationId, role: "member", user: { email: "m@example.com", id: userId, name: "M" },
@@ -179,7 +241,38 @@ describe("MCP sign-up routes", () => {
 
     const response = await app.request("https://superlog.test/api/mcp-signup/trial");
 
-    expect(await response.json()).toEqual({ active: true, billingEnabled: true, trialEndsAt: "2026-12-11T00:00:00.000Z" });
+    expect(await response.json()).toEqual({ active: true, billingEnabled: true, canStart: true, trialEndsAt: "2026-12-11T00:00:00.000Z" });
+  });
+
+  it("says whether the viewer can start the trial", async () => {
+    const member = setup({
+      getTenant: vi.fn(async () => ({
+        ok: true as const, organizationId, role: "member", user: { email: "m@example.com", id: userId, name: "M" },
+      })),
+    });
+
+    expect(await (await member.app.request("https://superlog.test/api/mcp-signup/trial")).json()).toMatchObject({ canStart: false });
+    expect(await (await setup().app.request("https://superlog.test/api/mcp-signup/trial")).json()).toMatchObject({ canStart: true });
+  });
+
+  it("reports the trial as active when billing is off", async () => {
+    const { app, dependencies } = setup({ billingEnabled: vi.fn(() => false) });
+
+    expect(await (await app.request("https://superlog.test/api/mcp-signup/trial")).json()).toEqual({
+      active: true, billingEnabled: false, canStart: true, trialEndsAt: null,
+    });
+    expect(dependencies.status).not.toHaveBeenCalled();
+  });
+
+  it("answers 502 when billing can't be read", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { app } = setup({ status: vi.fn().mockRejectedValue(new Error("Autumn down")) });
+
+    const response = await app.request("https://superlog.test/api/mcp-signup/trial");
+
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: "Unable to load billing" });
+    consoleError.mockRestore();
   });
 
   it("hides the trial from workspaces that are not billed per GB", async () => {

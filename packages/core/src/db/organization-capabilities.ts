@@ -1,4 +1,5 @@
 import { and, eq, inArray } from "drizzle-orm";
+import { member, organization } from "./auth-schema.js";
 import { getDatabase } from "./client.js";
 import {
   organizationCapabilities,
@@ -143,4 +144,27 @@ export async function listEnabledOrganizationCapabilities(
       ),
     );
   return rows.map((row) => row.capability);
+}
+
+// The organizations a person belongs to that have a capability turned on.
+export async function listMemberOrganizationsWithCapability(
+  userId: string,
+  capability: OrganizationCapability,
+): Promise<Array<{ id: string; name: string }>> {
+  return getDatabase()
+    .select({ id: organization.id, name: organization.name })
+    .from(member)
+    .innerJoin(organization, eq(organization.id, member.organizationId))
+    .innerJoin(organizationCapabilities, and(
+      eq(organizationCapabilities.organizationId, member.organizationId),
+      eq(organizationCapabilities.capability, capability),
+      eq(organizationCapabilities.enabled, true),
+    ))
+    .where(eq(member.userId, userId));
+}
+
+// Removes an organization created moments ago whose setup failed. It holds
+// only its member and capability rows, which its foreign keys delete with it.
+export async function deleteNewOrganization(organizationId: string): Promise<void> {
+  await getDatabase().delete(organization).where(eq(organization.id, organizationId));
 }

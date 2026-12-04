@@ -820,7 +820,12 @@ async function shutdown(signal: string): Promise<void> {
   await renderTelemetryPass;
   await postHogTelemetryPass;
   // Bytes the passes counted are written before the worker exits.
-  await flushTelemetryUsage().catch(() => undefined);
+  await flushTelemetryUsage().catch((error: unknown) => {
+    console.error(JSON.stringify({
+      errorMessage: error instanceof Error ? error.message : String(error),
+      event: "telemetry_usage_shutdown_flush_failed",
+    }));
+  });
   await telemetryUsageBillingPass;
   await syntheticChecks.stop();
   console.log(JSON.stringify({ event: "worker_stopping", signal }));

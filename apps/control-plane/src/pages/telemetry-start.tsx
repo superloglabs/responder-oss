@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { authClient } from "../auth-client";
 import { AuthFrame, SignIn } from "../components/auth-gate";
 import { CopyPromptButton } from "../components/copy-prompt-button";
@@ -18,6 +18,7 @@ import {
   type AgentSetupSummary,
 } from "../agent-setup";
 import { oauthErrorMessage, trialStartedOnReturn } from "../oauth-authorization";
+import { startStepFromUrl, startStepSearch, type StartStep } from "../telemetry-start-state";
 import { useDocumentTitle } from "../use-document-title";
 
 // The web agent sign-up: create an account, name a new workspace, start its
@@ -25,18 +26,13 @@ import { useDocumentTitle } from "../use-document-title";
 // new ingest key. The agent then follows this cell's /setup.md. The
 // workspace is the same one an MCP client's sign-in creates.
 
-type StartStep = "name" | "trial" | "prompt";
-
-// The prompt step survives a reload: checkout returns with trial=started, and
-// the page marks the URL itself when it gets there without checkout.
-function returnsToPrompt(search: string): boolean {
-  return trialStartedOnReturn(search) || new URLSearchParams(search).get("step") === "prompt";
-}
-
-function markPromptStep(): void {
+// The trial and prompt steps survive a reload: the page marks its step in the
+// URL, and checkout returns with trial=started.
+function markStep(step: StartStep, billingEnabled: boolean): void {
   const url = new URL(window.location.href);
-  if (returnsToPrompt(url.search)) return;
-  url.search = "?step=prompt";
+  const search = startStepSearch(step, billingEnabled);
+  if (url.search === search || new URLSearchParams(url.search).get("trial") === "started") return;
+  url.search = search;
   window.history.replaceState(window.history.state, "", url);
 }
 
@@ -58,13 +54,15 @@ async function setActiveWorkspace(organizationId: string): Promise<void> {
 
 function Start({ activeOrganizationId, email }: { activeOrganizationId: string | null; email: string }) {
   const organizations = authClient.useListOrganizations();
-  const [step, setStep] = useState<StartStep>(() =>
-    returnsToPrompt(window.location.search) && activeOrganizationId ? "prompt" : "name",
-  );
-  const [organizationId, setOrganizationId] = useState<string | null>(() =>
-    returnsToPrompt(window.location.search) ? activeOrganizationId : null,
-  );
-  const [billingEnabled, setBillingEnabled] = useState(true);
+  const [resumed] = useState(() => startStepFromUrl(window.location.search, activeOrganizationId));
+  const [step, setStep] = useState<StartStep>(resumed.step);
+  const [organizationId, setOrganizationId] = useState<string | null>(resumed.organizationId);
+  const [billingEnabled, setBillingEnabled] = useState(resumed.billingEnabled);
+  // The workspace this page created, so a retry after a later failure doesn't
+  // create another one.
+  const created = useRef<{ id: string; trialRequired: boolean } | null>(null);
+  // StrictMode runs the effect twice; one key request at a time.
+  const creatingKey = useRef(false);
   const [token, setToken] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -72,27 +70,30 @@ function Start({ activeOrganizationId, email }: { activeOrganizationId: string |
     (organizations.data ?? []).find((workspace) => workspace.id === organizationId)?.name ?? "your workspace";
 
   async function createKey(id: string) {
+    if (creatingKey.current) return;
+    creatingKey.current = true;
     setError(null);
     setIsSubmitting(true);
     try {
-      const created = await createIngestKey({ name: agentSetupKeyName });
+      const key = await createIngestKey({ name: agentSetupKeyName });
       sessionStorage.setItem(shownKeyStorageKey(id), "1");
-      setToken(created.token);
+      setToken(key.token);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not create the ingest key");
     } finally {
+      creatingKey.current = false;
       setIsSubmitting(false);
     }
   }
 
-  // Arriving at the prompt creates its key, unless this browser already
+  // Arriving at the prompt creates its key, unless this tab already
   // showed one for the workspace.
   useEffect(() => {
+    if (step !== "name") markStep(step, billingEnabled);
     if (step !== "prompt" || !organizationId || token) return;
-    markPromptStep();
     if (sessionStorage.getItem(shownKeyStorageKey(organizationId))) return;
     void Promise.resolve().then(() => createKey(organizationId));
-  }, [step, organizationId, token]);
+  }, [step, organizationId, token, billingEnabled]);
 
   async function createWorkspace(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -105,15 +106,18 @@ function Start({ activeOrganizationId, email }: { activeOrganizationId: string |
     }
     setIsSubmitting(true);
     try {
-      const created = (await postSignupJson("/api/mcp-signup/workspace", { flow: "web", name, slug })) as {
-        id?: unknown;
-        trialRequired?: unknown;
-      } | null;
-      if (typeof created?.id !== "string") throw new Error("Could not create the workspace");
-      await setActiveWorkspace(created.id);
+      if (!created.current) {
+        const response = (await postSignupJson("/api/mcp-signup/workspace", { flow: "web", name, slug })) as {
+          id?: unknown;
+          trialRequired?: unknown;
+        } | null;
+        if (typeof response?.id !== "string") throw new Error("Could not create the workspace");
+        created.current = { id: response.id, trialRequired: response.trialRequired !== false };
+      }
+      const { id, trialRequired } = created.current;
+      await setActiveWorkspace(id);
       await organizations.refetch();
-      setOrganizationId(created.id);
-      const trialRequired = created.trialRequired !== false;
+      setOrganizationId(id);
       setBillingEnabled(trialRequired);
       setStep(trialRequired ? "trial" : "prompt");
     } catch (cause) {
@@ -251,6 +255,9 @@ function AgentSession({
     trialStartedOnReturn(window.location.search) && activeOrganizationId ? "approve" : null,
   );
   const [selected, setSelected] = useState<string | null>(activeOrganizationId);
+  // The workspace this page created, so a retry after a later failure doesn't
+  // create another one.
+  const createdWorkspace = useRef<{ id: string; trialRequired: boolean } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -299,15 +306,19 @@ function AgentSession({
     }
     setIsSubmitting(true);
     try {
-      const created = (await postSignupJson("/api/mcp-signup/workspace", { flow: "web", name, slug })) as {
-        id?: unknown;
-        trialRequired?: unknown;
-      } | null;
-      if (typeof created?.id !== "string") throw new Error("Could not create the workspace");
-      await setActiveWorkspace(created.id);
+      if (!createdWorkspace.current) {
+        const response = (await postSignupJson("/api/mcp-signup/workspace", { flow: "web", name, slug })) as {
+          id?: unknown;
+          trialRequired?: unknown;
+        } | null;
+        if (typeof response?.id !== "string") throw new Error("Could not create the workspace");
+        createdWorkspace.current = { id: response.id, trialRequired: response.trialRequired !== false };
+      }
+      const { id, trialRequired } = createdWorkspace.current;
+      await setActiveWorkspace(id);
       await organizations.refetch();
-      setSelected(created.id);
-      setStep(created.trialRequired !== false ? "trial" : "approve");
+      setSelected(id);
+      setStep(trialRequired ? "trial" : "approve");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not create the workspace");
     } finally {
@@ -503,7 +514,7 @@ function AgentSession({
 // creation, which the sign-in form reads from ?signup.
 function startOnAccountCreation(): void {
   const url = new URL(window.location.href);
-  if (url.searchParams.has("signup") || returnsToPrompt(url.search)) return;
+  if (url.searchParams.has("signup") || url.searchParams.has("step") || trialStartedOnReturn(url.search)) return;
   url.searchParams.set("signup", "");
   window.history.replaceState(window.history.state, "", url);
 }

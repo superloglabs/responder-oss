@@ -85,14 +85,18 @@ export function TelemetryTrialPage() {
             </section>
             <TelemetryTrialPrice />
             {error ? <p className="authError" role="alert">{error}</p> : null}
-            <button
-              className="button button--primary telemetryTrial__start"
-              disabled={isSubmitting}
-              onClick={() => void startTrial()}
-              type="button"
-            >
-              {isSubmitting ? "Opening checkout…" : "Add card and start trial"}
-            </button>
+            {state.kind === "needs-trial" && !state.canStart ? (
+              <p>Ask a workspace owner or admin to start the trial.</p>
+            ) : (
+              <button
+                className="button button--primary telemetryTrial__start"
+                disabled={isSubmitting}
+                onClick={() => void startTrial()}
+                type="button"
+              >
+                {isSubmitting ? "Opening checkout…" : "Add card and start trial"}
+              </button>
+            )}
           </>
         )}
       </div>

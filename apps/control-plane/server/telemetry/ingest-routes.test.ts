@@ -417,11 +417,11 @@ describe("ingest for a workspace billed per GB", () => {
   it("counts nothing the collector refused, or for a workspace that is not metered", async () => {
     const refused = billing();
     const rejected = routes({ billing: refused, forward: vi.fn(async () => new Response("bad", { status: 400 })) });
-    await send(rejected.app, "/v1/logs");
+    expect((await send(rejected.app, "/v1/logs")).status).toBe(400);
     expect(refused.record).not.toHaveBeenCalled();
 
     const free = billing({ metered: false });
-    await send(routes({ billing: free }).app, "/v1/logs");
+    expect((await send(routes({ billing: free }).app, "/v1/logs")).status).toBe(200);
     expect(free.record).not.toHaveBeenCalled();
   });
 
@@ -440,6 +440,34 @@ describe("ingest for a workspace billed per GB", () => {
     expect(drain.status).toBe(402);
     expect(dependencies.forward).not.toHaveBeenCalled();
     expect(meter.record).not.toHaveBeenCalled();
+  });
+
+  it("counts a gzip body that decompresses past 16 MiB", async () => {
+    const meter = billing();
+    const { app } = routes({ billing: meter });
+    const size = 17 * 1024 * 1024;
+
+    const response = await app.request("/v1/logs", {
+      body: gzipSync(new Uint8Array(size)),
+      headers: { authorization: `Bearer ${token}`, "content-encoding": "gzip", "content-type": "application/x-protobuf" },
+      method: "POST",
+    });
+
+    expect(response.status).toBe(200);
+    expect(meter.record).toHaveBeenCalledWith(organizationId, "logs", size);
+  });
+
+  it("lets telemetry through when the billing check fails", async () => {
+    const meter = { ...billing(), allowed: vi.fn(async () => { throw new Error("database down"); }) };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { app, dependencies } = routes({ billing: meter });
+
+    expect((await send(app, "/v1/logs")).status).toBe(200);
+    const drain = await app.request("/vercel/logs", { body: "[]", headers: { "x-api-key": token }, method: "POST" });
+    expect(drain.status).toBe(200);
+    expect(dependencies.forward).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("telemetry_billing_check_failed"));
+    warn.mockRestore();
   });
 
   it("counts the converted OTLP of a Vercel drain", async () => {

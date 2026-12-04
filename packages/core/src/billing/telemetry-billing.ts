@@ -32,6 +32,9 @@ export type TelemetryBillingStatus = {
 };
 
 type Cached = { expires: number; value: boolean };
+// A loaded answer, with how long to keep it when that differs from the
+// cache's own rule.
+type Loaded = boolean | { ttlMs: number; value: boolean };
 const cacheLimit = 10_000;
 
 function cachedCheck(ttl: (value: boolean) => number) {
@@ -42,15 +45,16 @@ function cachedCheck(ttl: (value: boolean) => number) {
       if (organizationId) entries.delete(organizationId);
       else entries.clear();
     },
-    get: (organizationId: string, load: () => Promise<boolean>, now = Date.now()): Promise<boolean> => {
+    get: (organizationId: string, load: () => Promise<Loaded>, now = Date.now()): Promise<boolean> => {
       const cached = entries.get(organizationId);
       if (cached && cached.expires > now) return Promise.resolve(cached.value);
       const running = pending.get(organizationId);
       if (running) return running;
       const lookup = load()
-        .then((value) => {
+        .then((loaded) => {
+          const { ttlMs, value } = typeof loaded === "boolean" ? { ttlMs: ttl(loaded), value: loaded } : loaded;
           if (entries.size >= cacheLimit) entries.clear();
-          entries.set(organizationId, { expires: Date.now() + ttl(value), value });
+          entries.set(organizationId, { expires: Date.now() + ttlMs, value });
           return value;
         })
         .finally(() => pending.delete(organizationId));
@@ -65,7 +69,9 @@ function cachedCheck(ttl: (value: boolean) => number) {
 const meteredCache = cachedCheck(() => 60_000);
 // A workspace that just started its trial waits at most 15 seconds before
 // ingest accepts it; one that is allowed is checked again every 5 minutes.
-const allowedCache = cachedCheck((allowed) => (allowed ? 5 * 60_000 : 15_000));
+// An answer given because billing could not be read is kept only briefly.
+const shortTtlMs = 15_000;
+const allowedCache = cachedCheck((allowed) => (allowed ? 5 * 60_000 : shortTtlMs));
 
 // Whether ingest meters the workspace's telemetry. Cached, since ingest asks
 // on every request.
@@ -106,13 +112,14 @@ export async function telemetryBillingStatus(organizationId: string): Promise<Te
   };
 }
 
-// Whether ingest accepts the workspace's telemetry. A billing error lets it
-// through: losing a customer's data is worse than a few unbilled minutes.
+// Whether ingest accepts the workspace's telemetry. A billing or capability
+// lookup error lets it through: losing a customer's data is worse than a few
+// unbilled minutes. That answer is checked again within 15 seconds.
 export function telemetryIngestAllowed(organizationId: string): Promise<boolean> {
   if (!billingIsEnabled()) return Promise.resolve(true);
   return allowedCache.get(organizationId, async () => {
-    if (!(await telemetryIsMetered(organizationId))) return true;
     try {
+      if (!(await telemetryIsMetered(organizationId))) return true;
       return (await telemetryBillingStatus(organizationId)).active;
     } catch (error) {
       console.warn(JSON.stringify({
@@ -120,7 +127,7 @@ export function telemetryIngestAllowed(organizationId: string): Promise<boolean>
         event: "telemetry_billing_check_failed",
         organizationId,
       }));
-      return true;
+      return { ttlMs: shortTtlMs, value: true };
     }
   });
 }
@@ -174,7 +181,7 @@ export type TelemetryUsageReportDependencies = {
   track: (report: TelemetryUsageReport, gb: number) => Promise<void>;
 };
 
-const defaultReportDependencies: TelemetryUsageReportDependencies = {
+export const telemetryUsageReportDefaults: TelemetryUsageReportDependencies = {
   claim: claimUnreportedTelemetryUsage,
   complete: completeTelemetryUsageReport,
   now: () => new Date(),
@@ -201,20 +208,26 @@ const defaultReportDependencies: TelemetryUsageReportDependencies = {
 const settleMs = 65 * 60_000;
 // A claim not finished in this long was cut off and is claimed again.
 const staleClaimMs = 10 * 60_000;
+// A row is retried with the same idempotency key for at most this long after
+// it can first be reported, so every retry falls inside Autumn's idempotency
+// window. Rows still unreported after that stay in telemetry_usage for
+// reconciliation rather than risk a duplicate charge.
+const retryWindowMs = 23 * 60 * 60_000;
 const reportBatch = 200;
 
 // Reports metered telemetry to billing: each hourly row's bytes not yet
 // reported, as GB. Reports that fail are released and retried by a later pass
-// with the same amount and key.
+// with the same amount and key, for up to 23 hours.
 export async function reportTelemetryUsage(
-  dependencies: TelemetryUsageReportDependencies = defaultReportDependencies,
+  dependencies: TelemetryUsageReportDependencies = telemetryUsageReportDefaults,
 ): Promise<{ failed: number; reported: number }> {
   if (!billingIsEnabled()) return { failed: 0, reported: 0 };
   const settledBefore = new Date(dependencies.now().getTime() - settleMs);
+  const notBefore = new Date(settledBefore.getTime() - retryWindowMs);
   let failed = 0;
   let reported = 0;
   for (;;) {
-    const reports = await dependencies.claim({ limit: reportBatch, settledBefore, staleMs: staleClaimMs });
+    const reports = await dependencies.claim({ limit: reportBatch, notBefore, settledBefore, staleMs: staleClaimMs });
     for (const report of reports) {
       const bytes = report.reportingBytes - report.reportedBytes;
       try {
@@ -229,7 +242,7 @@ export async function reportTelemetryUsage(
           organizationId: report.organizationId,
           usageId: report.id,
         }));
-        await dependencies.release(report.id).catch(() => undefined);
+        await dependencies.release(report.id, report.claimedAt).catch(() => undefined);
       }
     }
     // A failed report is released for the next pass, not this one.

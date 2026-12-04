@@ -5,7 +5,7 @@ export type TelemetryTrialState =
   | { kind: "loading" }
   | { kind: "error"; message: string }
   | { kind: "not-billed" }
-  | { kind: "needs-trial" }
+  | { canStart: boolean; kind: "needs-trial" }
   | { kind: "active"; trialEndsAt: string | null };
 
 export function telemetryTrialState(
@@ -17,12 +17,14 @@ export function telemetryTrialState(
     const error = (response.body as { error?: unknown } | null)?.error;
     return { kind: "error", message: typeof error === "string" ? error : "Unable to load billing" };
   }
-  const body = response.body as { active?: unknown; trialEndsAt?: unknown } | null;
+  const body = response.body as { active?: unknown; canStart?: unknown; trialEndsAt?: unknown } | null;
   // Checkout returns before its webhook may have reached billing.
   if (body?.active === true || new URLSearchParams(search).get("status") === "started") {
     return { kind: "active", trialEndsAt: typeof body?.trialEndsAt === "string" ? body.trialEndsAt : null };
   }
-  return { kind: "needs-trial" };
+  // Only owners and admins can start it; older answers without the flag
+  // keep showing the button, and the server refuses others.
+  return { canStart: body?.canStart !== false, kind: "needs-trial" };
 }
 
 export function trialEndsLabel(trialEndsAt: string | null): string {

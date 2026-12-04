@@ -97,6 +97,8 @@ export function mcpSetupPrompt(clientName: string | null): string {
 
 // The client's name in copy, for clients that registered none.
 export function mcpClientLabel(clientName: string | null): string {
-  if (clientName && claudeCodeClient.test(clientName.trim())) return "Claude Code";
+  if (clientName && (claudeCodeClient.test(clientName.trim()) || /\(claude code\)$/iu.test(clientName.trim()))) {
+    return "Claude Code";
+  }
   return clientName && clientName !== "An MCP client" ? clientName : "your agent";
 }

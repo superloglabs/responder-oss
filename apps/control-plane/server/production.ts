@@ -98,7 +98,12 @@ async function shutdown(signal: NodeJS.Signals) {
       process.exitCode = 1;
     });
     // Bytes counted for workspaces billed per GB are written before exit.
-    await flushTelemetryUsage().catch(() => undefined);
+    await flushTelemetryUsage().catch((error: unknown) => {
+      console.error(JSON.stringify({
+        errorMessage: error instanceof Error ? error.message : String(error),
+        event: "telemetry_usage_shutdown_flush_failed",
+      }));
+    });
     await flushServerMonitoring();
   });
 }

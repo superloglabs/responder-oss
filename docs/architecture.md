@@ -232,7 +232,7 @@ types. `drizzle/` contains the ordered schema history.
   Checkout returns to `/telemetry/start?trial=started`. The prompt holds a new
   ingest key ("Coding agent setup"), this cell's OTLP settings, `/setup.md`,
   and the command that connects the MCP for dashboards and alerts. The key is
-  shown once: a reload in the same browser offers "Create a new key" instead
+  shown once: a reload in the same tab offers "Create a new key" instead
   of making one silently.
 - A coding agent with no key and no MCP gets its keys through the browser,
   like a device sign-in (`/api/agent-setup`, table
@@ -331,24 +331,34 @@ holds the plan and the checks.
 - Until the plan is active (trialing or paid), ingest answers `402` with code
   `telemetry_trial_required` and the cell's `/telemetry/trial` page, and
   `create_ingest_key` and `list_ingest_keys` refuse with `403` and the same
-  code. Pulled sources (Google Cloud, Railway, Render, PostHog) are not sent
-  and keep their cursors. Ingest caches the answer for 5 minutes once
-  allowed and 15 seconds while refused. If billing cannot be read, ingest
-  accepts the telemetry.
+  code (`503` `billing_unavailable` when billing can't be read). Pulled
+  sources (Google Cloud, Railway, Render, PostHog) are not sent and keep their
+  cursors. Records for such a workspace in Superlog's shared CloudWatch Logs
+  stream are dropped and the batch is acknowledged: the stream carries other
+  workspaces' logs too, and a retryable answer would resend all of them.
+  Ingest caches the answer for 5 minutes once allowed and 15 seconds while
+  refused. If billing or the capability lookup fails, ingest accepts the
+  telemetry and checks again within 15 seconds.
 - A GB is 10^9 bytes of the uncompressed OTLP payload the collector accepted,
   of any signal: the decompressed body of an OTLP request, and the converted
   OTLP of Vercel drains, AWS Firehose, CloudWatch Logs subscriptions, and
   pulled sources. Refused and rejected payloads are not counted.
 - Each process adds up bytes in memory by workspace, signal, and hour, and
   every 15 seconds adds them to `telemetry_usage` (one row per workspace,
-  signal, and hour). A failed write keeps its counts for the next one, and
-  shutdown writes what is left.
+  signal, and hour). A failed write keeps its counts for the next one. Writes
+  run one after another, and shutdown retries the last write three times,
+  then logs `telemetry_usage_shutdown_flush_failed` with what it could not
+  write.
 - Every 5 minutes the worker reports rows whose hour ended more than 5
   minutes ago: the bytes past `reported_bytes`, as GB. A claim fixes the
   total in `reporting_bytes`, and the report's idempotency key is the row ID
   with that total, so a report that fails or is cut off is resent with the
-  same amount and key. Bytes that arrive after a report are reported by the
-  next pass.
+  same amount and key. A failed report releases only its own claim. Rows are
+  retried for 23 hours after they can first be reported, inside Autumn's
+  idempotency window; rows still unreported after that stay in
+  `telemetry_usage` for reconciliation instead of being sent again. Bytes
+  that arrive after a report are reported by the next pass. Rows are kept
+  after they are reported.
 
 ### Usage balances
 

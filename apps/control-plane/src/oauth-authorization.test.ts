@@ -85,6 +85,7 @@ describe("MCP sign-up helpers", () => {
   it("names the client in copy", () => {
     expect(mcpClientLabel("Codex")).toBe("Codex");
     expect(mcpClientLabel("Claude Code (superlog-local)")).toBe("Claude Code");
+    expect(mcpClientLabel("claude-code (Claude Code)")).toBe("Claude Code");
     expect(mcpClientLabel("An MCP client")).toBe("your agent");
     expect(mcpClientLabel(null)).toBe("your agent");
   });

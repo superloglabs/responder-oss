@@ -20,7 +20,7 @@ function hourOf(date: Date): Date {
 
 export class TelemetryUsageMeter {
   private counts = new Map<string, TelemetryUsageIncrement>();
-  private flushing: Promise<void> | null = null;
+  private flushing: Promise<boolean> | null = null;
   private timer: NodeJS.Timeout | null = null;
 
   constructor(
@@ -45,12 +45,16 @@ export class TelemetryUsageMeter {
     return [...this.counts.values()].map((count) => ({ ...count }));
   }
 
-  // Writes the counts so far. One flush runs at a time.
-  flush(): Promise<void> {
-    this.flushing ??= this.write().finally(() => {
-      this.flushing = null;
+  // Writes the counts pending when it runs. Flushes run one after another,
+  // so a flush called during a write also writes what arrived meanwhile.
+  // Resolves to false when the write failed and the counts were kept.
+  flush(): Promise<boolean> {
+    const next = (this.flushing ?? Promise.resolve(true)).then(() => this.write());
+    this.flushing = next;
+    void next.finally(() => {
+      if (this.flushing === next) this.flushing = null;
     });
-    return this.flushing;
+    return next;
   }
 
   stop(): void {
@@ -64,12 +68,13 @@ export class TelemetryUsageMeter {
     this.timer.unref?.();
   }
 
-  private async write(): Promise<void> {
-    if (this.counts.size === 0) return;
+  private async write(): Promise<boolean> {
+    if (this.counts.size === 0) return true;
     const batch = [...this.counts.values()];
     this.counts = new Map();
     try {
       await this.dependencies.write(batch);
+      return true;
     } catch (error) {
       // Put the counts back, adding to what arrived meanwhile.
       for (const count of batch) {
@@ -83,6 +88,7 @@ export class TelemetryUsageMeter {
         event: "telemetry_usage_flush_failed",
         rows: batch.length,
       }));
+      return false;
     }
   }
 }
@@ -100,8 +106,18 @@ export async function recordTelemetryUsage(
   meter.add(organizationId, signal, bytes);
 }
 
-// Writes pending counts, for a process that is shutting down.
-export async function flushTelemetryUsage(meter: TelemetryUsageMeter = telemetryUsageMeter): Promise<void> {
+// Writes pending counts, for a process that is shutting down. A failed write
+// is retried a few times; if the counts still can't be written, it rejects so
+// the caller can log the bytes that will go unbilled.
+export async function flushTelemetryUsage(
+  meter: TelemetryUsageMeter = telemetryUsageMeter,
+  { attempts = 3, delayMs = 1_000 }: { attempts?: number; delayMs?: number } = {},
+): Promise<void> {
   meter.stop();
-  await meter.flush();
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    if ((await meter.flush()) && meter.pending().length === 0) return;
+    if (attempt < attempts && delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+  const bytes = meter.pending().reduce((total, count) => total + count.bytes, 0);
+  throw new Error(`Telemetry usage was not written: ${bytes} bytes in ${meter.pending().length} rows`);
 }

@@ -5,7 +5,7 @@ vi.mock("../billing/telemetry-billing.js", () => ({
 }));
 vi.mock("../db/telemetry-usage.js", () => ({ addTelemetryUsage: vi.fn() }));
 
-const { TelemetryUsageMeter, recordTelemetryUsage } = await import("./usage-meter.js");
+const { TelemetryUsageMeter, flushTelemetryUsage, recordTelemetryUsage } = await import("./usage-meter.js");
 
 describe("telemetry usage meter", () => {
   let now = new Date("2026-12-04T09:15:00.000Z");
@@ -18,6 +18,7 @@ describe("telemetry usage meter", () => {
   }
 
   afterEach(() => {
+    vi.restoreAllMocks();
     for (const created of meters.splice(0)) created.stop();
     now = new Date("2026-12-04T09:15:00.000Z");
   });
@@ -60,6 +61,48 @@ describe("telemetry usage meter", () => {
     expect(write).toHaveBeenLastCalledWith([
       { bytes: 42, hour: new Date("2026-12-04T09:00:00.000Z"), organizationId: "org-1", signal: "metrics" },
     ]);
+  });
+
+  it("writes counts added while a write is running when flushed again", async () => {
+    let release = () => undefined as void;
+    const write = vi.fn<(increments: unknown[]) => Promise<void>>()
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }))
+      .mockResolvedValue(undefined);
+    const { meter: usage } = meter(write);
+    usage.add("org-1", "logs", 10);
+    const first = usage.flush();
+    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    usage.add("org-1", "logs", 5);
+    const second = usage.flush();
+    release();
+    await Promise.all([first, second]);
+
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(write.mock.calls[1]![0]).toEqual([
+      { bytes: 5, hour: new Date("2026-12-04T09:00:00.000Z"), organizationId: "org-1", signal: "logs" },
+    ]);
+    expect(usage.pending()).toEqual([]);
+  });
+
+  it("retries the shutdown flush and rejects when the counts still can't be written", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const write = vi.fn().mockRejectedValue(new Error("database down"));
+    const { meter: usage } = meter(write);
+    usage.add("org-1", "logs", 10);
+
+    await expect(flushTelemetryUsage(usage, { attempts: 3, delayMs: 0 })).rejects.toThrow(/not written/u);
+    expect(write).toHaveBeenCalledTimes(3);
+    expect(usage.pending()).toHaveLength(1);
+  });
+
+  it("succeeds on a later shutdown attempt", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const write = vi.fn().mockRejectedValueOnce(new Error("database down")).mockResolvedValue(undefined);
+    const { meter: usage } = meter(write);
+    usage.add("org-1", "logs", 10);
+
+    await flushTelemetryUsage(usage, { attempts: 3, delayMs: 0 });
+    expect(usage.pending()).toEqual([]);
   });
 
   it("records only workspaces billed per GB", async () => {

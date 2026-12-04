@@ -17,6 +17,7 @@ describe.skipIf(!testUrl)("telemetry usage (PostgreSQL)", () => {
   const organizationId = randomUUID();
   const hour = new Date("2026-12-04T09:00:00.000Z");
   const settledBefore = new Date("2026-12-04T11:00:00.000Z");
+  const notBefore = new Date("2026-12-03T12:00:00.000Z");
 
   beforeAll(async () => {
     vi.stubEnv("DATABASE_URL", testUrl!);
@@ -41,12 +42,12 @@ describe.skipIf(!testUrl)("telemetry usage (PostgreSQL)", () => {
   });
 
   it("claims a settled row once, reports its total, and picks up bytes that arrive later", async () => {
-    const first = await claimUnreportedTelemetryUsage({ limit: 10, settledBefore, staleMs: 600_000 });
+    const first = await claimUnreportedTelemetryUsage({ limit: 10, notBefore, settledBefore, staleMs: 600_000 });
     const logs = first.find((row) => row.organizationId === organizationId && row.signal === "logs")!;
     expect(logs).toMatchObject({ reportedBytes: 0, reportingBytes: 150 });
 
     // Claimed rows are not claimed again while their report runs.
-    expect((await claimUnreportedTelemetryUsage({ limit: 10, settledBefore, staleMs: 600_000 }))
+    expect((await claimUnreportedTelemetryUsage({ limit: 10, notBefore, settledBefore, staleMs: 600_000 }))
       .filter((row) => row.organizationId === organizationId)).toEqual([]);
 
     await addTelemetryUsage([{ bytes: 25, hour, organizationId, signal: "logs" }]);
@@ -54,21 +55,46 @@ describe.skipIf(!testUrl)("telemetry usage (PostgreSQL)", () => {
     const traces = first.find((row) => row.organizationId === organizationId && row.signal === "traces")!;
     await completeTelemetryUsageReport(traces.id, traces.reportingBytes);
 
-    const next = (await claimUnreportedTelemetryUsage({ limit: 10, settledBefore, staleMs: 600_000 }))
+    const next = (await claimUnreportedTelemetryUsage({ limit: 10, notBefore, settledBefore, staleMs: 600_000 }))
       .filter((row) => row.organizationId === organizationId);
     expect(next).toEqual([expect.objectContaining({ id: logs.id, reportedBytes: 150, reportingBytes: 175 })]);
   });
 
   it("keeps a failed report's total, so the retry reports the same amount", async () => {
-    const [claimed] = (await claimUnreportedTelemetryUsage({ limit: 10, settledBefore, staleMs: 0 }))
+    const [claimed] = (await claimUnreportedTelemetryUsage({ limit: 10, notBefore, settledBefore, staleMs: 0 }))
       .filter((row) => row.organizationId === organizationId);
     expect(claimed).toMatchObject({ reportingBytes: 175 });
 
     await addTelemetryUsage([{ bytes: 5, hour, organizationId, signal: "logs" }]);
-    await releaseTelemetryUsageReport(claimed!.id);
-    const [retry] = (await claimUnreportedTelemetryUsage({ limit: 10, settledBefore, staleMs: 600_000 }))
+    await releaseTelemetryUsageReport(claimed!.id, claimed!.claimedAt);
+    const [retry] = (await claimUnreportedTelemetryUsage({ limit: 10, notBefore, settledBefore, staleMs: 600_000 }))
       .filter((row) => row.organizationId === organizationId);
     expect(retry).toMatchObject({ id: claimed!.id, reportedBytes: 150, reportingBytes: 175 });
+  });
+
+  it("doesn't let a stale claim release the claim that replaced it", async () => {
+    const [stale] = (await claimUnreportedTelemetryUsage({ limit: 10, notBefore, settledBefore, staleMs: 0 }))
+      .filter((row) => row.organizationId === organizationId);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const [current] = (await claimUnreportedTelemetryUsage({ limit: 10, notBefore, settledBefore, staleMs: 0 }))
+      .filter((row) => row.organizationId === organizationId);
+    expect(current!.claimedAt.getTime()).toBeGreaterThan(stale!.claimedAt.getTime());
+
+    await releaseTelemetryUsageReport(stale!.id, stale!.claimedAt);
+    expect((await claimUnreportedTelemetryUsage({ limit: 10, notBefore, settledBefore, staleMs: 600_000 }))
+      .filter((row) => row.organizationId === organizationId)).toEqual([]);
+
+    await releaseTelemetryUsageReport(current!.id, current!.claimedAt);
+    expect((await claimUnreportedTelemetryUsage({ limit: 10, notBefore, settledBefore, staleMs: 600_000 }))
+      .filter((row) => row.organizationId === organizationId)).toHaveLength(1);
+  });
+
+  it("stops claiming rows past the retry window", async () => {
+    const old = new Date("2026-12-02T09:00:00.000Z");
+    await addTelemetryUsage([{ bytes: 3, hour: old, organizationId, signal: "metrics" }]);
+
+    const claimed = await claimUnreportedTelemetryUsage({ limit: 10, notBefore, settledBefore, staleMs: 600_000 });
+    expect(claimed.filter((row) => row.organizationId === organizationId && row.hour.getTime() === old.getTime())).toEqual([]);
   });
 
   it("leaves the current hour for later", async () => {
@@ -77,6 +103,7 @@ describe.skipIf(!testUrl)("telemetry usage (PostgreSQL)", () => {
 
     const claimed = await claimUnreportedTelemetryUsage({
       limit: 10,
+      notBefore,
       settledBefore: new Date("2026-12-04T10:00:00.000Z"),
       staleMs: 600_000,
     });

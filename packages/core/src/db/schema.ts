@@ -1047,7 +1047,10 @@ export const agentSetupSessions = pgTable(
 // uncompressed OTLP bytes Superlog accepted. Ingest adds to `bytes`; the
 // worker reports what is past `reported_bytes` to billing. While a report is
 // in flight, `reporting_bytes` holds the total it reports, so a report cut
-// off midway is resent with the same idempotency key.
+// off midway is resent with the same idempotency key. Rows are kept after
+// they are reported, as the record of what each workspace was billed for and
+// to reconcile rows left unreported after the retry window; that is at most
+// three rows per workspace an hour.
 export const telemetryUsage = pgTable(
   "telemetry_usage",
   {

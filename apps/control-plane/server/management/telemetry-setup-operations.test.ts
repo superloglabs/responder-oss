@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { managementMcpRoutes, setupPromptText, splitCallPurpose } from "./mcp.js";
+import { callPurposeProperties, managementMcpRoutes, setupPromptText, splitCallPurpose } from "./mcp.js";
 import { setupCheckProblems } from "./telemetry-setup-operations.js";
 
 const organizationId = "15151515-1515-4515-8515-151515151515";
@@ -239,6 +239,24 @@ describe("telemetry setup operations", () => {
     expect(mocks.status).not.toHaveBeenCalled();
   });
 
+  it("records the call before answering", async () => {
+    let finished = false;
+    mocks.analytics.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      finished = true;
+    });
+
+    await callTool("get_telemetry_setup_guide", { goal: "Read the setup steps" });
+
+    expect(finished).toBe(true);
+  });
+
+  it("answers even when recording the call fails", async () => {
+    mocks.analytics.mockRejectedValueOnce(new Error("analytics down"));
+
+    expect((await callTool("get_telemetry_setup_guide", { goal: "Read the setup steps" })).isError).toBeFalsy();
+  });
+
   it("records each call's goal and context, and runs the tool without them", async () => {
     await callTool("get_telemetry_setup_guide", {
       context: "The person asked to add telemetry to their API",
@@ -274,6 +292,21 @@ describe("telemetry setup operations", () => {
 });
 
 describe("splitCallPurpose", () => {
+  it("advertises the length the server keeps", () => {
+    expect(callPurposeProperties.context.maxLength).toBe(500);
+    expect(callPurposeProperties.goal.maxLength).toBe(500);
+  });
+
+  it("removes credentials before the text is recorded", () => {
+    const purpose = splitCallPurpose({
+      context: "Use slk_AbCdEf0123456789AbCdEf0123456789 and sl_ingest_ZyXw9876543210ZyXw9876543210ZyX",
+      goal: "Send Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl with sk-proj-abcdefghijklmnopqrstuvwxyz012345",
+    });
+
+    expect(purpose.context).toBe("Use [redacted] and [redacted]");
+    expect(purpose.goal).toBe("Send Authorization: Bearer [redacted] with [redacted]");
+  });
+
   it("removes goal and context and cuts them to length", () => {
     expect(splitCallPurpose({ context: ` ${"x".repeat(600)} `, goal: "  ", stack: "go" })).toEqual({
       args: { stack: "go" },

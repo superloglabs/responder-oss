@@ -1005,8 +1005,12 @@ export async function listServices(
   organizationId: string,
   range?: TimeRange,
   signal?: "logs" | "traces" | "metrics",
+  // `service` checks one service instead of listing them; `limit` raises
+  // the default of 200 names.
+  options: { limit?: number; service?: string } = {},
 ) {
   const { sinceSql, untilSql, sinceExpr, untilExpr } = resolveRange(range);
+  const limit = Math.max(1, Math.min(options.limit ?? 200, 10_000));
   // Metrics live in one table per metric type.
   const sources = signal === "metrics"
     ? SERVICE_SOURCES.filter((source) => source.table.startsWith("otel_metrics_"))
@@ -1033,14 +1037,14 @@ export async function listServices(
         WHERE ${projectFilter}
           AND ${source.time} >= ${sinceExpr}
           AND ${source.time} <= ${untilExpr}${logPartitionWindow}
-          AND ${source.service} != ''
+          AND ${options.service === undefined ? `${source.service} != ''` : `${source.service} = {service:String}`}
         ORDER BY service
-        LIMIT 200
+        LIMIT ${limit}
       `;
       try {
         const r = await ch.query({
           query,
-          query_params: { organizationId, since: sinceSql, until: untilSql },
+          query_params: { organizationId, since: sinceSql, until: untilSql, ...(options.service === undefined ? {} : { service: options.service }) },
           format: "JSONEachRow",
         });
         const rows = (await r.json()) as { service: string }[];
@@ -1051,7 +1055,7 @@ export async function listServices(
       }
     }),
   );
-  return [...new Set(servicesBySource.flat())].sort().slice(0, 200);
+  return [...new Set(servicesBySource.flat())].sort().slice(0, limit);
 }
 
 // Discovering which attribute keys exist only needs a representative sample of

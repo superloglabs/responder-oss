@@ -25,10 +25,12 @@ vi.mock("./autumn.js", () => ({
 }));
 
 const {
+  TELEMETRY_GB_FEATURE_ID,
   createTelemetryTrialCheckout,
   forgetTelemetryBilling,
   reportTelemetryUsage,
   telemetryBillingStatus,
+  telemetryUsageReportDefaults,
   telemetryIngestAllowed,
   telemetryIsMetered,
   telemetryUsageIdempotencyKey,
@@ -52,6 +54,8 @@ describe("telemetry billing", () => {
   afterEach(() => {
     delete process.env.BILLING_ENABLED;
     vi.clearAllMocks();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it("requires nothing of workspaces without the per-GB capability or with billing off", async () => {
@@ -98,6 +102,23 @@ describe("telemetry billing", () => {
     expect(await telemetryIngestAllowed(organizationId)).toBe(true);
   });
 
+  it("lets ingest through when the capability lookup fails", async () => {
+    mocks.capability.mockRejectedValue(new Error("database down"));
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    expect(await telemetryIngestAllowed(organizationId)).toBe(true);
+  });
+
+  it("checks again soon after letting ingest through on an error", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-04T12:00:00.000Z") });
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    mocks.getOrCreate.mockRejectedValueOnce(new Error("Autumn is down"));
+    expect(await telemetryIngestAllowed(organizationId)).toBe(true);
+
+    vi.setSystemTime(new Date("2026-12-04T12:00:20.000Z"));
+    expect(await telemetryIngestAllowed(organizationId)).toBe(false);
+  });
+
   it("starts the trial through checkout, and not again once it is active", async () => {
     mocks.attach.mockResolvedValue({ paymentUrl: "https://checkout.stripe.com/c/pay/abc" });
 
@@ -119,7 +140,9 @@ describe("telemetry billing", () => {
 
 describe("telemetry usage reports", () => {
   const hour = new Date("2026-12-04T09:00:00.000Z");
+  const claimedAt = new Date("2026-12-04T11:58:00.000Z");
   const report = (id: string, reportedBytes: number, reportingBytes: number) => ({
+    claimedAt,
     hour,
     id,
     organizationId,
@@ -134,6 +157,7 @@ describe("telemetry usage reports", () => {
 
   afterEach(() => {
     delete process.env.BILLING_ENABLED;
+    vi.restoreAllMocks();
   });
 
   function dependencies(reports: ReturnType<typeof report>[], track = vi.fn(async () => undefined)) {
@@ -156,6 +180,9 @@ describe("telemetry usage reports", () => {
     expect(deps.complete).toHaveBeenCalledWith("row-2", 1_500_000_000);
     expect(deps.claim).toHaveBeenCalledWith(expect.objectContaining({
       settledBefore: new Date("2026-12-04T10:55:00.000Z"),
+      // Rows are retried for 23 hours after they can first be reported, inside
+      // Autumn's idempotency window, and then left for reconciliation.
+      notBefore: new Date("2026-12-03T11:55:00.000Z"),
     }));
   });
 
@@ -167,8 +194,21 @@ describe("telemetry usage reports", () => {
 
     expect(await reportTelemetryUsage(deps)).toEqual({ failed: 1, reported: 0 });
     expect(deps.complete).not.toHaveBeenCalled();
-    expect(deps.release).toHaveBeenCalledWith("row-1");
+    expect(deps.release).toHaveBeenCalledWith("row-1", claimedAt);
     expect(telemetryUsageIdempotencyKey(report("row-1", 0, 1_000))).toBe("telemetry-usage:row-1:1000");
+  });
+
+  it("tracks with the idempotency key and treats a duplicate as reported", async () => {
+    mocks.track.mockRejectedValueOnce(Object.assign(new Error("duplicate"), { statusCode: 409 }));
+
+    await telemetryUsageReportDefaults.track(report("row-1", 0, 1_000), 0.000001);
+
+    expect(mocks.track).toHaveBeenCalledWith(
+      expect.objectContaining({ customerId: organizationId, featureId: TELEMETRY_GB_FEATURE_ID, value: 0.000001 }),
+      expect.objectContaining({ headers: { "Idempotency-Key": "telemetry-usage:row-1:1000" } }),
+    );
+    mocks.track.mockRejectedValueOnce(Object.assign(new Error("server error"), { statusCode: 500 }));
+    await expect(telemetryUsageReportDefaults.track(report("row-1", 0, 1_000), 0.000001)).rejects.toThrow("server error");
   });
 
   it("does nothing with billing off", async () => {
