@@ -131,7 +131,7 @@ Run the project's build, type check, and tests; instrumentation that breaks star
 
 Create them now, from the names you just added; the data arrives after you run or deploy the app.
 
-Dashboards: one per service (request rate, errors, latency percentiles, recent errors) and one for each area in the plan. ${exampleDashboard}
+Dashboards are not optional: build one per service (request rate, errors, latency percentiles, recent errors) and one for each area in the plan before you move on. ${exampleDashboard}
 
 Widget types are \`timeseries_count\` (logs or spans), \`timeseries_metric\`, \`log_table\`, \`trace_table\`, and \`markdown\`. Span and log attribute keys take a \`span.\` or \`log.\` prefix; bare keys are resource attributes.
 
@@ -139,7 +139,7 @@ Alerts: one for every fault in the plan. ${exampleAlert}
 
 An alert for a service that stops sending fires on one that has never sent: create it with \`"enabled": false\` and turn it on after deploy. Add synthetic checks for public URLs and health endpoints with ${call.syntheticCheck}.
 
-Slack: ${call.connect("slack")}. Then pick the channel meant for alerts from ${call.slackChannels}, add it to each alert as \`"slack": {"channelId": ..., "integrationAccountId": ...}\`, and turn on error notifications with ${call.errorNotifications}. Say which channel you picked. Without Slack, the alerts still record when they fire and show in Superlog.
+Slack: ${call.connect("slack")}. Then pick the channel meant for alerts from ${call.slackChannels}, add it to each alert as \`"slack": {"channelId": ..., "integrationAccountId": ...}\`, and turn on error notifications for new and returning error issues with ${call.errorNotifications}. Say which channel you picked. Without Slack, the alerts still record when they fire and show in Superlog.
 
 ## 5. Connect the platforms
 
@@ -153,7 +153,15 @@ For each platform the project deploys to that Superlog reads (Vercel, Railway, R
 
 ## 7. Tell the person what they have now
 
-In plain words: which problems Superlog will now catch and where it will tell them (each alert, in Slack), the dashboard to open first (its URL), and that you or any coding agent can now read their production logs and traces through Superlog when something breaks.`;
+End with one message the person can read on its own, in plain words, with these parts in this order:
+
+1. **How Superlog catches problems now.** Walk through what happens when something breaks: an error a service records becomes an error issue in Superlog, grouped with every repeat of the same error: an exception on a span or in a log, a log at ERROR level, or a request log line with a server error status. The issue shows the stack trace and the request's trace when the service sent them. With Slack connected, its first occurrence posts to the channel with the error, the service, and a link to the issue, and an issue that comes back after it was resolved posts again; without Slack, issues show in Superlog only. Then each alert as one line: what it watches and when it fires; with Slack, it posts to the channel once and the recovery in the same thread, and without Slack it records in Superlog only.
+2. **Where to look.** The dashboard to open first, with its URL, and what it shows. List the other dashboards with their URLs.
+3. **What you changed.** One line per service: what sends telemetry now and where the setup code is.
+4. **When something breaks.** They can ask you, or any coding agent connected to Superlog, to find the cause from their production logs and traces.
+5. **What's left.** Only what they must do themselves, such as setting the variables in a deploy environment, each as one line.
+
+Don't end with a list of files or commands.`;
 }
 
 // The MCP version: ingest keys come from create_ingest_key.
