@@ -101,6 +101,30 @@ sends deduplicated `SignUp` events after successful email and first-time social
 signups. The pixel is disabled when the variable is empty, and content blockers
 can suppress browser events.
 
+## Freebuff Ads conversion tracking
+
+Signups are reported to Freebuff Ads from the `user.create` hook as
+`signup_completed` events, using `signup_completed:<user id>` as the event ID.
+Freebuff ad clicks land with a signed `bfcid` query parameter. Once the visitor
+allows marketing, the web app stores it unchanged in the first-party
+`responder_bfcid` cookie for 30 days, and the signup request carries it to the
+server. When no click id is stored, the server sends the SHA-256 hash of the
+trimmed, lowercased account email so Freebuff can match recent clicks and ad
+views. The server reports the conversion only when the signup request's
+consent allows marketing.
+
+The report runs after the signup response without delaying it. It retries
+network errors, 429, and 5xx responses up to three times with the same event ID
+and timestamp, and logs other rejections. A Freebuff replay of a known event ID
+counts as success.
+
+```dotenv
+FREEBUFF_ADS_API_KEY=
+```
+
+Reporting is disabled when the key is empty. A test-mode key records only
+Freebuff test clicks, so use it outside production.
+
 ## Cookie consent
 
 The web app records cookie consent with [c15t](https://c15t.com). The control
@@ -116,9 +140,9 @@ visitor's policy from CDN location headers (`CloudFront-Viewer-Country` and
 | California | Opt-out, honors Global Privacy Control | No |
 | Everywhere else | Allowed by default | No |
 
-PostHog runs in the `measurement` category. The Reddit and X pixels, their
-click-id cookies, and the server-side conversion reports run in the
-`marketing` category. Error monitoring with Sentry is not gated. Revoking a
+PostHog runs in the `measurement` category. The Reddit and X pixels, the
+Reddit, X, and Freebuff click-id cookies, and the server-side conversion
+reports run in the `marketing` category. Error monitoring with Sentry is not gated. Revoking a
 category reloads the page so scripts that already ran stop. Visitors can
 reopen their choices from **Cookie settings** in the site footer.
 

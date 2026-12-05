@@ -12,6 +12,10 @@ import {
   revokeBrowserAnalytics,
 } from "../browser-analytics";
 import { OpenConsentPreferences } from "../consent-preferences";
+import {
+  forgetFreebuffClickId,
+  rememberFreebuffClickId,
+} from "../freebuff-click-id";
 import { forgetRedditClickId, rememberRedditClickId } from "../reddit-click-id";
 import { redditPixelScripts } from "../reddit-pixel";
 import { forgetSnitcherVisitor, snitcherScripts } from "../snitcher";
@@ -78,6 +82,7 @@ function ConsentEffects({ landingSearch }: { landingSearch: string }) {
 
   useEffect(() => {
     if (!marketingAllowed) return;
+    rememberFreebuffClickId(landingSearch);
     rememberRedditClickId(landingSearch);
     rememberXClickId(landingSearch);
   }, [landingSearch, marketingAllowed]);
@@ -128,6 +133,7 @@ export function ConsentManager({
           onBeforeConsentRevocationReload: ({ preferences }) => {
             if (!preferences.measurement) void revokeBrowserAnalytics();
             if (!preferences.marketing) {
+              forgetFreebuffClickId();
               forgetRedditClickId();
               forgetXClickId();
               forgetSnitcherVisitor();
