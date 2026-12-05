@@ -21,6 +21,15 @@ describe("social auth return URLs", () => {
 });
 
 describe("social auth error messages", () => {
+  it("explains a refused disposable email or sign-up lookup limit", () => {
+    expect(socialAuthErrorMessage("?error=DISPOSABLE_EMAIL")).toContain(
+      "permanent email address",
+    );
+    expect(socialAuthErrorMessage("?error=SIGN_UP_LOOKUP_LIMIT")).toContain(
+      "Too many sign-up attempts",
+    );
+  });
+
   it("explains a missing GitHub email", () => {
     expect(socialAuthErrorMessage("?error=email_not_found")).toContain(
       "an email address",

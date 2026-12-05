@@ -239,8 +239,10 @@ export function createResponderAuth() {
         },
         create: {
           // Covers email and social sign-ups alike.
-          before: async (user) => {
-            await rejectDisposableSignUpEmail(user.email);
+          before: async (user, context) => {
+            await rejectDisposableSignUpEmail(user.email, {
+              clientKey: context?.getHeader("x-responder-client-ip") ?? undefined,
+            });
           },
           after: async (user, context) => {
             await synchronizeSuperuserRole(

@@ -40,6 +40,15 @@ export function socialAuthErrorMessage(search: string): string | null {
     return "Sign in to finish confirming your email, then open the confirmation link again.";
   }
 
+  // Codes from apps/control-plane/server/sign-up-email-check.ts.
+  if (error === "DISPOSABLE_EMAIL") {
+    return "Sign up with a permanent email address. Temporary email services are not accepted.";
+  }
+
+  if (error === "SIGN_UP_LOOKUP_LIMIT") {
+    return "Too many sign-up attempts. Try again in an hour.";
+  }
+
   if (error === "email_not_found") {
     return "GitHub did not provide an email address. Try again after email access is enabled, or continue with Google or email.";
   }
