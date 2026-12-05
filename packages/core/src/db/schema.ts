@@ -1076,6 +1076,32 @@ export const telemetryUsage = pgTable(
   ],
 );
 
+// A workspace's settings for its Home and Usage and billing pages: a monthly
+// spend limit for telemetry billed per GB, the limit notices already sent
+// for a month, and whether the Home setup card was dismissed. Telemetry keeps
+// arriving past the limit; owners and admins get an email at 80% and 100%.
+export const telemetryWorkspaceSettings = pgTable(
+  "telemetry_workspace_settings",
+  {
+    organizationId: uuid("organization_id")
+      .primaryKey()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    // Whole cents. Null when there is no limit.
+    spendLimitCents: integer("spend_limit_cents"),
+    // The month, as YYYY-MM in UTC, the notices below were sent for.
+    spendNoticeMonth: text("spend_notice_month"),
+    // The thresholds, in percent, already noticed in that month.
+    spendNoticeThresholds: integer("spend_notice_thresholds").array().notNull().default(sql`'{}'::integer[]`),
+    setupDismissedAt: timestamp("setup_dismissed_at", { withTimezone: true }),
+    updatedBy: text("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("telemetry_workspace_settings_spend_limit_idx").on(table.organizationId).where(sql`${table.spendLimitCents} IS NOT NULL`),
+    check("telemetry_workspace_settings_spend_limit_check", sql`${table.spendLimitCents} IS NULL OR ${table.spendLimitCents} > 0`),
+  ],
+);
+
 // A cloud provider that sends telemetry to the workspace:
 // Vercel drains, an AWS CloudFormation stack that streams through Firehose,
 // or a Google Cloud project, Railway environment, PostHog project, or Render

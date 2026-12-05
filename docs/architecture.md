@@ -360,6 +360,38 @@ holds the plan and the checks.
   that arrive after a report are reported by the next pass. Rows are kept
   after they are reported.
 
+### Home and Usage and billing
+
+A workspace with the `telemetry` capability opens on Home at `/app`, the
+first sidebar entry; Signal-only workspaces keep opening on Signal. Home
+shows whether telemetry is arriving (services and the latest minute in the
+last day, from the `events_per_minute` rollup), this month's spend with a
+forecast, cards for telemetry, Signal, and billing, a setup card, new error
+issues, and alerts. Its data comes from `GET /api/telemetry/home` and the
+existing error, alert, and Signal APIs. The setup card's steps are derived:
+telemetry sent (an ingest key used or a telemetry source added), a
+dashboard, an alert, Slack connected, and spans from a deployed environment
+in the last day (any `deployment.environment(.name)` other than empty,
+`local`, `localhost`, `dev`, `development`, or `test`). A member can dismiss
+it for the workspace.
+
+Usage and billing (`/settings/usage`, `GET /api/telemetry/usage?month=`)
+shows a calendar month (UTC) of `telemetry_usage` at $0.04 per GB: the
+cumulative spend by day, a straight-line forecast for the current month,
+and the GB and cost per signal. Usage isn't attributed to services; that
+would need ingest to read every OTLP body. For a workspace on the per-GB
+plan it also shows the plan (trial days left, next invoice, or the end of a
+canceled plan), the card and latest invoices from Autumn, the Stripe
+customer portal, and canceling at the end of the period. Home adds Signal's
+monthly plan price to the spend when Signal has a plan.
+
+Owners and admins can set a monthly spend limit in
+`telemetry_workspace_settings`. Telemetry keeps arriving past it. Every 15
+minutes the worker emails the workspace's owners and admins when the month's
+telemetry spend reaches 80% and 100% of the limit, once per threshold and
+month, with a Resend idempotency key per address; a changed limit starts the
+notices over. The pass does nothing while billing is off.
+
 ### Usage balances
 
 Autumn holds each organization's usage balances. Automations always draw on

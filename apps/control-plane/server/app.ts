@@ -61,6 +61,7 @@ import { createSandboxImageRoutes } from "./agents/sandbox-image-routes.js";
 import { createErrorIssueRoutes } from "./telemetry/error-issue-routes.js";
 import { createDashboardRoutes } from "./telemetry/dashboard-routes.js";
 import { createIngestKeyRoutes } from "./telemetry/ingest-key-routes.js";
+import { createHomeRoutes } from "./telemetry/home-routes.js";
 import { createIngestRoutes } from "./telemetry/ingest-routes.js";
 import { createSourceRoutes } from "./telemetry/source-routes.js";
 import { createTelemetryRoutes } from "./telemetry/routes.js";
@@ -629,6 +630,7 @@ export const app = instrumentedApp
   .route("/api/sandbox-settings", createSandboxImageRoutes())
   .route("/api/error-issues", createErrorIssueRoutes())
   .route("/api/telemetry/dashboards", createDashboardRoutes())
+  .route("/api/telemetry", createHomeRoutes())
   .route("/api/telemetry", createTelemetryRoutes())
   .route("/api/automation-model-broker", automationModelBrokerRoutes)
   .route(

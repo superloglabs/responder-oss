@@ -904,6 +904,13 @@
       "when": 1796399350092,
       "tag": "0128_agent_setup_sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1796475986404,
+      "tag": "0129_telemetry_workspace_settings",
+      "breakpoints": true
     }
   ]
 }

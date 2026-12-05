@@ -159,6 +159,91 @@ export async function createTelemetryTrialCheckout(
   return result.paymentUrl ?? null;
 }
 
+export type TelemetryPlanState = {
+  // Milliseconds since the epoch; null when Autumn doesn't say.
+  currentPeriodEnd: number | null;
+  startedAt: number | null;
+  status: "none" | "trialing" | "active" | "canceling";
+  trialEndsAt: number | null;
+};
+
+export type TelemetryBillingAccount = {
+  card: { brand: string; last4: string } | null;
+  invoices: Array<{ createdAt: number; currency: string; id: string; status: string; total: number; url: string | null }>;
+  plan: TelemetryPlanState;
+};
+
+// The card on a customer, from Autumn's expanded Stripe payment method.
+export function customerCard(paymentMethod: unknown): { brand: string; last4: string } | null {
+  if (!paymentMethod || typeof paymentMethod !== "object") return null;
+  const card = (paymentMethod as { card?: unknown }).card;
+  if (!card || typeof card !== "object") return null;
+  const { brand, last4 } = card as { brand?: unknown; last4?: unknown };
+  return typeof brand === "string" && typeof last4 === "string" ? { brand, last4 } : null;
+}
+
+export function telemetryPlanState(customer: Pick<Customer, "subscriptions">, now = Date.now()): TelemetryPlanState {
+  const subscription = customer.subscriptions.find(
+    (entry) => entry.planId === TELEMETRY_PAYG_PLAN_ID && entry.status === "active",
+  );
+  if (!subscription) return { currentPeriodEnd: null, startedAt: null, status: "none", trialEndsAt: null };
+  const trialing = subscription.trialEndsAt !== null && subscription.trialEndsAt > now;
+  return {
+    currentPeriodEnd: subscription.currentPeriodEnd,
+    startedAt: subscription.startedAt,
+    status: subscription.canceledAt !== null ? "canceling" : trialing ? "trialing" : "active",
+    trialEndsAt: subscription.trialEndsAt,
+  };
+}
+
+// The workspace's plan, card, and invoices for the per-GB plan.
+export async function telemetryBillingAccount(organizationId: string): Promise<TelemetryBillingAccount> {
+  const client = requireClient();
+  await getCustomer(client, organizationId);
+  const customer = await client.customers.get({ customerId: organizationId, expand: ["payment_method", "invoices"] });
+  const full = customer as unknown as Customer & {
+    invoices?: Array<{ createdAt: number; currency: string; hostedInvoiceUrl?: string | null; planIds: string[]; status: string; stripeId: string; total: number }>;
+    paymentMethod?: unknown;
+  };
+  return {
+    card: customerCard(full.paymentMethod),
+    invoices: (full.invoices ?? [])
+      .slice()
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 12)
+      .map((invoice) => ({
+        createdAt: invoice.createdAt,
+        currency: invoice.currency,
+        id: invoice.stripeId,
+        status: invoice.status,
+        total: invoice.total,
+        url: invoice.hostedInvoiceUrl ?? null,
+      })),
+    plan: telemetryPlanState(full),
+  };
+}
+
+// Ends the per-GB plan at the close of the current period; telemetry is
+// refused after that. Returns false when there was no plan to cancel.
+export async function cancelTelemetryPlan(organizationId: string): Promise<boolean> {
+  if (!billingIsEnabled()) throw new Error("Billing is disabled");
+  const client = requireClient();
+  if (!payAsYouGoSubscription(await getCustomer(client, organizationId))) return false;
+  await client.billing.update({ cancelAction: "cancel_end_of_cycle", customerId: organizationId, planId: TELEMETRY_PAYG_PLAN_ID });
+  forgetTelemetryBilling(organizationId);
+  return true;
+}
+
+// Keeps the per-GB plan after a cancellation was scheduled.
+export async function resumeTelemetryPlan(organizationId: string): Promise<boolean> {
+  if (!billingIsEnabled()) throw new Error("Billing is disabled");
+  const client = requireClient();
+  if (!payAsYouGoSubscription(await getCustomer(client, organizationId))) return false;
+  await client.billing.update({ cancelAction: "uncancel", customerId: organizationId, planId: TELEMETRY_PAYG_PLAN_ID });
+  forgetTelemetryBilling(organizationId);
+  return true;
+}
+
 export function telemetryUsageGb(bytes: number): number {
   return bytes / BYTES_PER_GB;
 }
