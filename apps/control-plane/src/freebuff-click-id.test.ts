@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { freebuffClickIdCookie } from "./freebuff-click-id";
+import {
+  forgetFreebuffClickId,
+  freebuffClickIdCookie,
+  rememberFreebuffClickId,
+} from "./freebuff-click-id";
 
 const clickId =
   "bfc_1.eyJjIjoiY2FtcF8xIiwiayI6ImNsa18xIn0.c2lnbmF0dXJlLXZhbHVlLWV4YW1wbGU";
@@ -35,5 +39,47 @@ describe("freebuffClickIdCookie", () => {
     expect(
       freebuffClickIdCookie("?bfcid=bfc_1.abc;%20Domain=evil.test", true),
     ).toBeNull();
+  });
+});
+
+function fakeDocument(protocol: string) {
+  const written: string[] = [];
+  const document = {
+    location: { protocol },
+    set cookie(value: string) {
+      written.push(value);
+    },
+  } as unknown as Document;
+  return { document, written };
+}
+
+describe("rememberFreebuffClickId", () => {
+  it("writes the click id cookie from the landing query", () => {
+    const { document, written } = fakeDocument("https:");
+
+    rememberFreebuffClickId(`?bfcid=${clickId}&utm_source=freebuff`, document);
+
+    expect(written).toEqual([
+      `responder_bfcid=${clickId}; Max-Age=2592000; Path=/; SameSite=Lax;` +
+        " Secure",
+    ]);
+  });
+
+  it("writes nothing when the landing query has no click id", () => {
+    const { document, written } = fakeDocument("https:");
+
+    rememberFreebuffClickId("?utm_source=freebuff", document);
+
+    expect(written).toEqual([]);
+  });
+});
+
+describe("forgetFreebuffClickId", () => {
+  it("expires the click id cookie when marketing consent is revoked", () => {
+    const { document, written } = fakeDocument("https:");
+
+    forgetFreebuffClickId(document);
+
+    expect(written).toEqual(["responder_bfcid=; Max-Age=0; Path=/"]);
   });
 });

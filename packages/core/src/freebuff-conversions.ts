@@ -4,7 +4,6 @@ const CONVERSIONS_URL = "https://freebuff.com/api/advertisers/conversions";
 const MAX_ATTEMPTS = 3;
 const REQUEST_TIMEOUT_MS = 5_000;
 const MAX_RETRY_AFTER_MS = 5_000;
-const CLICK_ID_PATTERN = /^[A-Za-z0-9._~=-]{1,600}$/;
 
 export interface FreebuffSignupConversion {
   /** Freebuff click id captured from the ad landing URL, exactly as received. */
@@ -41,9 +40,14 @@ function wait(milliseconds: number): Promise<void> {
 
 function retryDelay(response: Response | undefined, attempt: number): number {
   const backoff = 250 * 2 ** attempt;
-  const retryAfter = Number(response?.headers.get("retry-after"));
-  if (!Number.isFinite(retryAfter) || retryAfter <= 0) return backoff;
-  return Math.min(retryAfter * 1_000, MAX_RETRY_AFTER_MS);
+  const header = response?.headers.get("retry-after")?.trim();
+  if (!header) return backoff;
+  // Retry-After is either delay-seconds or an HTTP date.
+  const delay = /^\d+$/.test(header)
+    ? Number(header) * 1_000
+    : Date.parse(header) - Date.now();
+  if (!Number.isFinite(delay)) return backoff;
+  return Math.min(Math.max(delay, 0), MAX_RETRY_AFTER_MS);
 }
 
 async function responseError(response: Response): Promise<string> {
@@ -107,13 +111,15 @@ export async function captureFreebuffSignupConversion(
   if (!key) return;
 
   const eventType = "signup_completed";
-  const clickId = input.clickId?.trim();
+  // Freebuff attributes any nonempty click id, even an invalid one, so a
+  // stored id is sent unchanged and never swapped for an email match.
+  const clickId = input.clickId;
   const event: FreebuffConversionEvent = {
     eventId: `${eventType}:${input.userId}`,
     eventType,
     occurredAt: input.occurredAt.toISOString(),
   };
-  if (clickId && CLICK_ID_PATTERN.test(clickId)) {
+  if (clickId) {
     event.clickId = clickId;
   } else {
     const em = hashedEmail(input.email);

@@ -27,6 +27,7 @@ describe("Freebuff signup conversions", () => {
   beforeEach(() => {
     vi.resetModules();
     vi.unstubAllEnvs();
+    vi.stubEnv("FREEBUFF_ADS_API_KEY", "");
     vi.useFakeTimers();
     fetchMock.mockReset().mockResolvedValue(accepted());
     vi.stubGlobal("fetch", fetchMock);
@@ -122,6 +123,83 @@ describe("Freebuff signup conversions", () => {
       ([, request]) => (request as RequestInit).body,
     );
     expect(new Set(bodies).size).toBe(1);
+  });
+
+  it("waits for Retry-After before retrying a rate limit", async () => {
+    vi.stubEnv("FREEBUFF_ADS_API_KEY", "fbadv_example");
+    vi.setSystemTime(new Date("2026-12-05T10:00:00.000Z"));
+    fetchMock
+      .mockResolvedValueOnce(
+        rejected(429, "rate_limited", { "Retry-After": "2" }),
+      )
+      .mockResolvedValueOnce(
+        rejected(429, "rate_limited", {
+          "Retry-After": "Sat, 05 Dec 2026 10:00:05 GMT",
+        }),
+      )
+      .mockResolvedValueOnce(accepted());
+    const { captureFreebuffSignupConversion } = await import(
+      "./freebuff-conversions.js"
+    );
+
+    const done = captureFreebuffSignupConversion({
+      clickId,
+      email: "user@example.com",
+      occurredAt,
+      userId: "user-1",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Delay-seconds form: two seconds.
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // HTTP-date form: three seconds after the second attempt.
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await done;
+  });
+
+  it("caps Retry-After at five seconds", async () => {
+    vi.stubEnv("FREEBUFF_ADS_API_KEY", "fbadv_example");
+    fetchMock
+      .mockResolvedValueOnce(
+        rejected(429, "rate_limited", { "Retry-After": "120" }),
+      )
+      .mockResolvedValueOnce(accepted());
+    const { captureFreebuffSignupConversion } = await import(
+      "./freebuff-conversions.js"
+    );
+
+    const done = captureFreebuffSignupConversion({
+      clickId,
+      email: "user@example.com",
+      occurredAt,
+      userId: "user-1",
+    });
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await done;
+  });
+
+  it("sends a stored click id unchanged even when it looks invalid", async () => {
+    vi.stubEnv("FREEBUFF_ADS_API_KEY", "fbadv_example");
+
+    await capture({ clickId: " not a click id " });
+
+    expect(sentEvent().body).toEqual({
+      clickId: " not a click id ",
+      eventId: "signup_completed:user-1",
+      eventType: "signup_completed",
+      occurredAt: "2026-12-05T10:00:00.000Z",
+    });
   });
 
   it("retries network failures", async () => {
