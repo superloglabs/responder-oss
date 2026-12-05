@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { describe, expect, it, vi } from "vitest";
-import { createHomeRoutes, isDeployedEnvironment, type HomeRouteDependencies } from "./home-routes.js";
+import { createHomeRoutes, isDeployedEnvironment, telemetryStatusFrom, type HomeRouteDependencies } from "./home-routes.js";
 
 const organizationId = "15151515-1515-4515-8515-151515151515";
 const GB = 1_000_000_000;
@@ -87,12 +87,19 @@ describe("home routes", () => {
     expect((await request("GET", "/usage?month=nope")).status).toBe(400);
   });
 
-  it("leaves the account out when Autumn fails, and without per-GB billing", async () => {
+  it("creates the billing customer with the member's email and name", async () => {
+    const { dependencies, request } = setup();
+    await request("GET", "/usage");
+    expect(dependencies.account).toHaveBeenCalledWith(organizationId, { email: "ash@example.com", name: "Ash" });
+  });
+
+  it("says the account is unavailable when Autumn fails, and leaves it out without per-GB billing", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
     const failing = setup({ account: vi.fn(async () => { throw new Error("autumn down"); }) });
-    expect((await (await failing.request("GET", "/usage")).json() as { account: unknown }).account).toBeNull();
+    expect(await (await failing.request("GET", "/usage")).json()).toMatchObject({ account: null, accountUnavailable: true });
     const unmetered = setup({ capabilities: ["telemetry"] });
     const body = await (await unmetered.request("GET", "/usage")).json() as { account: unknown; metered: boolean };
-    expect(body).toMatchObject({ account: null, metered: false });
+    expect(body).toMatchObject({ account: null, accountUnavailable: false, metered: false });
     expect(unmetered.dependencies.account).not.toHaveBeenCalled();
   });
 
@@ -123,6 +130,57 @@ describe("home routes", () => {
   it("refuses plan changes when billing is off", async () => {
     const { request } = setup({ billingEnabled: () => false });
     expect((await request("POST", "/usage/cancel")).status).toBe(409);
+  });
+});
+
+describe("telemetryStatusFrom", () => {
+  type Rows = Array<{ last_seen: string; rows: number; services: string[] }>;
+  function client(input: { events?: Rows; metrics?: Record<string, Rows | Error> }) {
+    const queries: string[] = [];
+    const query = vi.fn(async ({ query: sql }: { query: string }) => {
+      queries.push(sql);
+      let rows: unknown;
+      if (sql.startsWith("EXISTS TABLE")) rows = [{ result: input.events ? 1 : 0 }];
+      else if (sql.includes("events_per_minute")) rows = input.events ?? [];
+      else {
+        const table = /FROM (otel_metrics_\w+)/u.exec(sql)?.[1] ?? "";
+        const value = input.metrics?.[table] ?? [{ last_seen: "1970-01-01 00:00:00", rows: 0, services: [] }];
+        if (value instanceof Error) throw value;
+        rows = value;
+      }
+      return { json: async () => rows };
+    });
+    return { client: { query } as never, queries };
+  }
+
+  it("counts logs and traces only from the rollup", async () => {
+    const { client: ch, queries } = client({ events: [{ last_seen: "2026-12-05 11:58:00", rows: 4, services: ["api", "web"] }] });
+    expect(await telemetryStatusFrom(ch, organizationId)).toEqual({ lastSeenAt: "2026-12-05T11:58:00Z", services: 2 });
+    expect(queries.find((sql) => sql.includes("FROM events_per_minute"))).toContain("signal IN ('logs', 'traces')");
+  });
+
+  it("sees a workspace that sends only metrics", async () => {
+    const { client: ch } = client({
+      metrics: {
+        otel_metrics_gauge: [{ last_seen: "2026-12-05 11:59:00", rows: 10, services: ["api"] }],
+        otel_metrics_histogram: new Error("table is missing"),
+        otel_metrics_sum: [{ last_seen: "2026-12-05 11:30:00", rows: 3, services: ["api", "worker"] }],
+      },
+    });
+    expect(await telemetryStatusFrom(ch, organizationId)).toEqual({ lastSeenAt: "2026-12-05T11:59:00Z", services: 2 });
+  });
+
+  it("combines services across logs, traces, and metrics", async () => {
+    const { client: ch } = client({
+      events: [{ last_seen: "2026-12-05 12:00:00", rows: 4, services: ["api"] }],
+      metrics: { otel_metrics_sum: [{ last_seen: "2026-12-05 11:00:00", rows: 3, services: ["api", "db"] }] },
+    });
+    expect(await telemetryStatusFrom(ch, organizationId)).toEqual({ lastSeenAt: "2026-12-05T12:00:00Z", services: 2 });
+  });
+
+  it("waits for data when nothing arrived", async () => {
+    const { client: ch } = client({ events: [{ last_seen: "1970-01-01 00:00:00", rows: 0, services: [] }] });
+    expect(await telemetryStatusFrom(ch, organizationId)).toEqual({ lastSeenAt: null, services: 0 });
   });
 });
 

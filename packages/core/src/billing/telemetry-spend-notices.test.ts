@@ -4,24 +4,35 @@ import { notifyTelemetrySpendLimits, spendNoticeEmail } from "./telemetry-spend-
 const GB = 1_000_000_000;
 const organizationId = "15151515-1515-4515-8515-151515151515";
 
-function setup(input: { bytes: number; noticed?: number[]; noticedMonth?: string | null }) {
-  const send = vi.fn(async (message: { idempotencyKey: string; subject: string; to: string }) => Boolean(message));
+type Limit = {
+  organizationId: string;
+  setupDismissedAt: null;
+  spendLimitCents: number;
+  spendNoticeMonth: string | null;
+  spendNoticeThresholds: number[];
+};
+
+function limit(id: string, noticed: number[] = [], noticedMonth: string | null = null): Limit {
+  return { organizationId: id, setupDismissedAt: null, spendLimitCents: 1_000, spendNoticeMonth: noticedMonth, spendNoticeThresholds: noticed };
+}
+
+function setup(input: { bytes: number; limits?: Limit[]; noticed?: number[]; noticedMonth?: string | null }) {
+  const deliver = vi.fn<(delivery: {
+    address: string;
+    email: { subject: string };
+    organizationId: string;
+    periodKey: string;
+  }) => Promise<"done" | "retry">>(async () => "done");
   const record = vi.fn(async () => true);
   const deps = {
     billingEnabled: () => true,
-    limits: vi.fn(async () => [{
-      organizationId,
-      setupDismissedAt: null,
-      spendLimitCents: 1_000,
-      spendNoticeMonth: input.noticedMonth ?? null,
-      spendNoticeThresholds: input.noticed ?? [],
-    }]),
+    deliver,
+    limits: vi.fn(async () => input.limits ?? [limit(organizationId, input.noticed, input.noticedMonth)]),
     recipients: vi.fn(async () => ({ addresses: ["owner@example.com", "admin@example.com"], name: "Acme" })),
     record,
-    send,
     usage: vi.fn(async () => [{ bytes: input.bytes, day: "2026-12-02", signal: "logs" as const }]),
   };
-  return { deps, record, send };
+  return { deliver, deps, record };
 }
 
 describe("notifyTelemetrySpendLimits", () => {
@@ -29,42 +40,65 @@ describe("notifyTelemetrySpendLimits", () => {
 
   it("sends nothing below 80%", async () => {
     // $7.96 of $10.
-    const { deps, send } = setup({ bytes: 199 * GB });
-    expect(await notifyTelemetrySpendLimits(now, deps)).toEqual({ notices: 0, workspaces: 1 });
-    expect(send).not.toHaveBeenCalled();
+    const { deliver, deps } = setup({ bytes: 199 * GB });
+    expect(await notifyTelemetrySpendLimits(now, deps)).toEqual({ failed: 0, notices: 0, workspaces: 1 });
+    expect(deliver).not.toHaveBeenCalled();
   });
 
   it("emails every owner and admin at 80% and records it", async () => {
     // $8.00 of $10.
-    const { deps, record, send } = setup({ bytes: 200 * GB });
-    expect(await notifyTelemetrySpendLimits(now, deps)).toEqual({ notices: 1, workspaces: 1 });
-    expect(send).toHaveBeenCalledTimes(2);
-    expect(send.mock.calls[0]?.[0]).toMatchObject({
-      idempotencyKey: `telemetry-spend:${organizationId}:2026-12:1000:80:owner@example.com`,
-      subject: "Telemetry in Acme reached 80% of its $10.00 monthly limit",
-      to: "owner@example.com",
+    const { deliver, deps, record } = setup({ bytes: 200 * GB });
+    expect(await notifyTelemetrySpendLimits(now, deps)).toEqual({ failed: 0, notices: 1, workspaces: 1 });
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(deliver.mock.calls[0]?.[0]).toMatchObject({
+      address: "owner@example.com",
+      email: { subject: "Telemetry in Acme reached 80% of its $10.00 monthly limit" },
+      organizationId,
+      periodKey: "telemetry-spend:2026-12:1000:80",
     });
     expect(record).toHaveBeenCalledWith({ month: "2026-12", organizationId, spendLimitCents: 1_000, threshold: 80 });
   });
 
-  it("emails once for the highest threshold when both are reached together", async () => {
-    const { deps, record, send } = setup({ bytes: 300 * GB });
+  it("sends both notices when spend jumps past the limit", async () => {
+    const { deliver, deps, record } = setup({ bytes: 300 * GB });
     await notifyTelemetrySpendLimits(now, deps);
-    expect(send).toHaveBeenCalledTimes(2);
-    expect(send.mock.calls[0]?.[0]).toMatchObject({ subject: "Telemetry in Acme reached its $10.00 monthly limit" });
+    expect(deliver.mock.calls.map(([call]) => [call.periodKey, call.address])).toEqual([
+      ["telemetry-spend:2026-12:1000:80", "owner@example.com"],
+      ["telemetry-spend:2026-12:1000:80", "admin@example.com"],
+      ["telemetry-spend:2026-12:1000:100", "owner@example.com"],
+      ["telemetry-spend:2026-12:1000:100", "admin@example.com"],
+    ]);
+    expect(deliver.mock.calls[2]?.[0].email.subject).toBe("Telemetry in Acme reached its $10.00 monthly limit");
     expect(record).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps a threshold open while any recipient still needs the email", async () => {
+    const { deliver, deps, record } = setup({ bytes: 200 * GB });
+    deliver.mockImplementation(async ({ address }) => (address === "owner@example.com" ? "retry" : "done"));
+    expect(await notifyTelemetrySpendLimits(now, deps)).toEqual({ failed: 0, notices: 0, workspaces: 1 });
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it("goes on to the next workspace when one fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const other = "16161616-1616-4616-8616-161616161616";
+    const { deliver, deps } = setup({ bytes: 200 * GB, limits: [limit(organizationId), limit(other)] });
+    deps.usage.mockRejectedValueOnce(new Error("database is down"));
+    expect(await notifyTelemetrySpendLimits(now, deps)).toEqual({ failed: 1, notices: 1, workspaces: 2 });
+    expect(deliver.mock.calls.every(([call]) => call.organizationId === other)).toBe(true);
+  });
+
   it("doesn't repeat a threshold already noticed this month", async () => {
-    const { deps, send } = setup({ bytes: 220 * GB, noticed: [80], noticedMonth: "2026-12" });
+    const { deliver, deps } = setup({ bytes: 220 * GB, noticed: [80], noticedMonth: "2026-12" });
     await notifyTelemetrySpendLimits(now, deps);
-    expect(send).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
   });
 
   it("does nothing when billing is off", async () => {
-    const { deps, send } = setup({ bytes: 300 * GB });
-    expect(await notifyTelemetrySpendLimits(now, { ...deps, billingEnabled: () => false })).toEqual({ notices: 0, workspaces: 0 });
-    expect(send).not.toHaveBeenCalled();
+    const { deliver, deps } = setup({ bytes: 300 * GB });
+    expect(await notifyTelemetrySpendLimits(now, { ...deps, billingEnabled: () => false })).toEqual({ failed: 0, notices: 0, workspaces: 0 });
+    expect(deliver).not.toHaveBeenCalled();
   });
 });
 

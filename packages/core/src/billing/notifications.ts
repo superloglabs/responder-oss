@@ -74,20 +74,24 @@ ${action}`,
   };
 }
 
+// A member's role can list several roles separated by commas.
+export function isOwnerOrAdmin(role: string): boolean {
+  return role.split(",").some((value) => ["owner", "admin"].includes(value.trim()));
+}
+
 // Only workspace owners and admins can change the plan, so the notice goes to
 // their email and nowhere else.
-async function ownerAndAdminEmails(organizationId: string): Promise<string[]> {
+export async function ownerAndAdminEmails(organizationId: string): Promise<string[]> {
   const rows = await getDatabase()
-    .select({ email: user.email })
+    .select({ email: user.email, role: member.role })
     .from(member)
     .innerJoin(user, eq(user.id, member.userId))
-    .where(
-      and(
-        eq(member.organizationId, organizationId),
-        inArray(member.role, ["owner", "admin"]),
-      ),
-    );
-  return [...new Set(rows.map((row) => row.email.trim().toLowerCase()))];
+    .where(eq(member.organizationId, organizationId));
+  return [
+    ...new Set(
+      rows.filter((row) => isOwnerOrAdmin(row.role)).map((row) => row.email.trim().toLowerCase()),
+    ),
+  ];
 }
 
 async function claimDelivery(
@@ -134,6 +138,71 @@ async function claimDelivery(
   return claimed[0]?.id ?? null;
 }
 
+async function finishDelivery(deliveryId: string, error: string | null): Promise<void> {
+  await getDatabase()
+    .update(billingNotificationDeliveries)
+    .set({
+      status: error ? "failed" : "sent",
+      attemptCount: sql`${billingNotificationDeliveries.attemptCount} + 1`,
+      lastError: error,
+      updatedAt: new Date(),
+    })
+    .where(eq(billingNotificationDeliveries.id, deliveryId));
+}
+
+// Whether an email that could not be claimed needs no more attempts: it was
+// sent, or its retry window has passed.
+async function deliverySettled(organizationId: string, periodKey: string, address: string): Promise<boolean> {
+  const [row] = await getDatabase()
+    .select({ createdAt: billingNotificationDeliveries.createdAt, status: billingNotificationDeliveries.status })
+    .from(billingNotificationDeliveries)
+    .where(
+      and(
+        eq(billingNotificationDeliveries.organizationId, organizationId),
+        eq(billingNotificationDeliveries.periodKey, periodKey),
+        isNull(billingNotificationDeliveries.integrationAccountId),
+        eq(billingNotificationDeliveries.kind, "email"),
+        eq(billingNotificationDeliveries.destination, address),
+      ),
+    )
+    .limit(1);
+  if (!row) return false;
+  return row.status === "sent" || row.createdAt.getTime() <= Date.now() - BILLING_NOTICE_RETRY_WINDOW_MS;
+}
+
+// Sends an email to one address once per period key, with the same claim and
+// retry rules as the billing limit notice. Returns "done" when the address
+// has its email or its retry window has passed, and "retry" when a later
+// pass should try again.
+export async function deliverEmailOnce(input: {
+  address: string;
+  email: { html: string; subject: string; text: string };
+  organizationId: string;
+  periodKey: string;
+}): Promise<"done" | "retry"> {
+  const deliveryId = await claimDelivery(input.organizationId, input.periodKey, input.address, false);
+  if (!deliveryId) {
+    return (await deliverySettled(input.organizationId, input.periodKey, input.address)) ? "done" : "retry";
+  }
+  try {
+    const sent = await sendEmail({ ...input.email, idempotencyKey: `billing-notice/${deliveryId}`, to: input.address });
+    if (!sent) throw new Error("Email is not configured");
+    await finishDelivery(deliveryId, null);
+    return "done";
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown delivery error";
+    console.error(JSON.stringify({
+      deliveryId,
+      error: message,
+      event: "billing_notice_delivery_failed",
+      kind: "email",
+      organizationId: input.organizationId,
+    }));
+    await finishDelivery(deliveryId, message);
+    return "retry";
+  }
+}
+
 async function organizationName(organizationId: string): Promise<string> {
   const rows = await getDatabase()
     .select({ name: organization.name })
@@ -160,15 +229,7 @@ async function deliverNotification(
       to: address,
     });
     if (!sent) throw new Error("Email is not configured");
-    await getDatabase()
-      .update(billingNotificationDeliveries)
-      .set({
-        status: "sent",
-        attemptCount: sql`${billingNotificationDeliveries.attemptCount} + 1`,
-        lastError: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(billingNotificationDeliveries.id, deliveryId));
+    await finishDelivery(deliveryId, null);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown delivery error";
     console.error(JSON.stringify({
@@ -178,15 +239,7 @@ async function deliverNotification(
       kind: "email",
       organizationId,
     }));
-    await getDatabase()
-      .update(billingNotificationDeliveries)
-      .set({
-        status: "failed",
-        attemptCount: sql`${billingNotificationDeliveries.attemptCount} + 1`,
-        lastError: message,
-        updatedAt: new Date(),
-      })
-      .where(eq(billingNotificationDeliveries.id, deliveryId));
+    await finishDelivery(deliveryId, message);
   }
 }
 

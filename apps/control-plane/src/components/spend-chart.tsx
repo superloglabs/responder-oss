@@ -20,7 +20,7 @@ export function SpendChart({ summary }: { summary: TelemetrySpendSummary }) {
     <figure className="spendChart" aria-label={label}>
       <div className="spendChart__body">
         <div aria-hidden="true" className="spendChart__ticks">
-          {chart.labels.map((tick) => <span key={tick}>{tick}</span>)}
+          {chart.labels.map((tick, index) => <span key={index}>{tick}</span>)}
         </div>
         <svg aria-hidden="true" className="spendChart__plot" preserveAspectRatio="none" viewBox={`0 -4 ${WIDTH} ${HEIGHT + 8}`}>
           {[0, 1, 2, 3].map((step) => (

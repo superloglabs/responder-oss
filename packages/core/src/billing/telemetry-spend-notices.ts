@@ -1,13 +1,14 @@
-import { and, eq, inArray } from "drizzle-orm";
-import { member, organization, user } from "../db/auth-schema.js";
+import { eq } from "drizzle-orm";
+import { organization } from "../db/auth-schema.js";
 import { getDatabase } from "../db/client.js";
 import {
   listTelemetrySpendLimits,
   recordTelemetrySpendNotice,
   telemetryUsageByDay,
 } from "../db/telemetry-workspace-settings.js";
-import { escapeHtml, sendEmail } from "../email.js";
+import { escapeHtml } from "../email.js";
 import { billingIsEnabled } from "./autumn.js";
+import { deliverEmailOnce, ownerAndAdminEmails } from "./notifications.js";
 import { TELEMETRY_PRICE_PER_GB } from "./telemetry-billing.js";
 import { dueSpendNotices, monthKey, monthWindow, telemetrySpendSummary } from "./telemetry-spend.js";
 
@@ -17,35 +18,31 @@ import { dueSpendNotices, monthKey, monthWindow, telemetrySpendSummary } from ".
 
 export type SpendNoticeDependencies = {
   billingEnabled: () => boolean;
+  deliver: typeof deliverEmailOnce;
   limits: typeof listTelemetrySpendLimits;
   recipients: (organizationId: string) => Promise<{ addresses: string[]; name: string }>;
   record: typeof recordTelemetrySpendNotice;
-  send: typeof sendEmail;
   usage: typeof telemetryUsageByDay;
 };
 
 async function ownersAndAdmins(organizationId: string): Promise<{ addresses: string[]; name: string }> {
-  const db = getDatabase();
-  const [rows, [workspace]] = await Promise.all([
-    db
-      .select({ email: user.email })
-      .from(member)
-      .innerJoin(user, eq(user.id, member.userId))
-      .where(and(eq(member.organizationId, organizationId), inArray(member.role, ["owner", "admin"]))),
-    db.select({ name: organization.name }).from(organization).where(eq(organization.id, organizationId)).limit(1),
+  const [addresses, [workspace]] = await Promise.all([
+    ownerAndAdminEmails(organizationId),
+    getDatabase()
+      .select({ name: organization.name })
+      .from(organization)
+      .where(eq(organization.id, organizationId))
+      .limit(1),
   ]);
-  return {
-    addresses: [...new Set(rows.map((row) => row.email.trim().toLowerCase()))],
-    name: workspace?.name ?? "your workspace",
-  };
+  return { addresses, name: workspace?.name ?? "your workspace" };
 }
 
 const defaults: SpendNoticeDependencies = {
   billingEnabled: billingIsEnabled,
+  deliver: deliverEmailOnce,
   limits: listTelemetrySpendLimits,
   recipients: ownersAndAdmins,
   record: recordTelemetrySpendNotice,
-  send: sendEmail,
   usage: telemetryUsageByDay,
 };
 
@@ -78,49 +75,58 @@ export function spendNoticeEmail(input: {
   };
 }
 
-// One pass over every workspace with a limit. Each email carries an
-// idempotency key, and a notice is recorded only after its emails went out,
-// so a failed pass is retried by the next one without sending twice.
+// One pass over every workspace with a limit. Each owner and admin gets each
+// threshold's email once, tracked per address; a threshold is recorded once
+// every address has its email, so failed deliveries are retried by later
+// passes. A workspace that fails does not stop the others.
 export async function notifyTelemetrySpendLimits(
   now = new Date(),
   overrides: Partial<SpendNoticeDependencies> = {},
-): Promise<{ notices: number; workspaces: number }> {
+): Promise<{ failed: number; notices: number; workspaces: number }> {
   const deps = { ...defaults, ...overrides };
-  if (!deps.billingEnabled()) return { notices: 0, workspaces: 0 };
+  const result = { failed: 0, notices: 0, workspaces: 0 };
+  if (!deps.billingEnabled()) return result;
   const month = monthKey(now);
   const window = monthWindow(month)!;
   const limits = await deps.limits();
-  let notices = 0;
+  result.workspaces = limits.length;
   for (const setting of limits) {
-    if (!setting.spendLimitCents) continue;
-    const rows = await deps.usage(setting.organizationId, window.from, window.to);
-    const summary = telemetrySpendSummary({ month, now, pricePerGb: TELEMETRY_PRICE_PER_GB, rows });
-    const spendCents = Math.floor(summary.telemetryCost * 100);
-    const due = dueSpendNotices({
-      limitCents: setting.spendLimitCents,
-      month,
-      noticedMonth: setting.spendNoticeMonth,
-      noticedThresholds: setting.spendNoticeThresholds,
-      spendCents,
-    });
-    if (due.length === 0) continue;
-    // Only the highest threshold reached is emailed; the lower one is
-    // recorded with it.
-    const threshold = Math.max(...due);
-    const { addresses, name } = await deps.recipients(setting.organizationId);
-    const email = spendNoticeEmail({ limitCents: setting.spendLimitCents, name, spendCents, threshold, url: usageUrl() });
-    for (const address of addresses) {
-      await deps.send({
-        ...email,
-        idempotencyKey: `telemetry-spend:${setting.organizationId}:${month}:${setting.spendLimitCents}:${threshold}:${address}`,
-        to: address,
+    const limitCents = setting.spendLimitCents;
+    if (!limitCents) continue;
+    try {
+      const rows = await deps.usage(setting.organizationId, window.from, window.to);
+      const summary = telemetrySpendSummary({ month, now, pricePerGb: TELEMETRY_PRICE_PER_GB, rows });
+      const spendCents = Math.floor(summary.telemetryCost * 100);
+      const due = dueSpendNotices({
+        limitCents,
+        month,
+        noticedMonth: setting.spendNoticeMonth,
+        noticedThresholds: setting.spendNoticeThresholds,
+        spendCents,
       });
-    }
-    for (const reached of due) {
-      if (await deps.record({ month, organizationId: setting.organizationId, spendLimitCents: setting.spendLimitCents, threshold: reached })) {
-        notices += 1;
+      if (due.length === 0) continue;
+      const { addresses, name } = await deps.recipients(setting.organizationId);
+      for (const threshold of due) {
+        const email = spendNoticeEmail({ limitCents, name, spendCents, threshold, url: usageUrl() });
+        const periodKey = `telemetry-spend:${month}:${limitCents}:${threshold}`;
+        let complete = true;
+        for (const address of addresses) {
+          const state = await deps.deliver({ address, email, organizationId: setting.organizationId, periodKey });
+          if (state !== "done") complete = false;
+        }
+        if (!complete) continue;
+        if (await deps.record({ month, organizationId: setting.organizationId, spendLimitCents: limitCents, threshold })) {
+          result.notices += 1;
+        }
       }
+    } catch (error) {
+      result.failed += 1;
+      console.error(JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+        event: "telemetry_spend_notice_failed",
+        organizationId: setting.organizationId,
+      }));
     }
   }
-  return { notices, workspaces: limits.length };
+  return result;
 }

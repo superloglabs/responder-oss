@@ -6,11 +6,12 @@ export function formatDollars(value: number): string {
   return `$${value.toLocaleString("en-US", { maximumFractionDigits: 2, minimumFractionDigits: 2 })}`;
 }
 
-// 46.0 GB, 312 MB, 1.24 TB.
+// 46.0 GB, 312 MB, 1.24 TB. Each unit starts where the smaller one would
+// round up to 1000.
 export function formatBytes(bytes: number): string {
-  if (bytes >= 1e12) return `${(bytes / 1e12).toFixed(2)} TB`;
-  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
-  if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} MB`;
+  if (bytes >= 999.95e9) return `${(bytes / 1e12).toFixed(2)} TB`;
+  if (bytes >= 999.5e6) return `${(bytes / 1e9).toFixed(1)} GB`;
+  if (bytes >= 999.5e3) return `${Math.round(bytes / 1e6)} MB`;
   if (bytes > 0) return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
   return "0 GB";
 }
@@ -77,11 +78,21 @@ export type SpendChart = {
 
 const round = (value: number) => Math.round(value * 10) / 10;
 
+// Decimal places that show a tick step exactly, at least cents.
+function tickDecimals(step: number): number {
+  for (let places = 2; places < 8; places += 1) {
+    const scaled = step * 10 ** places;
+    if (Math.abs(scaled - Math.round(scaled)) < 1e-6) return places;
+  }
+  return 8;
+}
+
 // The cumulative spend line across the month, its area, and the forecast
 // from the latest day to the month's end, for a plot of the given size.
 export function spendChart(summary: Pick<TelemetrySpendSummary, "daily" | "daysInMonth" | "forecast" | "totalCost">, width: number, height: number): SpendChart {
   const max = chartMax(Math.max(summary.totalCost, summary.forecast ?? 0));
   const ticks = [3, 2, 1, 0].map((step) => (max / 3) * step);
+  const places = tickDecimals(max / 3);
   const span = Math.max(summary.daysInMonth - 1, 1);
   const x = (index: number) => round((index / span) * width);
   const y = (value: number) => round(height - (value / max) * height);
@@ -93,7 +104,7 @@ export function spendChart(summary: Pick<TelemetrySpendSummary, "daily" | "daysI
   return {
     area,
     forecastLine,
-    labels: ticks.map((tick) => `$${Number.isInteger(tick) ? tick : tick.toFixed(2)}`),
+    labels: ticks.map((tick) => `$${Number.isInteger(tick) ? tick : tick.toFixed(places)}`),
     max,
     point: last,
     ticks,
@@ -155,7 +166,11 @@ const dateLabel = (ms: number, withYear = false) => new Date(ms).toLocaleDateStr
   day: "numeric", month: withYear ? "long" : "short", timeZone: "UTC", ...(withYear ? { year: "numeric" } : {}),
 });
 
-export function planSummary(plan: TelemetryPlan | null, trialDays: number, now = Date.now()): PlanSummary {
+// "unavailable" is a plan the billing provider could not tell us about.
+export function planSummary(plan: TelemetryPlan | "unavailable" | null, trialDays: number, now = Date.now()): PlanSummary {
+  if (plan === "unavailable") {
+    return { label: "Plan", note: "Billing couldn't be reached. Reload the page to try again.", progress: null, value: "Unavailable" };
+  }
   if (!plan || plan.status === "none") {
     return { label: "Free trial", note: "Start the trial to send telemetry.", progress: null, value: "Not started" };
   }

@@ -1093,7 +1093,7 @@ export const telemetryWorkspaceSettings = pgTable(
     // The thresholds, in percent, already noticed in that month.
     spendNoticeThresholds: integer("spend_notice_thresholds").array().notNull().default(sql`'{}'::integer[]`),
     setupDismissedAt: timestamp("setup_dismissed_at", { withTimezone: true }),
-    updatedBy: text("updated_by"),
+    updatedBy: uuid("updated_by").references(() => user.id, { onDelete: "set null" }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [

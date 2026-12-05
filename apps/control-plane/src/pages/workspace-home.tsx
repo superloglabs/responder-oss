@@ -81,7 +81,16 @@ function Setup({ home, onDismiss }: { home: WorkspaceHome; onDismiss: () => void
   );
 }
 
-function NewErrors({ issues }: { issues: ErrorIssueListItem[] }) {
+// What a rail section says while its data loads or after it failed.
+function loadState<T>(loaded: Loaded<T>, what: string): string | null {
+  if (loaded.error) return `Couldn't load ${what}`;
+  if (loaded.value === undefined) return "Loading…";
+  return null;
+}
+
+function NewErrors({ loaded }: { loaded: Loaded<{ issues: ErrorIssueListItem[] } | null> }) {
+  const issues = loaded.value?.issues ?? [];
+  const state = loadState(loaded, "errors");
   const now = new Date();
   const days = newErrorDays(issues, now, 34);
   const weekAgo = now.getTime() - 7 * 86_400_000;
@@ -91,9 +100,10 @@ function NewErrors({ issues }: { issues: ErrorIssueListItem[] }) {
   return (
     <section aria-labelledby="home-errors" className="homeRail__section homeRail__section--ruled">
       <div className="homeSection__head">
-        <div><h2 id="home-errors">New errors</h2><p>{recent.length === 0 ? "None in the last 7 days" : `${recent.length} in the last 7 days`}</p></div>
+        <div><h2 id="home-errors">New errors</h2><p>{state ?? (recent.length === 0 ? "None in the last 7 days" : `${recent.length} in the last 7 days`)}</p></div>
         <DetailsLink to="/errors" />
       </div>
+      {loaded.error ? <p className="homeError" role="alert">{loaded.error}</p> : null}
       <div aria-label={`New errors per day for the last ${days.length} days`} className="homeBars" role="img">
         {days.map((count, index) => (
           <span className={count > 0 ? "isActive" : undefined} key={index} style={count > 0 ? { height: `${Math.max(25, (count / peak) * 100)}%` } : undefined} />
@@ -116,20 +126,23 @@ function NewErrors({ issues }: { issues: ErrorIssueListItem[] }) {
   );
 }
 
-function Alerts({ alerts, channels }: { alerts: TelemetryAlertSummary[]; channels: TelemetryAlertSlackChannel[] }) {
+function Alerts({ channels, loaded }: { channels: TelemetryAlertSlackChannel[]; loaded: Loaded<TelemetryAlertSummary[] | null> }) {
+  const alerts = loaded.value ?? [];
+  const state = loadState(loaded, "alerts");
   const firing = alerts.filter((alert) => alert.enabled && alert.firingGroups > 0).length;
   const watching = alerts.filter((alert) => alert.enabled).length;
   const channelIds = [...new Set(alerts.map((alert) => alert.slack?.channelId).filter((id): id is string => Boolean(id)))];
   const channelNames = channelIds.map((id) => channels.find((channel) => channel.channelId === id)?.name).filter(Boolean);
-  const summary = alerts.length === 0
+  const summary = state ?? (alerts.length === 0
     ? "None yet"
-    : [`${watching} watching`, firing > 0 ? `${firing} firing` : "all OK", ...(channelNames.length > 0 ? [`#${channelNames[0]}${channelNames.length > 1 ? ` and ${channelNames.length - 1} more` : ""}`] : [])].join(" · ");
+    : [`${watching} watching`, firing > 0 ? `${firing} firing` : "all OK", ...(channelNames.length > 0 ? [`#${channelNames[0]}${channelNames.length > 1 ? ` and ${channelNames.length - 1} more` : ""}`] : [])].join(" · "));
   return (
     <section aria-labelledby="home-alerts" className="homeRail__section homeRail__section--ruled">
       <div className="homeSection__head">
         <div><h2 id="home-alerts">Alerts</h2><p>{summary}</p></div>
         <DetailsLink to="/alerts" />
       </div>
+      {loaded.error ? <p className="homeError" role="alert">{loaded.error}</p> : null}
       {alerts.length > 0 ? (
         <ul className="homeList">
           {[...alerts].sort((a, b) => b.firingGroups - a.firingGroups).slice(0, 4).map((alert) => (
@@ -147,7 +160,22 @@ function Alerts({ alerts, channels }: { alerts: TelemetryAlertSummary[]; channel
   );
 }
 
-function SignalCard({ billing, findings }: { billing: SignalBilling | null | undefined; findings: SignalFindingSummary[] | undefined }) {
+// Findings Home reads to count those waiting for review.
+const FINDINGS_READ = 100;
+
+function SignalCard({ billing: loaded, findings }: {
+  // A null value is a workspace without Signal.
+  billing: Loaded<SignalBilling | null>;
+  findings: { findings: SignalFindingSummary[]; total: number } | undefined;
+}) {
+  const billing = loaded.value;
+  if (billing === undefined) {
+    return (
+      <HomeCard subtitle={loaded.error ? "Couldn't load" : "Loading…"} title="Signal" to="/signal/findings">
+        {loaded.error ? <p className="homeError" role="alert">{loaded.error}</p> : <div />}
+      </HomeCard>
+    );
+  }
   if (!billing?.plan) {
     return (
       <HomeCard subtitle="Off" title="Signal" to="/signal/setup">
@@ -161,8 +189,11 @@ function SignalCard({ billing, findings }: { billing: SignalBilling | null | und
       </HomeCard>
     );
   }
-  const waiting = findings?.filter((finding) => finding.status === "new").length ?? 0;
-  const latest = findings?.[0];
+  const list = findings?.findings ?? [];
+  const waiting = list.filter((finding) => finding.status === "new").length;
+  // Past the findings read, the count is a lower bound.
+  const more = findings !== undefined && findings.total > list.length;
+  const latest = list[0];
   const used = Math.min(1, billing.included > 0 ? billing.used / billing.included : 0);
   return (
     <HomeCard subtitle={billing.plan.name} title="Signal" to="/signal/findings">
@@ -170,7 +201,7 @@ function SignalCard({ billing, findings }: { billing: SignalBilling | null | und
         <p className="homeCard__figure">{billing.used} <span>of {billing.included} findings</span></p>
         <div className="homeMeter" role="presentation"><span style={{ width: `${used * 100}%` }} /></div>
         <HomeRows rows={[
-          { label: "Waiting for review", value: waiting },
+          { label: "Waiting for review", value: findings ? `${waiting}${more ? "+" : ""}` : "—" },
           { label: "Latest", value: latest ? timeAgo(latest.postedAt) : "None yet" },
         ]} />
       </div>
@@ -178,9 +209,15 @@ function SignalCard({ billing, findings }: { billing: SignalBilling | null | und
   );
 }
 
-function BillingCard({ signalPrice, usage }: { signalPrice: number | null; usage: TelemetryUsage | undefined }) {
-  if (!usage) return <HomeCard subtitle="Loading…" title="Billing" to="/settings/usage"><div /></HomeCard>;
-  const plan = planSummary(usage.account?.plan ?? null, usage.trialDays);
+function BillingCard({ error, signalPrice, usage }: { error: string | undefined; signalPrice: number | null; usage: TelemetryUsage | undefined }) {
+  if (!usage) {
+    return (
+      <HomeCard subtitle={error ? "Couldn't load" : "Loading…"} title="Billing" to="/settings/usage">
+        {error ? <p className="homeError" role="alert">{error}</p> : <div />}
+      </HomeCard>
+    );
+  }
+  const plan = planSummary(usage.accountUnavailable ? "unavailable" : usage.account?.plan ?? null, usage.trialDays);
   const rate = signalPrice ? `$${signalPrice}/mo + $${usage.pricePerGb}/GB` : `$${usage.pricePerGb} per GB`;
   const card = cardLabel(usage.account?.card ?? null);
   const billed = usage.metered && usage.billingEnabled;
@@ -213,7 +250,7 @@ export function WorkspaceHomePage() {
   const alerts = useLoaded(fetchAlerts);
   const channels = useLoaded(fetchAlertSlackChannels);
   const signalBilling = useLoaded(signal ? fetchSignalBilling : null, [signal]);
-  const findings = useLoaded(signal ? () => fetchFindings({ days: 30, offset: 0, search: "" }) : null, [signal]);
+  const findings = useLoaded(signal ? () => fetchFindings({ days: 30, limit: FINDINGS_READ, offset: 0, search: "" }) : null, [signal]);
 
   const signalPrice = signalBilling.value?.plan?.price ?? null;
   const summary = usage.value?.summary;
@@ -264,8 +301,8 @@ export function WorkspaceHomePage() {
                 }))} />
               </div>
             </HomeCard>
-            <SignalCard billing={signal ? signalBilling.value ?? (signalBilling.error ? null : undefined) : null} findings={findings.value?.findings} />
-            <BillingCard signalPrice={signalPrice} usage={usage.value} />
+            <SignalCard billing={signal ? signalBilling : { value: null }} findings={findings.value} />
+            <BillingCard error={usage.error} signalPrice={signalPrice} usage={usage.value} />
           </div>
         </div>
 
@@ -273,8 +310,8 @@ export function WorkspaceHomePage() {
           {home.value && !dismissed ? (
             <Setup home={home.value} onDismiss={() => { setDismissed(true); void dismissSetup(); }} />
           ) : null}
-          <NewErrors issues={errors.value?.issues ?? []} />
-          <Alerts alerts={alerts.value ?? []} channels={channels.value ?? []} />
+          <NewErrors loaded={errors} />
+          <Alerts channels={channels.value ?? []} loaded={alerts} />
         </aside>
       </div>
     </AppShell>

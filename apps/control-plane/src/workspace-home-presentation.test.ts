@@ -20,6 +20,14 @@ describe("formatting", () => {
     expect(formatBytes(46_000_000_000)).toBe("46.0 GB");
     expect(formatBytes(312_400_000)).toBe("312 MB");
     expect(formatBytes(0)).toBe("0 GB");
+  });
+
+  it("moves to the next unit before rounding reaches 1000", () => {
+    expect(formatBytes(999_600)).toBe("1 MB");
+    expect(formatBytes(999_400)).toBe("999 KB");
+    expect(formatBytes(999_999_999)).toBe("1.0 GB");
+    expect(formatBytes(999_960_000_000)).toBe("1.00 TB");
+    expect(formatBytes(999_940_000_000)).toBe("999.9 GB");
     expect(cardLabel({ brand: "visa", last4: "4242" })).toBe("Visa ending in 4242");
     expect(cardLabel(null)).toBeNull();
   });
@@ -63,6 +71,20 @@ describe("spendChart", () => {
     const chart = spendChart({ daily: [{ cumulative: 1, day: "2026-11-01" }], daysInMonth: 30, forecast: null, totalCost: 1 }, 300, 100);
     expect(chart.forecastLine).toBeNull();
     expect(chart.todayX).toBeNull();
+  });
+});
+
+describe("spendChart labels", () => {
+  const summary = (totalCost: number) => ({ daily: [{ cumulative: totalCost, day: "2026-12-01" }], daysInMonth: 31, forecast: null, totalCost });
+
+  it("keeps small ticks apart", () => {
+    expect(spendChart(summary(0.012), 300, 100).labels).toEqual(["$0.015", "$0.010", "$0.005", "$0"]);
+    expect(spendChart(summary(0.001), 300, 100).labels).toEqual(["$0.0015", "$0.0010", "$0.0005", "$0"]);
+  });
+
+  it("uses cents for ordinary amounts", () => {
+    expect(spendChart(summary(7), 300, 100).labels).toEqual(["$7.50", "$5", "$2.50", "$0"]);
+    expect(spendChart(summary(0.5), 300, 100).labels).toEqual(["$0.60", "$0.40", "$0.20", "$0"]);
   });
 });
 
@@ -112,5 +134,9 @@ describe("planSummary", () => {
 
   it("says when the trial hasn't started", () => {
     expect(planSummary(null, 7, now)).toMatchObject({ value: "Not started" });
+  });
+
+  it("says the plan is unknown when billing could not be read", () => {
+    expect(planSummary("unavailable", 7, now)).toMatchObject({ label: "Plan", progress: null, value: "Unavailable" });
   });
 });

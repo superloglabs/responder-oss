@@ -196,10 +196,15 @@ export function telemetryPlanState(customer: Pick<Customer, "subscriptions">, no
   };
 }
 
-// The workspace's plan, card, and invoices for the per-GB plan.
-export async function telemetryBillingAccount(organizationId: string): Promise<TelemetryBillingAccount> {
+// The workspace's plan, card, and per-GB plan invoices. The billing customer
+// is shared with Signal, so other plans' invoices are left out. The member's
+// email and name are passed in case this read creates the customer.
+export async function telemetryBillingAccount(
+  organizationId: string,
+  data?: BillingCustomerData,
+): Promise<TelemetryBillingAccount> {
   const client = requireClient();
-  await getCustomer(client, organizationId);
+  await getCustomer(client, organizationId, data);
   const customer = await client.customers.get({ customerId: organizationId, expand: ["payment_method", "invoices"] });
   const full = customer as unknown as Customer & {
     invoices?: Array<{ createdAt: number; currency: string; hostedInvoiceUrl?: string | null; planIds: string[]; status: string; stripeId: string; total: number }>;
@@ -208,7 +213,7 @@ export async function telemetryBillingAccount(organizationId: string): Promise<T
   return {
     card: customerCard(full.paymentMethod),
     invoices: (full.invoices ?? [])
-      .slice()
+      .filter((invoice) => invoice.planIds.includes(TELEMETRY_PAYG_PLAN_ID))
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, 12)
       .map((invoice) => ({

@@ -18,6 +18,12 @@ describe("monthWindow", () => {
     expect(monthWindow("december")).toBeNull();
   });
 
+  it("refuses years Date.UTC would move into the 1900s", () => {
+    expect(monthWindow("0001-01")).toBeNull();
+    expect(monthWindow("0099-12")).toBeNull();
+    expect(monthWindow("1970-01")?.from).toEqual(new Date("1970-01-01T00:00:00Z"));
+  });
+
   it("names the month of a date in UTC", () => {
     expect(monthKey(new Date("2026-12-31T23:30:00-02:00"))).toBe("2027-01");
   });

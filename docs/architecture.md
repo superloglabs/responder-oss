@@ -382,15 +382,25 @@ and the GB and cost per signal. Usage isn't attributed to services; that
 would need ingest to read every OTLP body. For a workspace on the per-GB
 plan it also shows the plan (trial days left, next invoice, or the end of a
 canceled plan), the card and latest invoices from Autumn, the Stripe
-customer portal, and canceling at the end of the period. Home adds Signal's
-monthly plan price to the spend when Signal has a plan.
+customer portal, and canceling at the end of the period. Only per-GB plan
+invoices are listed, since the Autumn customer is shared with Signal. When
+Autumn can't be read, the plan shows as unavailable rather than as not
+started. Home adds Signal's monthly plan price to the spend when Signal has a
+plan. Home's ingestion status counts services that sent logs or spans (from
+`events_per_minute`) or metrics (from the `otel_metrics_*` tables) in the
+last day.
 
 Owners and admins can set a monthly spend limit in
 `telemetry_workspace_settings`. Telemetry keeps arriving past it. Every 15
 minutes the worker emails the workspace's owners and admins when the month's
-telemetry spend reaches 80% and 100% of the limit, once per threshold and
-month, with a Resend idempotency key per address; a changed limit starts the
-notices over. The pass does nothing while billing is off.
+telemetry spend reaches 80% and 100% of the limit. Spend that jumps past
+both in one pass gets both emails. Each address's email is tracked in
+`billing_notification_deliveries` under a period key of the month, limit,
+and threshold, with the same retry rules as the billing limit notice; the
+threshold is recorded in `telemetry_workspace_settings` once every address
+has its email. Changing the limit starts the month's notices over; saving the
+same limit does not. A workspace that fails is skipped until the next pass.
+The pass does nothing while billing is off.
 
 ### Usage balances
 

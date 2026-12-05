@@ -38,11 +38,13 @@ export function monthKey(date: Date): string {
   return date.toISOString().slice(0, 7);
 }
 
-// A YYYY-MM month as [from, to) in UTC, or null for anything else.
+// A YYYY-MM month from 1970 on as [from, to) in UTC, or null for anything
+// else.
 export function monthWindow(month: string): { daysInMonth: number; from: Date; to: Date } | null {
   const match = /^(\d{4})-(0[1-9]|1[0-2])$/u.exec(month);
   if (!match) return null;
   const year = Number(match[1]);
+  if (year < 1970) return null;
   const index = Number(match[2]) - 1;
   const from = new Date(Date.UTC(year, index, 1));
   const to = new Date(Date.UTC(year, index + 1, 1));

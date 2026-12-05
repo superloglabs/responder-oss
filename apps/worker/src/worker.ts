@@ -451,7 +451,9 @@ let telemetrySpendNoticePass: Promise<void> | undefined;
 function noticeTelemetrySpendLimits(): Promise<void> {
   telemetrySpendNoticePass ??= notifyTelemetrySpendLimits()
     .then((result) => {
-      if (result.notices > 0) console.log(JSON.stringify({ ...result, event: "telemetry_spend_noticed" }));
+      if (result.notices > 0 || result.failed > 0) {
+        console.log(JSON.stringify({ ...result, event: "telemetry_spend_noticed" }));
+      }
     })
     .catch((error: unknown) => {
       void reportWorkerException(error, { operation: "telemetry_usage" });
@@ -1464,6 +1466,7 @@ pollers.automationUsageBilling = setInterval(
 pollers.automationUsageBilling.unref();
 pollers.telemetryUsageBilling = setInterval(() => void reportTelemetryUsageBilling(), 5 * 60 * 1_000);
 pollers.telemetrySpendNotices = setInterval(() => void noticeTelemetrySpendLimits(), 15 * 60 * 1_000);
+pollers.telemetrySpendNotices.unref();
 pollers.telemetryUsageBilling.unref();
 pollers.replayRequest = setInterval(
   () => void drainInvestigationReplayRequests(),

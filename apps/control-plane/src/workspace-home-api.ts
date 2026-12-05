@@ -42,6 +42,8 @@ export type TelemetryUsage = {
     invoices: Array<{ createdAt: number; currency: string; id: string; status: string; total: number; url: string | null }>;
     plan: TelemetryPlan;
   } | null;
+  // The billing provider could not be read, so the plan is unknown.
+  accountUnavailable: boolean;
   billingEnabled: boolean;
   canManage: boolean;
   metered: boolean;

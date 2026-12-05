@@ -33,23 +33,29 @@ export async function getTelemetryWorkspaceSettings(organizationId: string): Pro
 }
 
 // Sets or clears the monthly limit. A changed limit starts its notices over
-// for the month, so a raised limit warns again when spend reaches it.
+// for the month, so a raised limit warns again when spend reaches it; saving
+// the same limit keeps them.
 export async function setTelemetrySpendLimit(input: {
   organizationId: string;
   spendLimitCents: number | null;
   updatedBy: string;
 }): Promise<void> {
-  const values = {
-    spendLimitCents: input.spendLimitCents,
-    spendNoticeMonth: null,
-    spendNoticeThresholds: [] as number[],
-    updatedAt: new Date(),
-    updatedBy: input.updatedBy,
-  };
+  const table = telemetryWorkspaceSettings;
+  const unchanged = sql`${table.spendLimitCents} IS NOT DISTINCT FROM ${input.spendLimitCents}::integer`;
+  const updatedAt = new Date();
   await getDatabase()
-    .insert(telemetryWorkspaceSettings)
-    .values({ organizationId: input.organizationId, ...values })
-    .onConflictDoUpdate({ set: values, target: telemetryWorkspaceSettings.organizationId });
+    .insert(table)
+    .values({ organizationId: input.organizationId, spendLimitCents: input.spendLimitCents, updatedAt, updatedBy: input.updatedBy })
+    .onConflictDoUpdate({
+      set: {
+        spendLimitCents: input.spendLimitCents,
+        spendNoticeMonth: sql`CASE WHEN ${unchanged} THEN ${table.spendNoticeMonth} ELSE NULL END`,
+        spendNoticeThresholds: sql`CASE WHEN ${unchanged} THEN ${table.spendNoticeThresholds} ELSE '{}'::integer[] END`,
+        updatedAt,
+        updatedBy: input.updatedBy,
+      },
+      target: table.organizationId,
+    });
 }
 
 export async function dismissTelemetrySetup(organizationId: string, updatedBy: string): Promise<void> {

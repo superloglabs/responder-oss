@@ -29,6 +29,7 @@ vi.mock("./autumn.js", () => ({
 const {
   TELEMETRY_GB_FEATURE_ID,
   cancelTelemetryPlan,
+  resumeTelemetryPlan,
   createTelemetryTrialCheckout,
   customerCard,
   forgetTelemetryBilling,
@@ -250,13 +251,15 @@ describe("telemetry plan and account", () => {
     mocks.getOrCreate.mockResolvedValue(customer([]));
     mocks.get.mockResolvedValue({
       invoices: [
-        { createdAt: 1, currency: "usd", hostedInvoiceUrl: null, planIds: [], status: "paid", stripeId: "in_old", total: 1 },
-        { createdAt: 2, currency: "usd", hostedInvoiceUrl: "https://invoice.example.com", planIds: [], status: "paid", stripeId: "in_new", total: 2.5 },
+        { createdAt: 1, currency: "usd", hostedInvoiceUrl: null, planIds: ["telemetry_payg"], status: "paid", stripeId: "in_old", total: 1 },
+        { createdAt: 2, currency: "usd", hostedInvoiceUrl: "https://invoice.example.com", planIds: ["telemetry_payg"], status: "paid", stripeId: "in_new", total: 2.5 },
+        { createdAt: 3, currency: "usd", hostedInvoiceUrl: null, planIds: ["signal_pro"], status: "paid", stripeId: "in_signal", total: 100 },
       ],
       paymentMethod: { card: { brand: "mastercard", last4: "5372" } },
       subscriptions: [subscription({ trialEndsAt: Date.now() + 86_400_000 })],
     });
-    const account = await telemetryBillingAccount(organizationId);
+    const account = await telemetryBillingAccount(organizationId, { email: "ada@example.com", name: "Ada" });
+    expect(mocks.getOrCreate).toHaveBeenCalledWith(expect.objectContaining({ customerId: organizationId, email: "ada@example.com", name: "Ada" }));
     expect(mocks.get).toHaveBeenCalledWith({ customerId: organizationId, expand: ["payment_method", "invoices"] });
     expect(account.card).toEqual({ brand: "mastercard", last4: "5372" });
     expect(account.invoices.map((invoice) => invoice.id)).toEqual(["in_new", "in_old"]);
@@ -271,6 +274,17 @@ describe("telemetry plan and account", () => {
     mocks.getOrCreate.mockResolvedValue(customer([{ planId: "telemetry_payg", status: "active" }]));
     expect(await cancelTelemetryPlan(organizationId)).toBe(true);
     expect(mocks.update).toHaveBeenCalledWith({ cancelAction: "cancel_end_of_cycle", customerId: organizationId, planId: "telemetry_payg" });
+    delete process.env.BILLING_ENABLED;
+  });
+
+  it("resumes a canceled plan only when there's a plan", async () => {
+    process.env.BILLING_ENABLED = "true";
+    mocks.getOrCreate.mockResolvedValue(customer([]));
+    expect(await resumeTelemetryPlan(organizationId)).toBe(false);
+    expect(mocks.update).not.toHaveBeenCalledWith(expect.objectContaining({ cancelAction: "uncancel" }));
+    mocks.getOrCreate.mockResolvedValue(customer([{ planId: "telemetry_payg", status: "active" }]));
+    expect(await resumeTelemetryPlan(organizationId)).toBe(true);
+    expect(mocks.update).toHaveBeenCalledWith({ cancelAction: "uncancel", customerId: organizationId, planId: "telemetry_payg" });
     delete process.env.BILLING_ENABLED;
   });
 });

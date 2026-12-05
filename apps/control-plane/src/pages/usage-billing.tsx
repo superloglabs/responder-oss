@@ -57,9 +57,11 @@ function Breakdown({ usage }: { usage: TelemetryUsage }) {
   );
 }
 
+const limitInput = (cents: number | null) => (cents ? String(cents / 100) : "");
+
 function SpendLimit({ usage, onSaved }: { usage: TelemetryUsage; onSaved: (cents: number | null) => void }) {
   const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState(usage.spendLimitCents ? String(usage.spendLimitCents / 100) : "");
+  const [value, setValue] = useState(limitInput(usage.spendLimitCents));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   async function save(dollars: number | null) {
@@ -96,13 +98,13 @@ function SpendLimit({ usage, onSaved }: { usage: TelemetryUsage; onSaved: (cents
       {usage.canManage ? (
         editing ? (
           <form className="usageLimitForm" onSubmit={submit}>
-            <input aria-label="Monthly limit in dollars" autoFocus inputMode="decimal" min="1" onChange={(event) => setValue(event.target.value)} placeholder="50" step="1" type="number" value={value} />
+            <input aria-label="Monthly limit in dollars" autoFocus inputMode="decimal" min="0.01" onChange={(event) => setValue(event.target.value)} placeholder="50" step="0.01" type="number" value={value} />
             <button className="homeButton" disabled={saving} type="submit">{saving ? "Saving…" : "Save"}</button>
             <button className="homeButton" disabled={saving} onClick={() => setEditing(false)} type="button">Cancel</button>
           </form>
         ) : (
           <div className="usageLimitForm">
-            <button className="homeButton homeButton--block" onClick={() => setEditing(true)} type="button">{limit ? "Change limit" : "Add limit"}</button>
+            <button className="homeButton homeButton--block" onClick={() => { setValue(limitInput(limit)); setError(null); setEditing(true); }} type="button">{limit ? "Change limit" : "Add limit"}</button>
             {limit ? <button className="homeButton" disabled={saving} onClick={() => void save(null)} type="button">Remove</button> : null}
           </div>
         )
@@ -208,6 +210,7 @@ export function UsageBillingPage() {
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [signalBilling, setSignalBilling] = useState<SignalBilling | null>(null);
+  const [signalError, setSignalError] = useState(false);
 
   useEffect(() => {
     let current = true;
@@ -221,11 +224,14 @@ export function UsageBillingPage() {
   useEffect(() => {
     if (!signal) return;
     let current = true;
-    fetchSignalBilling().then((value) => { if (current) setSignalBilling(value); }, () => undefined);
+    fetchSignalBilling().then(
+      (value) => { if (current) { setSignalBilling(value); setSignalError(false); } },
+      () => { if (current) setSignalError(true); },
+    );
     return () => { current = false; };
   }, [signal]);
 
-  const plan = usage ? planSummary(usage.account?.plan ?? null, usage.trialDays) : null;
+  const plan = usage ? planSummary(usage.accountUnavailable ? "unavailable" : usage.account?.plan ?? null, usage.trialDays) : null;
   const trialing = usage?.account?.plan.status === "trialing";
   const currentMonth = usage?.summary.month === months[0];
 
@@ -282,9 +288,11 @@ export function UsageBillingPage() {
               <div className="homeSection__head">
                 <div>
                   <h2 id="usage-signal">Signal</h2>
-                  <p>{signalBilling?.plan ? `${signalBilling.plan.name}, ${formatDollars(signalBilling.plan.price)} a month` : "Off. From $100 a month."}</p>
+                  <p>{signalBilling?.plan
+                    ? `${signalBilling.plan.name}, ${formatDollars(signalBilling.plan.price)} a month`
+                    : signalBilling ? "Off. From $100 a month." : signalError ? "Couldn't load the plan. Reload the page to try again." : "Loading…"}</p>
                 </div>
-                <Link className="homeLink" to="/signal/setup/plan">{signalBilling?.plan ? "Change" : "See plans"}</Link>
+                {signalBilling ? <Link className="homeLink" to="/signal/setup/plan">{signalBilling.plan ? "Change" : "See plans"}</Link> : null}
               </div>
             </section>
           ) : null}

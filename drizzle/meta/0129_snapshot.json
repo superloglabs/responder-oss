@@ -1,5 +1,5 @@
 {
-  "id": "6371a91c-03fb-4094-83b8-83a9954da8b1",
+  "id": "35006b34-5ac3-42eb-b17b-870b300764d6",
   "prevId": "9c87e0e8-da06-45b4-8ed9-9c3d5a0cebfe",
   "version": "7",
   "dialect": "postgresql",
@@ -13738,7 +13738,7 @@
         },
         "updated_by": {
           "name": "updated_by",
-          "type": "text",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": false
         },
@@ -13780,6 +13780,19 @@
             "id"
           ],
           "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "telemetry_workspace_settings_updated_by_user_id_fk": {
+          "name": "telemetry_workspace_settings_updated_by_user_id_fk",
+          "tableFrom": "telemetry_workspace_settings",
+          "tableTo": "user",
+          "columnsFrom": [
+            "updated_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
           "onUpdate": "no action"
         }
       },

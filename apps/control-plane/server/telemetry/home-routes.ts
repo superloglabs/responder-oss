@@ -7,7 +7,6 @@ import {
   TELEMETRY_PRICE_PER_GB,
   TELEMETRY_TRIAL_DAYS,
   telemetryBillingAccount,
-  type TelemetryBillingAccount,
 } from "../../../../packages/core/src/billing/telemetry-billing.js";
 import { monthKey, monthWindow, telemetrySpendSummary } from "../../../../packages/core/src/billing/telemetry-spend.js";
 import { listOrganizationIntegrationAccounts } from "../../../../packages/core/src/db/integrations.js";
@@ -34,7 +33,7 @@ import { limitedTelemetryClient } from "../workspace-limits.js";
 type Tenant = { ok: true; organizationId: string; role: string; user: { email: string; id: string; name: string } };
 
 export type HomeRouteDependencies = {
-  account: (organizationId: string) => Promise<TelemetryBillingAccount>;
+  account: typeof telemetryBillingAccount;
   billingEnabled: () => boolean;
   cancelPlan: typeof cancelTelemetryPlan;
   dismissSetup: typeof dismissTelemetrySetup;
@@ -72,24 +71,57 @@ function workspaceClient(organizationId: string): TelemetryClient | null {
   return client ? limitedTelemetryClient(client, organizationId) : null;
 }
 
-// Services that sent logs or spans in the last day, and the latest minute
-// any did, from the per-minute rollup.
-async function telemetryStatus(organizationId: string): Promise<TelemetryStatus> {
-  const client = workspaceClient(organizationId);
-  if (!client || !(await rollupAvailable(client))) return { lastSeenAt: null, services: 0 };
+const METRIC_TABLES = [
+  "otel_metrics_gauge",
+  "otel_metrics_sum",
+  "otel_metrics_histogram",
+  "otel_metrics_exp_histogram",
+  "otel_metrics_summary",
+] as const;
+
+type SeenRow = { last_seen: string; rows: string | number; services: string[] };
+
+async function seen(client: TelemetryClient, query: string, organizationId: string): Promise<SeenRow | null> {
   const result = await client.query({
     clickhouse_settings: { max_execution_time: 5 },
     format: "JSONEachRow",
     query_params: { organizationId },
-    query: `
-      SELECT uniqExact(service) AS services, toString(max(minute)) AS last_seen, count() AS rows
-      FROM events_per_minute
-      WHERE project_id = {organizationId:String} AND minute >= now() - INTERVAL 1 DAY
-    `,
+    query,
   });
-  const [row] = (await result.json()) as Array<{ last_seen: string; rows: string | number; services: string | number }>;
-  if (!row || Number(row.rows) === 0) return { lastSeenAt: null, services: 0 };
-  return { lastSeenAt: `${row.last_seen.replace(" ", "T")}Z`, services: Number(row.services) };
+  const [row] = (await result.json()) as SeenRow[];
+  return row && Number(row.rows) > 0 ? row : null;
+}
+
+// Services that sent logs, spans, or metrics in the last day, and the latest
+// minute any did. Logs and spans come from the per-minute rollup; metrics
+// are not in it, so each metric table is read too. A metric table that is
+// missing or slow is skipped.
+export async function telemetryStatusFrom(client: TelemetryClient, organizationId: string): Promise<TelemetryStatus> {
+  const events = (async () => {
+    if (!(await rollupAvailable(client))) return null;
+    return seen(client, `
+      SELECT groupUniqArray(1000)(service) AS services, toString(max(minute)) AS last_seen, count() AS rows
+      FROM events_per_minute
+      WHERE project_id = {organizationId:String} AND signal IN ('logs', 'traces') AND minute >= now() - INTERVAL 1 DAY
+    `, organizationId);
+  })();
+  const metrics = METRIC_TABLES.map((table) => seen(client, `
+      SELECT groupUniqArray(1000)(ServiceName) AS services, toString(toDateTime(max(TimeUnix))) AS last_seen, count() AS rows
+      FROM ${table}
+      WHERE SuperlogProjectId = {organizationId:String} AND TimeUnix >= now() - INTERVAL 1 DAY
+    `, organizationId).catch(() => null));
+  const rows = (await Promise.all([events, ...metrics])).filter((row): row is SeenRow => row !== null);
+  if (rows.length === 0) return { lastSeenAt: null, services: 0 };
+  const lastSeen = rows.map((row) => row.last_seen).sort().at(-1)!;
+  return {
+    lastSeenAt: `${lastSeen.replace(" ", "T")}Z`,
+    services: new Set(rows.flatMap((row) => row.services)).size,
+  };
+}
+
+async function telemetryStatus(organizationId: string): Promise<TelemetryStatus> {
+  const client = workspaceClient(organizationId);
+  return client ? telemetryStatusFrom(client, organizationId) : { lastSeenAt: null, services: 0 };
 }
 
 // Whether spans from a deployed environment arrived in the last day. Null
@@ -213,22 +245,24 @@ export function createHomeRoutes(overrides: Partial<HomeRouteDependencies> = {})
         dependencies.usage(tenant.organizationId, window.from, window.to),
         dependencies.settings(tenant.organizationId),
         metered && billingEnabled
-          ? dependencies.account(tenant.organizationId).then(
-            (value) => ({ value }),
+          ? dependencies.account(tenant.organizationId, { email: tenant.user.email, name: tenant.user.name }).then(
+            (value) => ({ unavailable: false, value }),
             (error: unknown) => {
               console.error(JSON.stringify({
                 errorMessage: error instanceof Error ? error.message : String(error),
                 event: "telemetry_billing_account_failed",
                 organizationId: tenant.organizationId,
               }));
-              return { value: null };
+              return { unavailable: true, value: null };
             },
           )
-          : Promise.resolve({ value: null }),
+          : Promise.resolve({ unavailable: false, value: null }),
       ]);
       const summary = telemetrySpendSummary({ month, now, pricePerGb: TELEMETRY_PRICE_PER_GB, rows });
       return context.json({
         account: account.value,
+        // The billing provider could not be read; the plan is unknown.
+        accountUnavailable: account.unavailable,
         billingEnabled,
         canManage: isAdmin(tenant.role),
         metered,
