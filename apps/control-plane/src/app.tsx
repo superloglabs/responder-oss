@@ -130,6 +130,8 @@ const SignalSetup = lazyNamed(() => import("./signal/setup"), "SignalSetup");
 const SignalFindings = lazyNamed(() => import("./signal/findings"), "SignalFindings");
 const SignalFindingDetail = lazyNamed(() => import("./signal/findings"), "SignalFindingDetail");
 const SignalUsage = lazyNamed(() => import("./signal/usage"), "SignalUsage");
+const WorkspaceHomePage = lazyNamed(() => import("./pages/workspace-home"), "WorkspaceHomePage");
+const UsageBillingPage = lazyNamed(() => import("./pages/usage-billing"), "UsageBillingPage");
 
 function ProtectedApp() {
   return (
@@ -139,9 +141,12 @@ function ProtectedApp() {
   );
 }
 
+// /app is Home for a workspace with telemetry, and sends others to their
+// landing page.
 function HomeRedirect() {
   const capabilities = useOrganizationCapabilities();
-  return <Navigate replace to={homePath(capabilities)} />;
+  const target = homePath(capabilities);
+  return target === "/app" ? <WorkspaceHomePage /> : <Navigate replace to={target} />;
 }
 
 function LegacyBillingRedirect() {
@@ -293,6 +298,7 @@ export function App() {
         />
         <Route element={<SettingsPage />} path="/settings" />
         <Route element={<BillingPage />} path="/settings/billing" />
+        <Route element={<UsageBillingPage />} path="/settings/usage" />
         <Route element={<WorkspaceSettingsPage />} path="/settings/workspace" />
         <Route element={<TagModeSettingsPage />} path="/settings/tag-mode" />
         <Route element={<ModelAccessSettingsPage />} path="/settings/models" />

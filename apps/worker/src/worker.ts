@@ -113,6 +113,7 @@ import { buildSandboxImage, maintainSandboxImages } from "./sandbox-image.js";
 import { settleUnbilledAutomationModelUsage } from "@responder/core/automations/model-usage-billing";
 import { settleUnbilledUsage } from "@responder/core/billing/usage-billing";
 import { reportTelemetryUsage } from "@responder/core/billing/telemetry-billing";
+import { notifyTelemetrySpendLimits } from "@responder/core/billing/telemetry-spend-notices";
 import { flushTelemetryUsage } from "@responder/core/telemetry/usage-meter";
 import { BILLING_NOTICE_RETRY_WINDOW_MS } from "@responder/core/billing/notifications";
 import { defaultAlertAutomationDependencies, startAlertAutomations } from "./telemetry-alert-automations.js";
@@ -182,6 +183,7 @@ const pollers: {
   heartbeat?: NodeJS.Timeout;
   automationUsageBilling?: NodeJS.Timeout;
   telemetryUsageBilling?: NodeJS.Timeout;
+  telemetrySpendNotices?: NodeJS.Timeout;
   brokerGrantCleanup?: NodeJS.Timeout;
   archivedSandboxCleanup?: NodeJS.Timeout;
   errorIssues?: NodeJS.Timeout;
@@ -442,6 +444,31 @@ async function waiveFailedInvestigationUsage(
 
 let automationUsageBillingPass: Promise<void> | undefined;
 let telemetryUsageBillingPass: Promise<void> | undefined;
+let telemetrySpendNoticePass: Promise<void> | undefined;
+
+// Emails owners and admins of workspaces whose telemetry spend reached 80%
+// or 100% of their monthly limit, one pass at a time.
+function noticeTelemetrySpendLimits(): Promise<void> {
+  telemetrySpendNoticePass ??= notifyTelemetrySpendLimits()
+    .then(async (result) => {
+      if (result.notices > 0 || result.failed > 0) {
+        console.log(JSON.stringify({ ...result, event: "telemetry_spend_noticed" }));
+      }
+      if (result.failed > 0) {
+        await reportWorkerException(
+          new Error(`${result.failed} workspaces' telemetry spend notices could not be checked`),
+          { operation: "telemetry_usage" },
+        ).catch(() => undefined);
+      }
+    })
+    .catch((error: unknown) => {
+      void reportWorkerException(error, { operation: "telemetry_usage" });
+    })
+    .finally(() => {
+      telemetrySpendNoticePass = undefined;
+    });
+  return telemetrySpendNoticePass;
+}
 
 // Reports metered telemetry of workspaces billed per GB, one pass at a time.
 // Reports that fail are retried by a later pass.
@@ -789,6 +816,7 @@ async function shutdown(signal: string): Promise<void> {
     clearInterval(pollers.automationUsageBilling);
   }
   if (pollers.telemetryUsageBilling) clearInterval(pollers.telemetryUsageBilling);
+  if (pollers.telemetrySpendNotices) clearInterval(pollers.telemetrySpendNotices);
   // Unsettled rows are retried by the next worker, so do not hold shutdown.
   await Promise.race([
     automationUsageBillingPass,
@@ -1443,6 +1471,8 @@ pollers.automationUsageBilling = setInterval(
 );
 pollers.automationUsageBilling.unref();
 pollers.telemetryUsageBilling = setInterval(() => void reportTelemetryUsageBilling(), 5 * 60 * 1_000);
+pollers.telemetrySpendNotices = setInterval(() => void noticeTelemetrySpendLimits(), 15 * 60 * 1_000);
+pollers.telemetrySpendNotices.unref();
 pollers.telemetryUsageBilling.unref();
 pollers.replayRequest = setInterval(
   () => void drainInvestigationReplayRequests(),

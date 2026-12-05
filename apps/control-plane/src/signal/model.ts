@@ -229,10 +229,10 @@ function jsonBody(method: string, body: unknown): RequestInit {
   return { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
 }
 
-export function fetchFindings(input: { days: SignalPeriod; search: string; offset: number }) {
+export function fetchFindings(input: { days: SignalPeriod; limit?: number; search: string; offset: number }) {
   const query = new URLSearchParams({
     days: String(input.days),
-    limit: String(findingsPageSize),
+    limit: String(input.limit ?? findingsPageSize),
     offset: String(input.offset),
     ...(input.search.trim() ? { search: input.search.trim() } : {}),
   });

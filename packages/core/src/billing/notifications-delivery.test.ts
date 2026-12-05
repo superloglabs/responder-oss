@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDatabase } from "../db/client.js";
 import { sendEmail } from "../email.js";
-import { notifyBillingLimitReached } from "./notifications.js";
+import { deliverEmailOnce, isOwnerOrAdmin, notifyBillingLimitReached } from "./notifications.js";
 
 vi.mock("../db/client.js", () => ({ getDatabase: vi.fn() }));
 vi.mock("../email.js", async (importOriginal) => ({
@@ -75,7 +75,12 @@ describe("billing notice delivery", () => {
 
   it("emails each owner and admin once and posts nothing to Slack", async () => {
     const { inserted } = databaseDouble([
-      [{ email: "Ada@Example.com" }, { email: "ada@example.com" }, { email: "grace@example.com" }],
+      [
+        { email: "Ada@Example.com", role: "owner" },
+        { email: "ada@example.com", role: "admin" },
+        { email: "grace@example.com", role: "member, admin" },
+        { email: "linus@example.com", role: "member" },
+      ],
       [{ name: "Acme" }],
     ]);
 
@@ -110,7 +115,7 @@ describe("billing notice delivery", () => {
   });
 
   it("sends nothing to an address that already has this period's notice", async () => {
-    databaseDouble([[{ email: "ada@example.com" }]]);
+    databaseDouble([[{ email: "ada@example.com", role: "owner" }]]);
     const insert = vi.fn(() => query([]));
     vi.mocked(getDatabase)().insert = insert as never;
     vi.mocked(getDatabase)().update = vi.fn(() => query([])) as never;
@@ -122,7 +127,7 @@ describe("billing notice delivery", () => {
   });
 
   it("retries a delivery it can reclaim and records it as sent", async () => {
-    const { statuses } = databaseDouble([[{ email: "ada@example.com" }], [{ name: "Acme" }]]);
+    const { statuses } = databaseDouble([[{ email: "ada@example.com", role: "owner" }], [{ name: "Acme" }]]);
     vi.mocked(getDatabase)().insert = vi.fn(() => query([])) as never;
     const update = vi.mocked(getDatabase)().update as ReturnType<typeof vi.fn>;
     const recordStatus = update.getMockImplementation()!;
@@ -145,11 +150,59 @@ describe("billing notice delivery", () => {
   it("records and logs an email that was skipped as failed so it is retried", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.mocked(sendEmail).mockResolvedValue(false);
-    const { statuses } = databaseDouble([[{ email: "ada@example.com" }], [{ name: "Acme" }]]);
+    const { statuses } = databaseDouble([[{ email: "ada@example.com", role: "owner" }], [{ name: "Acme" }]]);
 
     await notifyBillingLimitReached(organizationId, 1_800_000_000, { usageBased: true });
 
     expect(statuses).toEqual(["failed"]);
     expect(error).toHaveBeenCalledWith(expect.stringContaining("billing_notice_delivery_failed"));
+  });
+
+  it("reads a role list for owners and admins", () => {
+    expect(isOwnerOrAdmin("owner")).toBe(true);
+    expect(isOwnerOrAdmin("member,admin")).toBe(true);
+    expect(isOwnerOrAdmin("member")).toBe(false);
+    expect(isOwnerOrAdmin("administrator")).toBe(false);
+  });
+});
+
+describe("deliverEmailOnce", () => {
+  const email = { html: "<p>Hi</p>", subject: "Hi", text: "Hi" };
+  const input = { address: "ada@example.com", email, organizationId, periodKey: "telemetry-spend:2026-12:1000:80" };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(sendEmail).mockResolvedValue(true);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("sends a claimed email and records it as sent", async () => {
+    const { inserted, statuses } = databaseDouble([]);
+    expect(await deliverEmailOnce(input)).toBe("done");
+    expect(inserted).toEqual([expect.objectContaining({ destination: "ada@example.com", periodKey: input.periodKey, usageBased: false })]);
+    expect(sendEmail).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: "billing-notice/delivery-1", to: "ada@example.com" }));
+    expect(statuses).toEqual(["sent"]);
+  });
+
+  it("treats an email that was not sent as a failed delivery to retry", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.mocked(sendEmail).mockResolvedValue(false);
+    const { statuses } = databaseDouble([]);
+    expect(await deliverEmailOnce(input)).toBe("retry");
+    expect(statuses).toEqual(["failed"]);
+  });
+
+  it("is done for an address that already has the email", async () => {
+    databaseDouble([[{ createdAt: new Date(), status: "sent" }]]);
+    vi.mocked(getDatabase)().insert = vi.fn(() => query([])) as never;
+    expect(await deliverEmailOnce(input)).toBe("done");
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("waits for a recent failure to become retryable", async () => {
+    databaseDouble([[{ createdAt: new Date(), status: "failed" }]]);
+    vi.mocked(getDatabase)().insert = vi.fn(() => query([])) as never;
+    expect(await deliverEmailOnce(input)).toBe("retry");
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 });

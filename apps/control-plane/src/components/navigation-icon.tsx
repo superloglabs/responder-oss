@@ -13,8 +13,10 @@ import {
   IconCompassFilled,
   IconFileDiffFilled,
   IconFileTextFilled,
+  IconHomeFilled,
   IconLayoutDashboardFilled,
   IconPuzzleFilled,
+  IconReceiptFilled,
   IconSitemapFilled,
   IconTagFilled,
   IconWorldFilled,
@@ -39,6 +41,7 @@ const navigationIcons: Record<NavigationSection, typeof GearIcon | typeof IconBo
   automations: IconBoltFilled,
   dashboards: IconLayoutDashboardFilled,
   errors: IconBugFilled,
+  home: IconHomeFilled,
   integrations: IconPuzzleFilled,
   issues: ListBulletsIcon,
   logs: IconFileTextFilled,
@@ -53,6 +56,7 @@ const navigationIcons: Record<NavigationSection, typeof GearIcon | typeof IconBo
   "tag-mode": IconTagFilled,
   "telemetry-overview": IconCompassFilled,
   traces: IconSitemapFilled,
+  "usage-billing": IconReceiptFilled,
 };
 
 export function NavigationIcon({ section, signal = false }: { section: NavigationSection; signal?: boolean }) {
