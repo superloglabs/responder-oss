@@ -104,7 +104,8 @@ can suppress browser events.
 ## Freebuff Ads conversion tracking
 
 Signups are reported to Freebuff Ads from the `user.create` hook as
-`signup_completed` events, using `signup_completed:<user id>` as the event ID.
+`signup_completed` events. When marketing is allowed, the event ID is
+`signup_completed:<user id>`.
 Freebuff ad clicks land with a signed `bfcid` query parameter. Once the visitor
 allows marketing, the web app stores it unchanged in the first-party
 `responder_bfcid` cookie for 30 days, and the signup request carries it to the
