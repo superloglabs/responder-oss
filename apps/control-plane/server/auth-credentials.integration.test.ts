@@ -26,6 +26,9 @@ vi.mock("@responder/core/analytics", () => ({ captureAnalyticsEvent: vi.fn() }))
 vi.mock("@responder/core/loops-contacts", () => ({ syncLoopsSignupContact: vi.fn() }));
 vi.mock("@responder/core/reddit-conversions", () => ({ captureRedditSignupConversion: vi.fn() }));
 vi.mock("@responder/core/x-conversions", () => ({ captureXSignupConversion: vi.fn() }));
+vi.mock("@responder/core/freebuff-conversions", () => ({
+  captureFreebuffSignupConversion: vi.fn(),
+}));
 
 const baseURL = "http://localhost:3000";
 const superuserEmail = `support-${randomUUID()}@example.com`;

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { captureAnalyticsEvent } from "@responder/core/analytics";
+import { captureFreebuffSignupConversion } from "@responder/core/freebuff-conversions";
 import { syncLoopsSignupContact } from "@responder/core/loops-contacts";
 import { captureRedditSignupConversion } from "@responder/core/reddit-conversions";
 import { captureXSignupConversion } from "@responder/core/x-conversions";
@@ -263,6 +264,14 @@ export function createResponderAuth() {
             });
             await syncLoopsSignupContact({ email: user.email, name: user.name });
             if (!allowsMarketing(new Headers(context?.headers))) return;
+            // Freebuff retries with backoff, so the signup does not wait for
+            // it. The call logs its own failures and never rejects.
+            void captureFreebuffSignupConversion({
+              clickId: context?.getCookie("responder_bfcid") ?? undefined,
+              email: user.email,
+              occurredAt: user.createdAt,
+              userId: user.id,
+            });
             await Promise.all([
               captureRedditSignupConversion({
                 clickId: context?.getCookie("_rdt_cid") ?? undefined,
