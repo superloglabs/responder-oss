@@ -825,6 +825,7 @@ async function shutdown(signal: string): Promise<void> {
       errorMessage: error instanceof Error ? error.message : String(error),
       event: "telemetry_usage_shutdown_flush_failed",
     }));
+    void reportWorkerException(error, { operation: "telemetry_usage" });
     // Billable bytes were lost: finish shutting down, then exit non-zero.
     process.exitCode = 1;
   });

@@ -34,6 +34,7 @@ export interface WorkerErrorContext {
     | "slack_delivery"
     | "synthetic_checks"
     | "telemetry_alerts"
+    | "telemetry_usage"
     | "log_watches"
     | "worker";
   investigationId?: string;

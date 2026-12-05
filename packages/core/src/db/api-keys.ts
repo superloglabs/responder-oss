@@ -122,12 +122,12 @@ export async function createApiKey(
 
 // A key limited to narrow scopes, such as uploading source maps from CI,
 // for callers of the management API or MCP. They have no browser session to
-// lock: they are authenticated by an existing API key or OAuth grant, which
-// stops working when its own session or membership ends, so a key they create
-// cannot outlive the credential that asked for it by more than that check.
-// Keys created from Settings use createApiKey with `scopes`, under the
-// session lock. Like every key, it stops working when its creator leaves the
-// workspace or is banned.
+// lock. The key they create is independent of the API key or OAuth grant
+// that asked for it: revoking that credential, or ending the session it came
+// from, leaves this key working. Like every key, it stops working when its
+// creator is banned or leaves the workspace, or when it is revoked in
+// Settings. It can only do what its scopes allow. Keys created from Settings
+// use createApiKey with `scopes`, under the session lock.
 export async function createScopedApiKey(input: {
   expiresAt?: Date;
   name: string;

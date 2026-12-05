@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { member, organization } from "./auth-schema.js";
 import { getDatabase } from "./client.js";
 import {
@@ -169,14 +169,22 @@ export async function deleteNewOrganization(organizationId: string): Promise<voi
   await getDatabase().delete(organization).where(eq(organization.id, organizationId));
 }
 
-// Runs `run` while holding a transaction-scoped advisory lock for one person's
-// sign-ups, so their concurrent requests check for a workspace waiting for its
-// trial and create a new one one at a time. The lock is released when the
-// transaction ends, even if `run` throws; the transaction writes nothing, and
-// the work inside uses other connections.
+// Runs one person's sign-ups one at a time in this process, so their
+// concurrent requests check for a workspace waiting for its trial and create
+// a new one in turn. It holds no database connection: `run` calls Autumn and
+// Better Auth, which need pool connections of their own, and a lock held in a
+// transaction for that long could take the whole pool. Requests that land on
+// different control-plane tasks can still both pass the check; each extra
+// workspace still needs its own card to start a trial.
+const signupChains = new Map<string, Promise<unknown>>();
+
 export function withSignupLock<T>(userId: string, run: () => Promise<T>): Promise<T> {
-  return getDatabase().transaction(async (tx) => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`mcp_signup:${userId}`}))`);
-    return run();
+  const previous = signupChains.get(userId) ?? Promise.resolve();
+  const result = previous.then(run, run);
+  const settled = result.then(() => undefined, () => undefined);
+  signupChains.set(userId, settled);
+  void settled.then(() => {
+    if (signupChains.get(userId) === settled) signupChains.delete(userId);
   });
+  return result;
 }

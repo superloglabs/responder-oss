@@ -6,7 +6,7 @@ You are setting it up end to end: account, instrumentation, dashboards, alerts, 
 
 ## 1. Connect to Superlog
 
-The person signs up in their browser; you get the keys by polling. Superlog has two regions, and the region the session is created in decides every later URL: the session response gives you `url`, `pollUrl`, `apiBase`, and the `environment` with the ingest endpoint, so use those and never build them yourself. Use the EU region unless the person says US.
+The person signs up in their browser; you get the keys by polling. Superlog has two regions, and the region the session is created in decides every later URL: creating the session gives you `url` and `pollUrl`, and the 200 poll response gives you `apiBase` and the `environment` with the ingest endpoint. Use those and never build them yourself. Use the EU region unless the person says US.
 
 1. Create a setup session in their region:
 
