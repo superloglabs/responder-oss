@@ -52,6 +52,7 @@ import {
   mcpRefreshTokenPrefix,
   mcpResourceUrl,
 } from "./mcp-oauth.js";
+import { rejectDisposableSignUpEmail } from "./sign-up-email-check.js";
 
 export const superuserRoles = {
   superuser: superuserAc,
@@ -237,6 +238,10 @@ export function createResponderAuth() {
           },
         },
         create: {
+          // Covers email and social sign-ups alike.
+          before: async (user) => {
+            await rejectDisposableSignUpEmail(user.email);
+          },
           after: async (user, context) => {
             await synchronizeSuperuserRole(
               user.id,
