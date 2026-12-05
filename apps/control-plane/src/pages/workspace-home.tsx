@@ -1,0 +1,282 @@
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { fetchAlerts, fetchAlertSlackChannels, type TelemetryAlertSlackChannel, type TelemetryAlertSummary } from "../alerts-api";
+import { AppShell } from "../components/app-shell";
+import { CopyPromptButton } from "../components/copy-prompt-button";
+import { DetailsLink, HomeCard, HomeRows, SpendChart } from "../components/spend-chart";
+import { fetchErrorIssues, type ErrorIssueListItem } from "../error-issues-api";
+import { useOrganizationCapabilities } from "../organization-capabilities";
+import { fetchFindings, fetchSignalBilling, type SignalBilling, type SignalFindingSummary } from "../signal/model";
+import { useDocumentTitle } from "../use-document-title";
+import {
+  dismissSetup,
+  fetchTelemetryUsage,
+  fetchWorkspaceHome,
+  type TelemetryUsage,
+  type WorkspaceHome,
+} from "../workspace-home-api";
+import {
+  cardLabel,
+  formatBytes,
+  formatDollars,
+  newErrorDays,
+  planSummary,
+  setupSteps,
+  shortAge,
+  timeAgo,
+  type SetupStepId,
+} from "../workspace-home-presentation";
+import "./workspace-home.css";
+
+type Loaded<T> = { error?: string; value?: T };
+
+function useLoaded<T>(load: (() => Promise<T>) | null, deps: unknown[] = []): Loaded<T> {
+  const [state, setState] = useState<Loaded<T>>({});
+  useEffect(() => {
+    if (!load) return;
+    let current = true;
+    load().then(
+      (value) => { if (current) setState({ value }); },
+      (error: unknown) => { if (current) setState({ error: error instanceof Error ? error.message : "Could not load" }); },
+    );
+    return () => { current = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+  return state;
+}
+
+function agentPrompt(step: SetupStepId): string {
+  const guide = `${window.location.origin}/setup.md`;
+  if (step === "dashboard") return `Build Superlog dashboards for every service in this project. Follow ${guide}, step 4.`;
+  if (step === "alert") return `Add Superlog alerts for every fault in this project a person or an agent should look at. Follow ${guide}, step 4.`;
+  if (step === "production") return `Send this project's telemetry to Superlog from every deploy environment: set the OTEL_EXPORTER_OTLP_* variables there, with a separate ingest key per environment. Follow ${guide}, step 6.`;
+  return `Set up Superlog in this project: follow ${guide}`;
+}
+
+function StepActions({ step }: { step: SetupStepId }) {
+  const copy = (label: string) => <CopyPromptButton className="homeStep__action" label={label} prompt={() => agentPrompt(step)} />;
+  if (step === "send") return <>{copy("Copy the setup prompt")}<Link className="homeStep__action" to="/telemetry/setup">Connect a platform</Link></>;
+  if (step === "dashboard") return <>{copy("Ask your agent to build them")}<Link className="homeStep__action" to="/dashboards">Create one</Link></>;
+  if (step === "alert") return <>{copy("Ask your agent to add them")}<Link className="homeStep__action" to="/alerts/new">Create one</Link></>;
+  if (step === "slack") return <Link className="homeStep__action" to="/settings">Connect Slack</Link>;
+  return <><Link className="homeStep__action" to="/telemetry/setup/opentelemetry">Copy the settings</Link>{copy("Ask your agent to do it")}</>;
+}
+
+function Setup({ home, onDismiss }: { home: WorkspaceHome; onDismiss: () => void }) {
+  if (home.setup.dismissed || !home.setup.facts) return null;
+  const progress = setupSteps(home.setup.facts);
+  if (!progress.next) return null;
+  return (
+    <section aria-labelledby="home-setup" className="homeRail__section">
+      <div className="homeSection__head">
+        <div><h2 id="home-setup">Set up</h2><p>{progress.done} of {progress.steps.length} done</p></div>
+      </div>
+      <div className="homeStep">
+        <p className="homeStep__title">Step {progress.next.number} <span>·</span> {progress.next.title}</p>
+        <p className="homeStep__detail">{progress.next.detail}</p>
+        <div className="homeStep__actions"><StepActions step={progress.next.id} /></div>
+      </div>
+      <button className="homeButton homeButton--block" onClick={onDismiss} type="button">Dismiss</button>
+    </section>
+  );
+}
+
+function NewErrors({ issues }: { issues: ErrorIssueListItem[] }) {
+  const now = new Date();
+  const days = newErrorDays(issues, now, 34);
+  const weekAgo = now.getTime() - 7 * 86_400_000;
+  const recent = issues.filter((issue) => Date.parse(issue.firstSeenAt) >= weekAgo);
+  const latest = [...recent].sort((a, b) => Date.parse(b.firstSeenAt) - Date.parse(a.firstSeenAt)).slice(0, 2);
+  const peak = Math.max(1, ...days);
+  return (
+    <section aria-labelledby="home-errors" className="homeRail__section homeRail__section--ruled">
+      <div className="homeSection__head">
+        <div><h2 id="home-errors">New errors</h2><p>{recent.length === 0 ? "None in the last 7 days" : `${recent.length} in the last 7 days`}</p></div>
+        <DetailsLink to="/errors" />
+      </div>
+      <div aria-label={`New errors per day for the last ${days.length} days`} className="homeBars" role="img">
+        {days.map((count, index) => (
+          <span className={count > 0 ? "isActive" : undefined} key={index} style={count > 0 ? { height: `${Math.max(25, (count / peak) * 100)}%` } : undefined} />
+        ))}
+      </div>
+      {latest.length > 0 ? (
+        <ul className="homeList">
+          {latest.map((issue) => (
+            <li key={issue.id}>
+              <Link to={`/errors/${issue.id}`}>
+                <i className="homeDot homeDot--error" />
+                <span className="homeList__title">{issue.title}</span>
+                <span className="homeList__meta">{issue.service ?? "unknown"} · {shortAge(issue.firstSeenAt)}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
+
+function Alerts({ alerts, channels }: { alerts: TelemetryAlertSummary[]; channels: TelemetryAlertSlackChannel[] }) {
+  const firing = alerts.filter((alert) => alert.enabled && alert.firingGroups > 0).length;
+  const watching = alerts.filter((alert) => alert.enabled).length;
+  const channelIds = [...new Set(alerts.map((alert) => alert.slack?.channelId).filter((id): id is string => Boolean(id)))];
+  const channelNames = channelIds.map((id) => channels.find((channel) => channel.channelId === id)?.name).filter(Boolean);
+  const summary = alerts.length === 0
+    ? "None yet"
+    : [`${watching} watching`, firing > 0 ? `${firing} firing` : "all OK", ...(channelNames.length > 0 ? [`#${channelNames[0]}${channelNames.length > 1 ? ` and ${channelNames.length - 1} more` : ""}`] : [])].join(" · ");
+  return (
+    <section aria-labelledby="home-alerts" className="homeRail__section homeRail__section--ruled">
+      <div className="homeSection__head">
+        <div><h2 id="home-alerts">Alerts</h2><p>{summary}</p></div>
+        <DetailsLink to="/alerts" />
+      </div>
+      {alerts.length > 0 ? (
+        <ul className="homeList">
+          {[...alerts].sort((a, b) => b.firingGroups - a.firingGroups).slice(0, 4).map((alert) => (
+            <li key={alert.id}>
+              <Link to={`/alerts/${alert.id}`}>
+                <i className={`homeDot ${!alert.enabled ? "homeDot--off" : alert.firingGroups > 0 ? "homeDot--error" : "homeDot--ok"}`} />
+                <span className="homeList__title">{alert.name}</span>
+                <span className="homeList__meta">{!alert.enabled ? "Off" : alert.firingGroups > 0 ? "Firing" : "OK"}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
+
+function SignalCard({ billing, findings }: { billing: SignalBilling | null | undefined; findings: SignalFindingSummary[] | undefined }) {
+  if (!billing?.plan) {
+    return (
+      <HomeCard subtitle="Off" title="Signal" to="/signal/setup">
+        <div className="homeCard__empty">
+          <span className="homeCard__emptyIcon" aria-hidden="true">
+            <svg fill="none" height="14" viewBox="0 0 24 24" width="14"><path d="M5 21V5m0 0c5-5 9 5 14 0v11c-5 5-9-5-14 0" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" /></svg>
+          </span>
+          <strong>Investigate new errors</strong>
+          <span>Signal finds the cause of new errors in your telemetry and posts it to Slack.</span>
+        </div>
+      </HomeCard>
+    );
+  }
+  const waiting = findings?.filter((finding) => finding.status === "new").length ?? 0;
+  const latest = findings?.[0];
+  const used = Math.min(1, billing.included > 0 ? billing.used / billing.included : 0);
+  return (
+    <HomeCard subtitle={billing.plan.name} title="Signal" to="/signal/findings">
+      <div className="homeCard__body">
+        <p className="homeCard__figure">{billing.used} <span>of {billing.included} findings</span></p>
+        <div className="homeMeter" role="presentation"><span style={{ width: `${used * 100}%` }} /></div>
+        <HomeRows rows={[
+          { label: "Waiting for review", value: waiting },
+          { label: "Latest", value: latest ? timeAgo(latest.postedAt) : "None yet" },
+        ]} />
+      </div>
+    </HomeCard>
+  );
+}
+
+function BillingCard({ signalPrice, usage }: { signalPrice: number | null; usage: TelemetryUsage | undefined }) {
+  if (!usage) return <HomeCard subtitle="Loading…" title="Billing" to="/settings/usage"><div /></HomeCard>;
+  const plan = planSummary(usage.account?.plan ?? null, usage.trialDays);
+  const rate = signalPrice ? `$${signalPrice}/mo + $${usage.pricePerGb}/GB` : `$${usage.pricePerGb} per GB`;
+  const card = cardLabel(usage.account?.card ?? null);
+  const billed = usage.metered && usage.billingEnabled;
+  return (
+    <HomeCard subtitle={usage.metered ? "Pay as you go" : "Not billed per GB"} title="Billing" to="/settings/usage">
+      <div className="homeCard__body">
+        {billed ? (
+          <div className="homeCard__lead"><span>{plan.label}</span><strong>{plan.value}</strong></div>
+        ) : null}
+        <HomeRows rows={[
+          { label: billed && plan.label === "Free trial" ? "Then" : "Rate", value: rate },
+          ...(card ? [{ label: "Card", value: card }] : []),
+        ]} />
+        <p className="homeCard__note">
+          {usage.spendLimitCents ? <>Limit {formatDollars(usage.spendLimitCents / 100)} a month</> : <>No spend limit <span>·</span> <u>Add limit</u></>}
+        </p>
+      </div>
+    </HomeCard>
+  );
+}
+
+export function WorkspaceHomePage() {
+  useDocumentTitle("Home");
+  const capabilities = useOrganizationCapabilities();
+  const signal = capabilities.includes("signal");
+  const [dismissed, setDismissed] = useState(false);
+  const home = useLoaded(fetchWorkspaceHome);
+  const usage = useLoaded(() => fetchTelemetryUsage());
+  const errors = useLoaded(() => fetchErrorIssues({ range: "30d", sort: "firstSeen", status: "all" }));
+  const alerts = useLoaded(fetchAlerts);
+  const channels = useLoaded(fetchAlertSlackChannels);
+  const signalBilling = useLoaded(signal ? fetchSignalBilling : null, [signal]);
+  const findings = useLoaded(signal ? () => fetchFindings({ days: 30, offset: 0, search: "" }) : null, [signal]);
+
+  const signalPrice = signalBilling.value?.plan?.price ?? null;
+  const summary = usage.value?.summary;
+  const spend = summary ? { ...summary, daily: summary.daily.map((day) => ({ ...day, cumulative: day.cumulative + (signalPrice ?? 0) })), forecast: summary.forecast === null ? null : summary.forecast + (signalPrice ?? 0), totalCost: summary.totalCost + (signalPrice ?? 0) } : null;
+  const status = home.value?.status;
+  const receiving = Boolean(status?.lastSeenAt);
+  const trialing = usage.value?.account?.plan.status === "trialing";
+
+  return (
+    <AppShell active="home" redesigned wide>
+      <div className="home">
+        <div className="home__main">
+          <Link className="homeStatus" to="/telemetry">
+            <div>
+              <p className="homeStatus__title">Telemetry <span>·</span> <em className={receiving ? "isOk" : "isIdle"}>{receiving ? "Receiving" : "Waiting for data"}</em></p>
+              <p className="homeStatus__detail">
+                {receiving && status?.lastSeenAt
+                  ? `${status.services} ${status.services === 1 ? "service sends" : "services send"} logs, traces, and metrics. Last data ${timeAgo(status.lastSeenAt)}.`
+                  : "Nothing arrived in the last day. Send telemetry from your code or connect a platform."}
+              </p>
+            </div>
+            <svg aria-hidden="true" fill="none" height="16" viewBox="0 0 16 16" width="16"><path d="M8 3v10M3 8h10" stroke="currentColor" strokeLinecap="round" strokeWidth="1.3" /></svg>
+          </Link>
+
+          <section aria-labelledby="home-spend" className="homeSpend">
+            <div className="homeSpend__head">
+              <div>
+                <p className="homeSpend__total" id="home-spend">{spend ? formatDollars(spend.totalCost) : "—"}</p>
+                <p className="homeSpend__label">
+                  Workspace usage this month
+                  {signalPrice && summary ? <> <span>·</span> Signal {formatDollars(signalPrice)}, telemetry {formatDollars(summary.telemetryCost)}</> : null}
+                  {trialing ? <> <span>·</span> free during your trial</> : null}
+                </p>
+              </div>
+              <DetailsLink to="/settings/usage">Usage details</DetailsLink>
+            </div>
+            {spend ? <SpendChart summary={spend} /> : <div className="spendChart spendChart--loading" />}
+            {usage.error ? <p className="homeError" role="alert">{usage.error}</p> : null}
+          </section>
+
+          <div className="homeCards">
+            <HomeCard subtitle="What your services sent" title="Telemetry" to="/telemetry">
+              <div className="homeCard__body">
+                <p className="homeCard__figure">{summary ? formatBytes(summary.totalBytes) : "—"}</p>
+                <HomeRows rows={(["logs", "traces", "metrics"] as const).map((key) => ({
+                  label: key.charAt(0).toUpperCase() + key.slice(1),
+                  value: summary ? formatBytes(summary.signals[key].bytes) : "—",
+                }))} />
+              </div>
+            </HomeCard>
+            <SignalCard billing={signal ? signalBilling.value ?? (signalBilling.error ? null : undefined) : null} findings={findings.value?.findings} />
+            <BillingCard signalPrice={signalPrice} usage={usage.value} />
+          </div>
+        </div>
+
+        <aside aria-label="Setup and activity" className="home__rail">
+          {home.value && !dismissed ? (
+            <Setup home={home.value} onDismiss={() => { setDismissed(true); void dismissSetup(); }} />
+          ) : null}
+          <NewErrors issues={errors.value?.issues ?? []} />
+          <Alerts alerts={alerts.value ?? []} channels={channels.value ?? []} />
+        </aside>
+      </div>
+    </AppShell>
+  );
+}

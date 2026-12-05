@@ -5,6 +5,7 @@ export type NavigationSection =
   | "automations"
   | "dashboards"
   | "errors"
+  | "home"
   | "integrations"
   | "issues"
   | "logs"
@@ -21,7 +22,8 @@ export type NavigationSection =
   | "synthetics"
   | "tag-mode"
   | "telemetry-overview"
-  | "traces";
+  | "traces"
+  | "usage-billing";
 
 export type NavigationGroup = "Automation" | "Detect" | "Explore" | "Signal" | "Workspace";
 
@@ -95,9 +97,16 @@ export function primaryNavigation(options: NavigationOptions): NavigationItem[] 
         ]),
       ]
     : [];
+  // A workspace with telemetry opens on Home, and sees its telemetry spend
+  // in Usage and billing.
+  const home: NavigationItem[] = options.telemetry ? [{ label: "Home", section: "home", to: "/app" }] : [];
+  const usage = (group?: NavigationGroup): NavigationItem[] => options.telemetry
+    ? [{ ...(group ? { group } : {}), label: "Usage and billing", section: "usage-billing", to: "/settings/usage" }]
+    : [];
   // A Signal workspace that also has automations or telemetry lists them
   // below Signal.
   if (options.signal) return [
+    ...home,
     ...(options.signalSetupComplete === false ? [] : [
       { group: "Signal" as const, label: "Findings", section: "signal-findings" as const, to: "/signal/findings" },
       { group: "Signal" as const, label: "Usage", section: "signal-usage" as const, to: "/signal/usage" },
@@ -105,13 +114,16 @@ export function primaryNavigation(options: NavigationOptions): NavigationItem[] 
     { group: "Signal", label: "Setup", section: "signal-setup", to: "/signal/setup" },
     ...automations,
     ...telemetry,
+    ...usage("Workspace"),
     { group: "Workspace", label: "Settings", section: "settings", to: "/settings/workspace" },
   ];
   if (options.simplified) {
     const sidebarSettings = settingsInSidebar(options);
     return [
+      ...home,
       ...automations,
       ...telemetry,
+      ...usage(),
       ...(sidebarSettings
         ? [
             { label: "Integrations", section: "integrations" as const, to: "/settings" },
@@ -130,7 +142,7 @@ export function primaryNavigation(options: NavigationOptions): NavigationItem[] 
   const settings: NavigationItem = { label: "Settings", section: "settings", to: "/settings" };
   // Ungrouped pages go above the groups so none reads as part of one.
   return grouped
-    ? [agents, ...productAreas, ...automations, ...telemetry, settings]
+    ? [...home, agents, ...productAreas, ...automations, ...telemetry, ...usage(), settings]
     : [agents, ...automations, ...productAreas, settings];
 }
 
@@ -166,7 +178,9 @@ export function activeNavigationSection(
 
 // Where the application opens for a signed-in member: the first sidebar entry.
 export function homePath(capabilities: readonly string[]): string {
-  // Signal's home opens findings once Signal is on, and setup until then.
+  // Home is the landing page of a workspace with telemetry. Signal's home
+  // opens findings once Signal is on, and setup until then.
+  if (capabilities.includes("telemetry")) return "/app";
   if (capabilities.includes("signal")) return "/signal";
   return primaryNavigation(navigationOptions(capabilities))[0].to;
 }
