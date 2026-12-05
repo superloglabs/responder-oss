@@ -263,15 +263,20 @@ export function createResponderAuth() {
               },
             });
             await syncLoopsSignupContact({ email: user.email, name: user.name });
-            if (!allowsMarketing(new Headers(context?.headers))) return;
+            const marketingAllowed = allowsMarketing(
+              new Headers(context?.headers),
+            );
             // Freebuff retries with backoff, so the signup does not wait for
-            // it. The call logs its own failures and never rejects.
+            // it. The call logs its own failures and never rejects. Without
+            // marketing consent it reports the signup with no identity.
             void captureFreebuffSignupConversion({
               clickId: context?.getCookie("responder_bfcid") ?? undefined,
               email: user.email,
+              marketingAllowed,
               occurredAt: user.createdAt,
               userId: user.id,
             });
+            if (!marketingAllowed) return;
             await Promise.all([
               captureRedditSignupConversion({
                 clickId: context?.getCookie("_rdt_cid") ?? undefined,

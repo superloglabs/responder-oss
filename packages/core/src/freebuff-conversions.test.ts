@@ -39,13 +39,16 @@ describe("Freebuff signup conversions", () => {
     vi.restoreAllMocks();
   });
 
-  async function capture(input: { clickId?: string; email?: string } = {}) {
+  async function capture(
+    input: { clickId?: string; email?: string; marketingAllowed?: boolean } = {},
+  ) {
     const { captureFreebuffSignupConversion } = await import(
       "./freebuff-conversions.js"
     );
     const done = captureFreebuffSignupConversion({
       clickId: input.clickId,
       email: input.email ?? "user@example.com",
+      marketingAllowed: input.marketingAllowed ?? true,
       occurredAt,
       userId: "user-1",
     });
@@ -94,6 +97,33 @@ describe("Freebuff signup conversions", () => {
         em: createHash("sha256").update("user@example.com").digest("hex"),
       },
     });
+  });
+
+  it("reports the signup without identity when marketing is not allowed", async () => {
+    vi.stubEnv("FREEBUFF_ADS_API_KEY", "fbadv_example");
+
+    await capture({ clickId, marketingAllowed: false });
+
+    expect(sentEvent().body).toEqual({
+      consent: { adUserData: "denied" },
+      eventId: expect.stringMatching(
+        /^signup_completed:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+      ),
+      eventType: "signup_completed",
+      occurredAt: "2026-12-05T10:00:00.000Z",
+    });
+  });
+
+  it("keeps the same event id when retrying an event without consent", async () => {
+    vi.stubEnv("FREEBUFF_ADS_API_KEY", "fbadv_example");
+    fetchMock
+      .mockResolvedValueOnce(rejected(503, "unavailable"))
+      .mockResolvedValueOnce(accepted());
+
+    await capture({ marketingAllowed: false });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(sentEvent(1).body.eventId).toBe(sentEvent(0).body.eventId);
   });
 
   it("treats a deduplicated replay as success", async () => {
@@ -145,6 +175,7 @@ describe("Freebuff signup conversions", () => {
     const done = captureFreebuffSignupConversion({
       clickId,
       email: "user@example.com",
+      marketingAllowed: true,
       occurredAt,
       userId: "user-1",
     });
@@ -179,6 +210,7 @@ describe("Freebuff signup conversions", () => {
     const done = captureFreebuffSignupConversion({
       clickId,
       email: "user@example.com",
+      marketingAllowed: true,
       occurredAt,
       userId: "user-1",
     });

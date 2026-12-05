@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 const CONVERSIONS_URL = "https://freebuff.com/api/advertisers/conversions";
 const MAX_ATTEMPTS = 3;
@@ -9,15 +9,23 @@ export interface FreebuffSignupConversion {
   /** Freebuff click id captured from the ad landing URL, exactly as received. */
   clickId?: string;
   email: string;
+  /**
+   * Whether the signup request allows marketing. Without it the event carries
+   * no click id or email, so Freebuff counts it without attributing it.
+   */
+  marketingAllowed: boolean;
   /** When the account was created. */
   occurredAt: Date;
-  /** Better Auth user id; it makes the event id unique per signup. */
+  /**
+   * Better Auth user id; it makes the event id unique per signup when
+   * marketing is allowed.
+   */
   userId: string;
 }
 
 interface FreebuffConversionEvent {
   clickId?: string;
-  consent?: { adUserData: "granted" };
+  consent?: { adUserData: "denied" | "granted" };
   eventId: string;
   eventType: string;
   occurredAt: string;
@@ -101,8 +109,10 @@ async function sendConversion(
  * Reports a signup to Freebuff Ads without letting delivery errors fail the
  * signup. The stored click id attributes the signup when the visitor arrived
  * through a Freebuff ad. Without one, Freebuff matches the SHA-256 hash of the
- * account email against its recent clicks and ad views. Retries reuse the same
- * eventId and occurredAt, so Freebuff records each signup once.
+ * account email against its recent clicks and ad views. Without marketing
+ * consent, the event is marked as denied and sent with neither, so Freebuff
+ * records it without looking anyone up. Retries reuse the same eventId and
+ * occurredAt, so Freebuff records each signup once.
  */
 export async function captureFreebuffSignupConversion(
   input: FreebuffSignupConversion,
@@ -115,16 +125,19 @@ export async function captureFreebuffSignupConversion(
   // stored id is sent unchanged and never swapped for an email match.
   const clickId = input.clickId;
   const event: FreebuffConversionEvent = {
-    eventId: `${eventType}:${input.userId}`,
+    // An event without consent must not carry the account id. A random id
+    // still keeps retries of this one signup idempotent.
+    eventId: `${eventType}:${input.marketingAllowed ? input.userId : randomUUID()}`,
     eventType,
     occurredAt: input.occurredAt.toISOString(),
   };
-  if (clickId) {
+  if (!input.marketingAllowed) {
+    event.consent = { adUserData: "denied" };
+  } else if (clickId) {
     event.clickId = clickId;
   } else {
     const em = hashedEmail(input.email);
     if (!em) return;
-    // Callers report only when the visitor allows marketing.
     event.consent = { adUserData: "granted" };
     event.userData = { em };
   }
