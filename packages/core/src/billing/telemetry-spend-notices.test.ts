@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { notifyTelemetrySpendLimits, spendNoticeEmail } from "./telemetry-spend-notices.js";
 
 const GB = 1_000_000_000;
@@ -23,7 +23,7 @@ function setup(input: { bytes: number; limits?: Limit[]; noticed?: number[]; not
     organizationId: string;
     periodKey: string;
   }) => Promise<"done" | "retry">>(async () => "done");
-  const record = vi.fn(async () => true);
+  const record = vi.fn<(notice: { month: string; organizationId: string; spendLimitCents: number; threshold: number }) => Promise<boolean>>(async () => true);
   const deps = {
     billingEnabled: () => true,
     deliver,
@@ -37,6 +37,7 @@ function setup(input: { bytes: number; limits?: Limit[]; noticed?: number[]; not
 
 describe("notifyTelemetrySpendLimits", () => {
   const now = new Date("2026-12-05T10:00:00Z");
+  afterEach(() => vi.restoreAllMocks());
 
   it("sends nothing below 80%", async () => {
     // $7.96 of $10.
@@ -59,17 +60,24 @@ describe("notifyTelemetrySpendLimits", () => {
     expect(record).toHaveBeenCalledWith({ month: "2026-12", organizationId, spendLimitCents: 1_000, threshold: 80 });
   });
 
-  it("sends both notices when spend jumps past the limit", async () => {
+  it("sends only the limit email when spend jumps past it, and records both thresholds", async () => {
     const { deliver, deps, record } = setup({ bytes: 300 * GB });
-    await notifyTelemetrySpendLimits(now, deps);
+    expect(await notifyTelemetrySpendLimits(now, deps)).toEqual({ failed: 0, notices: 2, workspaces: 1 });
     expect(deliver.mock.calls.map(([call]) => [call.periodKey, call.address])).toEqual([
-      ["telemetry-spend:2026-12:1000:80", "owner@example.com"],
-      ["telemetry-spend:2026-12:1000:80", "admin@example.com"],
       ["telemetry-spend:2026-12:1000:100", "owner@example.com"],
       ["telemetry-spend:2026-12:1000:100", "admin@example.com"],
     ]);
-    expect(deliver.mock.calls[2]?.[0].email.subject).toBe("Telemetry in Acme reached its $10.00 monthly limit");
-    expect(record).toHaveBeenCalledTimes(2);
+    expect(deliver.mock.calls[0]?.[0].email.subject).toBe("Telemetry in Acme reached its $10.00 monthly limit");
+    expect(record.mock.calls.map(([call]) => call.threshold)).toEqual([80, 100]);
+  });
+
+  it("sends the same email for a threshold whatever the spend is when it's retried", async () => {
+    const first = setup({ bytes: 200 * GB });
+    first.deliver.mockResolvedValue("retry");
+    await notifyTelemetrySpendLimits(now, first.deps);
+    const second = setup({ bytes: 230 * GB });
+    await notifyTelemetrySpendLimits(now, second.deps);
+    expect(second.deliver.mock.calls[0]?.[0].email).toEqual(first.deliver.mock.calls[0]?.[0].email);
   });
 
   it("keeps a threshold open while any recipient still needs the email", async () => {
@@ -104,9 +112,15 @@ describe("notifyTelemetrySpendLimits", () => {
 
 describe("spendNoticeEmail", () => {
   it("says telemetry keeps arriving and links to the page", () => {
-    const email = spendNoticeEmail({ limitCents: 5_000, name: "Acme", spendCents: 5_210, threshold: 100, url: "https://superlog.sh/settings/usage" });
-    expect(email.text).toContain("costs $52.10, past the $50.00 limit. Telemetry keeps arriving");
+    const email = spendNoticeEmail({ limitCents: 5_000, name: "Acme", threshold: 100, url: "https://superlog.sh/settings/usage" });
+    expect(email.text).toContain("Telemetry sent to Acme this month reached the $50.00 monthly limit. Telemetry keeps arriving");
     expect(email.text).toContain("https://superlog.sh/settings/usage");
     expect(email.html).toContain("<a href=\"https://superlog.sh/settings/usage\">");
+  });
+
+  it("names the share of the limit below it", () => {
+    const email = spendNoticeEmail({ limitCents: 5_000, name: "Acme", threshold: 80, url: null });
+    expect(email.subject).toBe("Telemetry in Acme reached 80% of its $50.00 monthly limit");
+    expect(email.text).toContain("reached 80% of the $50.00 monthly limit");
   });
 });

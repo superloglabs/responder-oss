@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHomeRoutes, isDeployedEnvironment, telemetryStatusFrom, type HomeRouteDependencies } from "./home-routes.js";
 
 const organizationId = "15151515-1515-4515-8515-151515151515";
@@ -41,6 +41,8 @@ function setup(overrides: Partial<HomeRouteDependencies> & { role?: string; capa
 }
 
 describe("home routes", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it("returns setup facts and status", async () => {
     const { request } = setup();
     const response = await request("GET", "/home");
@@ -143,6 +145,9 @@ describe("telemetryStatusFrom", () => {
       if (sql.startsWith("EXISTS TABLE")) rows = [{ result: input.events ? 1 : 0 }];
       else if (sql.includes("events_per_minute")) rows = input.events ?? [];
       else {
+        // The collector's metric tables have no SuperlogProjectId column;
+        // ClickHouse rejects a query that names it.
+        if (sql.includes("SuperlogProjectId")) throw new Error("Unknown identifier SuperlogProjectId");
         const table = /FROM (otel_metrics_\w+)/u.exec(sql)?.[1] ?? "";
         const value = input.metrics?.[table] ?? [{ last_seen: "1970-01-01 00:00:00", rows: 0, services: [] }];
         if (value instanceof Error) throw value;
@@ -160,7 +165,7 @@ describe("telemetryStatusFrom", () => {
   });
 
   it("sees a workspace that sends only metrics", async () => {
-    const { client: ch } = client({
+    const { client: ch, queries } = client({
       metrics: {
         otel_metrics_gauge: [{ last_seen: "2026-12-05 11:59:00", rows: 10, services: ["api"] }],
         otel_metrics_histogram: new Error("table is missing"),
@@ -168,6 +173,16 @@ describe("telemetryStatusFrom", () => {
       },
     });
     expect(await telemetryStatusFrom(ch, organizationId)).toEqual({ lastSeenAt: "2026-12-05T11:59:00Z", services: 2 });
+    const metricQueries = queries.filter((sql) => sql.includes("FROM otel_metrics_"));
+    expect(metricQueries).toHaveLength(5);
+    expect(metricQueries.every((sql) => sql.includes("ResourceAttributes['superlog.project_id'] = {organizationId:String}"))).toBe(true);
+  });
+
+  it("counts every service, with no cap on the names read", async () => {
+    const services = Array.from({ length: 1_500 }, (_, index) => `service-${index}`);
+    const { client: ch, queries } = client({ events: [{ last_seen: "2026-12-05 11:58:00", rows: 1_500, services }] });
+    expect((await telemetryStatusFrom(ch, organizationId)).services).toBe(1_500);
+    expect(queries.some((sql) => /groupUniqArray\(\d+\)/u.test(sql))).toBe(false);
   });
 
   it("combines services across logs, traces, and metrics", async () => {

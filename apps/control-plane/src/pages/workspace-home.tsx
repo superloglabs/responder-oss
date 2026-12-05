@@ -163,10 +163,10 @@ function Alerts({ channels, loaded }: { channels: TelemetryAlertSlackChannel[]; 
 // Findings Home reads to count those waiting for review.
 const FINDINGS_READ = 100;
 
-function SignalCard({ billing: loaded, findings }: {
+function SignalCard({ billing: loaded, findings: findingsLoad }: {
   // A null value is a workspace without Signal.
   billing: Loaded<SignalBilling | null>;
-  findings: { findings: SignalFindingSummary[]; total: number } | undefined;
+  findings: Loaded<{ findings: SignalFindingSummary[]; total: number }>;
 }) {
   const billing = loaded.value;
   if (billing === undefined) {
@@ -189,6 +189,8 @@ function SignalCard({ billing: loaded, findings }: {
       </HomeCard>
     );
   }
+  const findings = findingsLoad.value;
+  const findingsState = findingsLoad.error ? "Couldn't load" : findings ? null : "Loading…";
   const list = findings?.findings ?? [];
   const waiting = list.filter((finding) => finding.status === "new").length;
   // Past the findings read, the count is a lower bound.
@@ -201,9 +203,10 @@ function SignalCard({ billing: loaded, findings }: {
         <p className="homeCard__figure">{billing.used} <span>of {billing.included} findings</span></p>
         <div className="homeMeter" role="presentation"><span style={{ width: `${used * 100}%` }} /></div>
         <HomeRows rows={[
-          { label: "Waiting for review", value: findings ? `${waiting}${more ? "+" : ""}` : "—" },
-          { label: "Latest", value: latest ? timeAgo(latest.postedAt) : "None yet" },
+          { label: "Waiting for review", value: findingsState ?? `${waiting}${more ? "+" : ""}` },
+          { label: "Latest", value: findingsState ?? (latest ? timeAgo(latest.postedAt) : "None yet") },
         ]} />
+        {findingsLoad.error ? <p className="homeError" role="alert">{findingsLoad.error}</p> : null}
       </div>
     </HomeCard>
   );
@@ -301,7 +304,7 @@ export function WorkspaceHomePage() {
                 }))} />
               </div>
             </HomeCard>
-            <SignalCard billing={signal ? signalBilling : { value: null }} findings={findings.value} />
+            <SignalCard billing={signal ? signalBilling : { value: null }} findings={findings} />
             <BillingCard error={usage.error} signalPrice={signalPrice} usage={usage.value} />
           </div>
         </div>

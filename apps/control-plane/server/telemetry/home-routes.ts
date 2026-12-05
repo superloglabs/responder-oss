@@ -93,22 +93,24 @@ async function seen(client: TelemetryClient, query: string, organizationId: stri
 }
 
 // Services that sent logs, spans, or metrics in the last day, and the latest
-// minute any did. Logs and spans come from the per-minute rollup; metrics
-// are not in it, so each metric table is read too. A metric table that is
-// missing or slow is skipped.
+// minute any did. Logs and spans come from the per-minute rollup. Metrics
+// are not in it, so each metric table is read too, scoped by the
+// superlog.project_id resource attribute like the shared metric queries:
+// the collector's metric tables have no SuperlogProjectId column. A metric
+// table that is missing or slow is skipped.
 export async function telemetryStatusFrom(client: TelemetryClient, organizationId: string): Promise<TelemetryStatus> {
   const events = (async () => {
     if (!(await rollupAvailable(client))) return null;
     return seen(client, `
-      SELECT groupUniqArray(1000)(service) AS services, toString(max(minute)) AS last_seen, count() AS rows
+      SELECT groupUniqArray(service) AS services, toString(max(minute)) AS last_seen, count() AS rows
       FROM events_per_minute
       WHERE project_id = {organizationId:String} AND signal IN ('logs', 'traces') AND minute >= now() - INTERVAL 1 DAY
     `, organizationId);
   })();
   const metrics = METRIC_TABLES.map((table) => seen(client, `
-      SELECT groupUniqArray(1000)(ServiceName) AS services, toString(toDateTime(max(TimeUnix))) AS last_seen, count() AS rows
+      SELECT groupUniqArray(ServiceName) AS services, toString(toDateTime(max(TimeUnix))) AS last_seen, count() AS rows
       FROM ${table}
-      WHERE SuperlogProjectId = {organizationId:String} AND TimeUnix >= now() - INTERVAL 1 DAY
+      WHERE ResourceAttributes['superlog.project_id'] = {organizationId:String} AND TimeUnix >= now() - INTERVAL 1 DAY
     `, organizationId).catch(() => null));
   const rows = (await Promise.all([events, ...metrics])).filter((row): row is SeenRow => row !== null);
   if (rows.length === 0) return { lastSeenAt: null, services: 0 };

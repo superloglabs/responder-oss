@@ -393,14 +393,17 @@ last day.
 Owners and admins can set a monthly spend limit in
 `telemetry_workspace_settings`. Telemetry keeps arriving past it. Every 15
 minutes the worker emails the workspace's owners and admins when the month's
-telemetry spend reaches 80% and 100% of the limit. Spend that jumps past
-both in one pass gets both emails. Each address's email is tracked in
-`billing_notification_deliveries` under a period key of the month, limit,
-and threshold, with the same retry rules as the billing limit notice; the
-threshold is recorded in `telemetry_workspace_settings` once every address
-has its email. Changing the limit starts the month's notices over; saving the
-same limit does not. A workspace that fails is skipped until the next pass.
-The pass does nothing while billing is off.
+telemetry spend reaches 80% and 100% of the limit. When spend is already
+past the limit, only the limit's email goes out and the 80% threshold is
+recorded with it. The email names the threshold and the limit, not the
+current spend, so a retry sends the same content. Each address's email is
+tracked in `billing_notification_deliveries` under a period key of the
+month, limit, and threshold, with the same retry rules as the billing limit
+notice; the threshold is recorded in `telemetry_workspace_settings` once
+every address has its email. Changing the limit starts the month's notices
+over; saving the same limit does not. A workspace that fails is reported to
+error monitoring and tried again on the next pass. The pass does nothing
+while billing is off.
 
 ### Usage balances
 

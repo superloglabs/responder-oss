@@ -46,4 +46,23 @@ describe.skipIf(!testUrl)("telemetry workspace settings (PostgreSQL)", () => {
       spendNoticeThresholds: [],
     });
   });
+
+  it("records a threshold once a month and starts over in a new month", async () => {
+    await setTelemetrySpendLimit({ organizationId, spendLimitCents: 3_000, updatedBy: userId });
+    const record = (month: string, threshold: number) =>
+      recordTelemetrySpendNotice({ month, organizationId, spendLimitCents: 3_000, threshold });
+
+    expect(await record("2026-12", 80)).toBe(true);
+    expect(await record("2026-12", 80)).toBe(false);
+    expect(await record("2026-12", 100)).toBe(true);
+    expect(await getTelemetryWorkspaceSettings(organizationId)).toMatchObject({ spendNoticeMonth: "2026-12", spendNoticeThresholds: [80, 100] });
+
+    expect(await record("2027-01", 80)).toBe(true);
+    expect(await getTelemetryWorkspaceSettings(organizationId)).toMatchObject({ spendNoticeMonth: "2027-01", spendNoticeThresholds: [80] });
+  });
+
+  it("doesn't record a threshold for a limit that changed since it was read", async () => {
+    await setTelemetrySpendLimit({ organizationId, spendLimitCents: 4_000, updatedBy: userId });
+    expect(await recordTelemetrySpendNotice({ month: "2027-01", organizationId, spendLimitCents: 3_000, threshold: 80 })).toBe(false);
+  });
 });

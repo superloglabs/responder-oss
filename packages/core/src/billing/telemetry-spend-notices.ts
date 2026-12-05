@@ -58,16 +58,17 @@ function usageUrl(): string | null {
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
+// The email names only the threshold and the limit, not the current spend,
+// so a retry sends the same content under the same idempotency key.
 export function spendNoticeEmail(input: {
   limitCents: number;
   name: string;
-  spendCents: number;
   threshold: number;
   url: string | null;
 }): { html: string; subject: string; text: string } {
   const reached = input.threshold >= 100 ? "reached" : `reached ${input.threshold}% of`;
   const subject = `Telemetry in ${input.name} ${reached} its ${dollars(input.limitCents)} monthly limit`;
-  const sentence = `Telemetry sent to ${input.name} this month costs ${dollars(input.spendCents)}, ${input.threshold >= 100 ? "past" : `${input.threshold}% of`} the ${dollars(input.limitCents)} limit. Telemetry keeps arriving; change the limit or what your services send if this is more than you expected.`;
+  const sentence = `Telemetry sent to ${input.name} this month ${input.threshold >= 100 ? "reached the" : `reached ${input.threshold}% of the`} ${dollars(input.limitCents)} monthly limit. Telemetry keeps arriving; change the limit or what your services send if this is more than you expected.`;
   return {
     html: `<p>${escapeHtml(sentence)}</p>${input.url ? `<p><a href="${escapeHtml(input.url)}">Open Usage and billing</a></p>` : ""}`,
     subject,
@@ -76,9 +77,11 @@ export function spendNoticeEmail(input: {
 }
 
 // One pass over every workspace with a limit. Each owner and admin gets each
-// threshold's email once, tracked per address; a threshold is recorded once
+// threshold's email once, tracked per address; thresholds are recorded once
 // every address has its email, so failed deliveries are retried by later
-// passes. A workspace that fails does not stop the others.
+// passes. When spend has already reached the limit, only the limit's email
+// goes out and the lower threshold is recorded with it. A workspace that
+// fails does not stop the others.
 export async function notifyTelemetrySpendLimits(
   now = new Date(),
   overrides: Partial<SpendNoticeDependencies> = {},
@@ -106,8 +109,11 @@ export async function notifyTelemetrySpendLimits(
       });
       if (due.length === 0) continue;
       const { addresses, name } = await deps.recipients(setting.organizationId);
-      for (const threshold of due) {
-        const email = spendNoticeEmail({ limitCents, name, spendCents, threshold, url: usageUrl() });
+      const top = Math.max(...due);
+      // Each emailed threshold with the thresholds its email covers.
+      const emails = spendCents >= limitCents ? [{ covers: due, threshold: top }] : due.map((threshold) => ({ covers: [threshold], threshold }));
+      for (const { covers, threshold } of emails) {
+        const email = spendNoticeEmail({ limitCents, name, threshold, url: usageUrl() });
         const periodKey = `telemetry-spend:${month}:${limitCents}:${threshold}`;
         let complete = true;
         for (const address of addresses) {
@@ -115,8 +121,10 @@ export async function notifyTelemetrySpendLimits(
           if (state !== "done") complete = false;
         }
         if (!complete) continue;
-        if (await deps.record({ month, organizationId: setting.organizationId, spendLimitCents: limitCents, threshold })) {
-          result.notices += 1;
+        for (const covered of covers) {
+          if (await deps.record({ month, organizationId: setting.organizationId, spendLimitCents: limitCents, threshold: covered })) {
+            result.notices += 1;
+          }
         }
       }
     } catch (error) {

@@ -450,9 +450,15 @@ let telemetrySpendNoticePass: Promise<void> | undefined;
 // or 100% of their monthly limit, one pass at a time.
 function noticeTelemetrySpendLimits(): Promise<void> {
   telemetrySpendNoticePass ??= notifyTelemetrySpendLimits()
-    .then((result) => {
+    .then(async (result) => {
       if (result.notices > 0 || result.failed > 0) {
         console.log(JSON.stringify({ ...result, event: "telemetry_spend_noticed" }));
+      }
+      if (result.failed > 0) {
+        await reportWorkerException(
+          new Error(`${result.failed} workspaces' telemetry spend notices could not be checked`),
+          { operation: "telemetry_usage" },
+        ).catch(() => undefined);
       }
     })
     .catch((error: unknown) => {

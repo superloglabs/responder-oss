@@ -174,6 +174,7 @@ describe("deliverEmailOnce", () => {
     vi.clearAllMocks();
     vi.mocked(sendEmail).mockResolvedValue(true);
   });
+  afterEach(() => vi.restoreAllMocks());
 
   it("sends a claimed email and records it as sent", async () => {
     const { inserted, statuses } = databaseDouble([]);
