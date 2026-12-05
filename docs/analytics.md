@@ -104,14 +104,16 @@ can suppress browser events.
 ## Freebuff Ads conversion tracking
 
 Signups are reported to Freebuff Ads from the `user.create` hook as
-`signup_completed` events, using `signup_completed:<user id>` as the event ID.
+`signup_completed` events. When marketing is allowed, the event ID is
+`signup_completed:<user id>`.
 Freebuff ad clicks land with a signed `bfcid` query parameter. Once the visitor
 allows marketing, the web app stores it unchanged in the first-party
 `responder_bfcid` cookie for 30 days, and the signup request carries it to the
 server. When no click id is stored, the server sends the SHA-256 hash of the
 trimmed, lowercased account email so Freebuff can match recent clicks and ad
-views. The server reports the conversion only when the signup request's
-consent allows marketing.
+views. When the signup request's consent does not allow marketing, the server
+still reports the signup, marked `consent.adUserData: "denied"`, with a random
+event ID and no click id or email. Freebuff counts it without attributing it.
 
 The report runs after the signup response without delaying it. It retries
 network errors, 429, and 5xx responses up to three times with the same event ID
@@ -142,7 +144,8 @@ visitor's policy from CDN location headers (`CloudFront-Viewer-Country` and
 
 PostHog runs in the `measurement` category. The Reddit and X pixels, the
 Reddit, X, and Freebuff click-id cookies, and the server-side conversion
-reports run in the `marketing` category. Error monitoring with Sentry is not gated. Revoking a
+reports run in the `marketing` category. The exception is Freebuff's report
+without identity, described above. Error monitoring with Sentry is not gated. Revoking a
 category reloads the page so scripts that already ran stop. Visitors can
 reopen their choices from **Cookie settings** in the site footer.
 
