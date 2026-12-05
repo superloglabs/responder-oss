@@ -11,6 +11,9 @@ import { getActiveTenant, getActiveTenantSession } from "../tenant.js";
 
 const apiKeyInputSchema = z.object({
   name: z.string().trim().min(1, "Name the key").max(120),
+  // `full` reaches the whole management API and MCP server; a scope limits
+  // the key to that one thing.
+  scope: z.enum(["full", "source_maps:write"]).default("full"),
 });
 
 function managesAllKeys(role: string): boolean {
@@ -48,9 +51,12 @@ export const apiKeyRoutes = new Hono()
     }
     let created: Awaited<ReturnType<typeof createApiKey>>;
     try {
+      // Every key made in Settings is created under the session lock, so it
+      // can't appear after a password reset or ban ends that session.
       created = await createApiKey({
         name: parsed.data.name,
         organizationId: tenant.organizationId,
+        ...(parsed.data.scope === "full" ? {} : { scopes: [parsed.data.scope] }),
         sessionId: tenant.sessionId,
         user: tenant.user,
       });
@@ -62,7 +68,7 @@ export const apiKeyRoutes = new Hono()
       distinctId: tenant.user.id,
       event: "api key created",
       organizationId: tenant.organizationId,
-      properties: { api_key_id: created.key.id },
+      properties: { api_key_id: created.key.id, scope: parsed.data.scope },
     }).catch(() => undefined);
     return context.json({ apiKey: { ...created.key, canRevoke: true }, token: created.token }, 201);
   })

@@ -1425,7 +1425,38 @@ The OTLP routes, `<cell>/api/ingest/v1/{logs,traces,metrics}`, answer CORS
 requests from any origin, so browser apps can send to them directly. An ingest
 key only adds telemetry to its workspace. The management API and MCP server
 offer `list_ingest_keys` and `create_ingest_key`; creating a key returns its
-value once, with the OpenTelemetry SDK settings for it.
+value once, with the OpenTelemetry SDK settings for it. A workspace billed per
+GB (see Telemetry billed per GB in `architecture.md`) is answered `402` on
+every ingest route until its trial has started, and the accepted bytes are
+metered. The exception is Superlog's shared CloudWatch Logs stream
+(`/api/ingest/aws/cloudwatch-logs`), which drops such a workspace's records,
+since the batch also carries other workspaces' logs. The batch is still
+answered `503` when delivery for another workspace in it is busy or fails in a
+way worth retrying, so Firehose resends it then.
+
+The MCP server also guides an agent through setting up a workspace's
+telemetry. `get_telemetry_setup_guide` returns the steps: explain Superlog,
+send telemetry with OpenTelemetry in code, telemetry sources, or both, verify
+it, then connect Slack and build dashboards and alerts. With a `stack` it
+returns the packages and code for one stack. `check_telemetry_setup` reports
+what each service sent over a short window and what its setup still needs
+(a missing signal, logs without trace IDs, error logs without exception
+details, unset resource attributes), with the ingest keys and when each last
+sent data. `list_telemetry_sources`, `list_telemetry_source_choices`, and
+`add_telemetry_source` read and add the sources above through the same code
+as the setup pages; for AWS, `add_telemetry_source` returns the stack's
+quick-create link and AWS CLI commands for the agent to run with the
+person's credentials. The `setup` prompt (`/mcp__superlog__setup` in Claude
+Code) starts the guided setup. These tools are in the Telemetry group, so a
+Signal workspace sees them too.
+
+Agents without the MCP follow `/setup.md`, the same steps as a static page
+with REST calls. It starts with a setup session: the agent opens a sign-up
+link for the person and polls `/api/agent-setup/sessions/<id>` until they
+approve, then gets an ingest key and a workspace API key and does every
+step, dashboards and alerts included, through `/api/v1` (see
+`architecture.md`). The web agent sign-up (`/telemetry/start` without a
+session) still ends with a prompt that holds an ingest key.
 
 ## Error issues
 
@@ -1473,7 +1504,10 @@ Browser errors group by their original source once a build uploads its
 source maps. `@superlog/sourcemaps` writes a debug ID into each built
 JavaScript file and its map and uploads the map with
 `PUT /api/v1/source-maps/<debug ID>?file=<path>&release=<version>`, using a
-workspace API key. Maps are stored gzipped in `source_maps`, up to 64 MB each;
+workspace API key limited to `source_maps:write` (from `create_source_map_key`,
+`POST /api/v1/source-map-keys`, or Settings → API keys) or a full-access key.
+The setup guide and `/setup.md` tell agents to upload only with a source map
+key. Maps are stored gzipped in `source_maps`, up to 64 MB each;
 uploading the same ID again replaces the map. The browser SDK sends the debug
 ID of each file in an error's stack as `app.debug_ids`.
 

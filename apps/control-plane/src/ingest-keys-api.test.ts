@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defaultIngestKeyName, existingOpenTelemetryPrompt, ingestKeyPlaceholder, ingestKeyUsage, openTelemetryPrompt, otlpEnvironment } from "./ingest-keys-api";
+import { agentSetupPrompt, defaultIngestKeyName, existingOpenTelemetryPrompt, ingestKeyPlaceholder, ingestKeyUsage, openTelemetryPrompt, otlpEnvironment } from "./ingest-keys-api";
 
 describe("otlpEnvironment", () => {
   it("points an SDK at this cell's ingest endpoint with the key", () => {
@@ -58,5 +58,24 @@ describe("ingestKeyUsage", () => {
 describe("defaultIngestKeyName", () => {
   it("names the key after when it was created", () => {
     expect(defaultIngestKeyName(new Date("2026-10-15T14:32:00Z"), "UTC")).toBe("Created Oct 15, 14:32");
+  });
+});
+
+describe("agentSetupPrompt", () => {
+  it("points the agent at this cell's setup page, ingest endpoint, and MCP with the key", () => {
+    expect(agentSetupPrompt("https://us.superlog.sh/", "sl_ingest_x")).toBe(
+      [
+        "Set up Superlog telemetry in this project.",
+        "Follow https://us.superlog.sh/setup.md.",
+        "",
+        "Put these in the app's environment, never in a committed file:",
+        "OTEL_EXPORTER_OTLP_ENDPOINT=https://us.superlog.sh/api/ingest",
+        "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf",
+        "OTEL_EXPORTER_OTLP_HEADERS=x-api-key=sl_ingest_x",
+        "",
+        "For dashboards and alerts, connect the Superlog MCP:",
+        "claude mcp add --transport http superlog https://us.superlog.sh/api/mcp",
+      ].join("\n"),
+    );
   });
 });

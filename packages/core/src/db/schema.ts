@@ -70,7 +70,7 @@ import type {
   SyntheticRunStatus,
   SyntheticTimings,
 } from "../synthetics/types.js";
-import { organization, user } from "./auth-schema.js";
+import { organization, session, user } from "./auth-schema.js";
 
 /**
  * Email-keyed handoff markers for accounts that originated in the legacy
@@ -890,6 +890,10 @@ export const organizationCapabilityValues = [
   // Connects Slack with write scopes only: Superlog posts to the workspace's
   // Slack but cannot read its messages, so tag mode is off.
   "slack_post_only",
+  // Bills the workspace's telemetry per GB received, after a trial that
+  // needs a card. Workspaces created through an MCP client's sign-in get
+  // it; ingest is refused until the trial has started.
+  "telemetry_payg",
 ] as const;
 
 export type OrganizationCapability = (typeof organizationCapabilityValues)[number];
@@ -1002,6 +1006,73 @@ export const telemetryIngestKeys = pgTable(
   (table) => [
     uniqueIndex("telemetry_ingest_keys_token_hash_idx").on(table.tokenHash),
     index("telemetry_ingest_keys_organization_idx").on(table.organizationId),
+  ],
+);
+
+// A coding agent's request for an ingest key, approved in the browser. The
+// agent creates the session and polls it with its poll token; the person
+// signs in at the session's link, checks that the code matches the one the
+// agent shows, and approves it for a workspace. The first poll after that
+// creates the key and returns it once. Only digests of the poll token are
+// stored, and never the key itself.
+export const agentSetupSessions = pgTable(
+  "agent_setup_sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    pollTokenHash: text("poll_token_hash").notNull(),
+    userCode: text("user_code").notNull(),
+    status: text("status")
+      .$type<"approved" | "delivered" | "denied" | "expired" | "pending">()
+      .notNull()
+      .default("pending"),
+    clientName: text("client_name"),
+    organizationId: uuid("organization_id").references(() => organization.id, { onDelete: "cascade" }),
+    approvedBy: uuid("approved_by").references(() => user.id, { onDelete: "set null" }),
+    // The approver's sign-in, kept until delivery so the workspace API key
+    // is created only while it still exists. Signing out or a password reset
+    // deletes the session and clears this.
+    approvedSessionId: uuid("approved_session_id").references(() => session.id, { onDelete: "set null" }),
+    ingestKeyId: uuid("ingest_key_id").references(() => telemetryIngestKeys.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("agent_setup_sessions_pending_idx").on(table.expiresAt).where(sql`${table.status} = 'pending'`),
+    check(
+      "agent_setup_sessions_status_check",
+      sql`${table.status} IN ('pending', 'approved', 'delivered', 'denied', 'expired')`,
+    ),
+  ],
+);
+
+// Telemetry a workspace billed per GB sent, by hour and signal: the
+// uncompressed OTLP bytes Superlog accepted. Ingest adds to `bytes`; the
+// worker reports what is past `reported_bytes` to billing. While a report is
+// in flight, `reporting_bytes` holds the total it reports, so a report cut
+// off midway is resent with the same idempotency key. Rows are kept after
+// they are reported, as the record of what each workspace was billed for and
+// to reconcile rows left unreported after the retry window; that is at most
+// three rows per workspace an hour.
+export const telemetryUsage = pgTable(
+  "telemetry_usage",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    signal: text("signal").$type<"logs" | "metrics" | "traces">().notNull(),
+    hour: timestamp("hour", { withTimezone: true }).notNull(),
+    bytes: bigint("bytes", { mode: "number" }).notNull().default(0),
+    reportedBytes: bigint("reported_bytes", { mode: "number" }).notNull().default(0),
+    reportingBytes: bigint("reporting_bytes", { mode: "number" }),
+    reportingStartedAt: timestamp("reporting_started_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("telemetry_usage_organization_signal_hour_idx").on(table.organizationId, table.signal, table.hour),
+    index("telemetry_usage_unreported_idx").on(table.updatedAt).where(sql`${table.bytes} > ${table.reportedBytes}`),
   ],
 );
 
@@ -2999,6 +3070,12 @@ export const billingNotificationDeliveries = pgTable(
 // Workspace API keys for the management API and MCP server. A key acts as the
 // member who created it and stops working when they leave the workspace. Only
 // the SHA-256 digest of the key is stored.
+// Narrow permissions an API key can be limited to. A key with scopes can
+// only reach the routes those scopes name; a key without scopes has full
+// access to its workspace.
+export const apiKeyScopes = ["source_maps:write"] as const;
+export type ApiKeyScope = (typeof apiKeyScopes)[number];
+
 export const apiKeys = pgTable(
   "api_keys",
   {
@@ -3015,6 +3092,11 @@ export const apiKeys = pgTable(
     tokenHash: text("token_hash").notNull(),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    // After this time the key no longer authenticates. Null never expires.
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    // What the key may do (see apiKeyScopes). Null is full access, as every
+    // key had before scopes existed.
+    scopes: text("scopes").array().$type<ApiKeyScope[]>(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),

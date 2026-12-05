@@ -9,6 +9,7 @@ import { signalOperations } from "./signal-operations.js";
 import { syntheticOperations } from "./synthetic-operations.js";
 import { terraformOperations } from "./terraform-operations.js";
 import { telemetryOperations } from "./telemetry-operations.js";
+import { telemetrySetupOperations } from "./telemetry-setup-operations.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
@@ -37,7 +38,8 @@ import {
   listAgentOptions,
   saveSlackThreadModeConfiguration,
 } from "../../../../packages/core/src/db/agents.js";
-import { listApiKeys, revokeApiKey } from "../../../../packages/core/src/db/api-keys.js";
+import { createScopedApiKey, listApiKeys, revokeApiKey } from "../../../../packages/core/src/db/api-keys.js";
+import { cellOrigin } from "../integrations/urls.js";
 import {
   createOrganizationModelCredential,
   deleteOrganizationModelCredential,
@@ -87,6 +89,7 @@ import {
   type ManagementOperation,
 } from "./operation.js";
 import {
+  apiKeySchema,
   apiKeysSchema,
   automationConfigurationChangesSchema,
   automationConfigurationInputSchema,
@@ -318,7 +321,7 @@ export const managementOperations: ManagementOperation[] = [
   }),
   defineOperation({
     description:
-      "Lists the workspace's active API keys. Create keys in the app under **Settings → API keys**.",
+      "Lists the workspace's API keys that are not revoked, with their scopes and when they expire. Create full-access keys in the app under **Settings → API keys**.",
     effect: "read",
     input: empty,
     method: "GET",
@@ -351,6 +354,44 @@ export const managementOperations: ManagementOperation[] = [
       });
       if (!revoked) throw new ManagementError(404, "API key not found", "api_key_not_found");
       return { revoked: true as const };
+    },
+  }),
+  defineOperation({
+    description:
+      "Creates an API key that can only upload source maps, for @superlog/sourcemaps in CI, and returns it once. Use it as the CI secret SUPERLOG_API_KEY. Never upload source maps with a full-access or temporary setup key. The key acts as you and stops working when you leave the workspace or someone revokes it.",
+    effect: "write",
+    input: z.object({
+      name: z.string().trim().min(1).max(120).default("Source map upload")
+        .describe("What the key is for, such as the app and its CI."),
+    }),
+    method: "POST",
+    name: "create_source_map_key",
+    output: z.object({
+      environment: z.record(z.string(), z.string()).describe("The variables @superlog/sourcemaps reads. Store them as CI secrets, never in a committed file."),
+      key: apiKeySchema,
+      token: z.string().describe("The key. It is not shown again."),
+      upload: z.array(z.string()).describe("How to upload source maps with it."),
+    }),
+    path: "/source-map-keys",
+    successStatus: 201,
+    summary: "Create a source map upload key",
+    tag: "API keys",
+    async run(context, input) {
+      const created = await createScopedApiKey({
+        name: input.name,
+        organizationId: context.organizationId,
+        scopes: ["source_maps:write"],
+        user: context.user,
+      });
+      return {
+        environment: { SUPERLOG_API_KEY: created.token, SUPERLOG_URL: cellOrigin() },
+        key: created.key,
+        token: created.token,
+        upload: [
+          "Vite: add superlogSourceMaps({ release: process.env.RELEASE }) from @superlog/sourcemaps/vite to the plugins in vite.config; it uploads during the production build.",
+          "Other bundlers: npx superlog-sourcemaps upload dist --release \"$RELEASE\" --delete, after the build.",
+        ],
+      };
     },
   }),
   defineOperation({
@@ -1079,6 +1120,7 @@ export const managementOperations: ManagementOperation[] = [
   }),
   ...telemetryOperations,
   ...ingestKeyOperations,
+  ...telemetrySetupOperations,
   ...errorIssueOperations,
   ...errorNotificationOperations,
   ...dashboardOperations,

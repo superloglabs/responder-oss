@@ -12,6 +12,7 @@ const ingestToken = `sl_ingest_${"b".repeat(43)}`;
 
 const mocks = vi.hoisted(() => ({
   authenticate: vi.fn(),
+  billing: vi.fn(),
   capability: vi.fn(),
   collectorUrl: vi.fn(),
   create: vi.fn(),
@@ -37,6 +38,10 @@ vi.mock("../../../../packages/core/src/db/telemetry-ingest-keys.js", async (impo
   ...(await importOriginal<object>()),
   createTelemetryIngestKey: mocks.create,
   listTelemetryIngestKeys: mocks.list,
+}));
+vi.mock("../../../../packages/core/src/billing/telemetry-billing.js", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  telemetryBillingStatus: mocks.billing,
 }));
 vi.mock("../../../../packages/core/src/telemetry/client.js", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -88,6 +93,7 @@ describe("ingest key operations", () => {
     mocks.collectorUrl.mockReturnValue("http://collector.telemetry.internal:4318");
     mocks.list.mockResolvedValue([key]);
     mocks.create.mockResolvedValue({ key, token: ingestToken });
+    mocks.billing.mockResolvedValue({ active: false, required: false, trialEndsAt: null });
   });
 
   afterEach(() => {
@@ -155,5 +161,38 @@ describe("ingest key operations", () => {
     mocks.collectorUrl.mockReturnValue(null);
     expect(await callTool("list_ingest_keys")).toMatchObject({ body: { code: "telemetry_unavailable" }, isError: true });
     expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("answers a retryable 503 when billing can't be read, and logs why", async () => {
+    mocks.billing.mockRejectedValue(new Error("Autumn is down"));
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    expect(await callTool("create_ingest_key", { name: "web" })).toMatchObject({
+      body: { code: "billing_unavailable" },
+      isError: true,
+    });
+    const response = await app.request("/api/v1/ingest-keys", {
+      body: JSON.stringify({ name: "web" }),
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      method: "POST",
+    });
+    expect(response.status).toBe(503);
+    expect(consoleError).toHaveBeenCalledWith(expect.stringContaining("ingest_key_billing_check_failed"));
+    expect(consoleError).toHaveBeenCalledWith(expect.stringContaining("Autumn is down"));
+    expect(mocks.create).not.toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
+
+  it("refuses keys to a workspace billed per GB until its trial starts", async () => {
+    mocks.billing.mockResolvedValue({ active: false, required: true, trialEndsAt: null });
+
+    const result = await callTool("create_ingest_key", { name: "web" });
+
+    expect(result).toMatchObject({ body: { code: "telemetry_trial_required" }, isError: true });
+    expect(String(result.body.error)).toContain("http://localhost:3000/telemetry/trial");
+    expect(mocks.create).not.toHaveBeenCalled();
+
+    mocks.billing.mockResolvedValue({ active: true, required: true, trialEndsAt: "2026-12-11T12:00:00.000Z" });
+    expect((await callTool("create_ingest_key", { name: "web" })).body).toMatchObject({ token: ingestToken });
   });
 });

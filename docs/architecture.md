@@ -183,7 +183,17 @@ types. `drizzle/` contains the ordered schema history.
   workspace API keys sent as bearer tokens; session cookies do not
   authenticate them. Only a SHA-256 digest of each key is stored. A key acts
   as the member who created it, so changes record that member, and the key
-  stops working when they leave the workspace or the key is revoked.
+  stops working when they leave the workspace, the key is revoked, or its
+  `expires_at` passes (null never expires).
+- An API key may carry scopes (`api_keys.scopes`; null is full access). The
+  only scope is `source_maps:write`. `authenticateManagementRequest` refuses
+  a scoped key with `ApiKeyScopeError` unless the route names one of its
+  scopes in `allowScope`, so the management API and the MCP server answer it
+  with 403 `api_key_scope`, and only the source map upload route accepts it.
+  `create_source_map_key` (`POST /api/v1/source-map-keys`) and the scope
+  choice in Settings → API keys create such a key. Unlike a full-access key,
+  it is not created under a lock on the creator's browser session, so an
+  agent or CI job may create one through the API or MCP.
 - The MCP server also accepts OAuth access tokens (`slo_`) from Better Auth's
   OAuth provider at `/api/auth/oauth2/*`. Clients register dynamically as
   public clients and must use PKCE. Each grant is bound to the person who
@@ -192,9 +202,81 @@ types. `drizzle/` contains the ordered schema history.
   hour and rotating refresh tokens (`slr_`) thirty days; only their digests
   are stored. The REST API does not accept OAuth tokens. Discovery documents
   are served under `/.well-known/`.
+- A person who creates a workspace on `/oauth/authorize` signs up through the
+  MCP client: they name the workspace, start a 7-day telemetry trial (Stripe
+  checkout, card required, then $0.04 per GB of any signal), and see an "all
+  set" screen whose button approves the client and shows the prompt that
+  starts setup in the agent. The page creates the workspace with `POST
+  /api/mcp-signup/workspace`, sending the page's signed authorization query;
+  the server checks the signature with Better Auth's
+  `verifyOAuthQueryParams`, so only a workspace made during an MCP sign-in
+  gets `telemetry_payg`, `telemetry`, `dashboards`, `alerts`, and `signal`
+  (billing first, so telemetry is never granted without it). Anyone can reach
+  the page by registering a client, so the signature shows only that, which
+  is the case these capabilities are for. Workspaces created anywhere else
+  keep `RESPONDER_NEW_ORGANIZATION_CAPABILITIES`. `POST /api/mcp-signup/trial`
+  (owners and admins of a `telemetry_payg` workspace) opens checkout; from
+  the OAuth page it returns to the same signed request with `trial=started`,
+  and from the app to `/telemetry/trial`, where a workspace that left
+  checkout unfinished starts it. The signed request expires ten minutes
+  after it was issued; when checkout takes longer, the page asks the person
+  to connect again from their client and choose the new workspace. Without
+  billing (local development) the trial step is skipped. Choosing an
+  existing workspace keeps the plain Allow/Cancel consent.
+- The web agent sign-up at `/telemetry/start` creates the same workspace
+  without an MCP client: account creation, then naming a new workspace, then
+  the trial, then a prompt for a coding agent. The page sends `flow: "web"`
+  to `POST /api/mcp-signup/workspace`, which needs no signed request: the
+  capabilities only bill, since ingest refuses the workspace's telemetry until
+  its trial with a card starts. The server logs `agent_signup_workspace_created`.
+  Checkout returns to `/telemetry/start?trial=started`. The prompt holds a new
+  ingest key ("Coding agent setup"), this cell's OTLP settings, `/setup.md`,
+  and the command that connects the MCP for dashboards and alerts. The key is
+  shown once: a reload in the same tab offers "Create a new key" instead
+  of making one silently.
+- A coding agent with no key and no MCP gets its keys through the browser,
+  like a device sign-in (`/api/agent-setup`, table
+  `agent_setup_sessions`). It creates a session with `POST
+  /api/agent-setup/sessions` (no sign-in; ten per client address every ten
+  minutes, at most 2,000 pending at once), opens the returned link
+  (`/telemetry/start?session=<id>`), shows the person its code, and polls
+  `GET /api/agent-setup/sessions/<id>` with the poll token every five seconds.
+  On that page the person signs up or in, picks a workspace or creates one
+  (same capabilities as above), starts the trial when the workspace needs
+  one (checkout returns to the same session), checks that the code matches,
+  and sends the keys. Approval needs the code, a workspace that receives
+  telemetry, and its trial when it is billed per GB; it records the
+  approver's sign-in session on the row. The first poll after approval
+  creates, in the same transaction that marks the session delivered, an
+  ingest key and a workspace API key (both "Coding agent setup", created by
+  the approver; the API key expires after 24 hours, returned as
+  `apiKeyExpiresAt`), and returns them with this cell's OTLP settings, `apiBase`
+  (`<cell>/api/v1`), and MCP URL; later polls answer 410. The API key acts as
+  the approver, so the agent builds dashboards, alerts, and Slack
+  notifications through the REST API in the same session. Like any API key,
+  it is created only while the approver's session still exists (the session
+  row is locked while the key is created); if they signed out or reset their
+  password before the poll, only the ingest key is delivered, with `apiKey:
+  null` and an `apiKeyError`. Delivery clears the stored session ID. Polls answer 202 `pending` or `waiting_for_trial` until then, 404 for
+  a wrong token, and 410 once the session is cancelled or past its thirty
+  minutes. Only digests of poll tokens are stored, never the key.
+- `/setup.md` is the public page coding agents read to set up Superlog
+  without the MCP. It starts with the setup session above, then the same
+  steps as the MCP guide (plan what to watch, instrument every service, build
+  dashboards and alerts from the planned names before data arrives, connect
+  platforms, verify, deploy, and tell the person what they have now) with
+  REST calls in place of tools, then every stack. It never tells the agent to
+  ask the person what to set up. It is generated from the guide the MCP tools
+  return (`pnpm setup-md:generate` writes `apps/control-plane/public/setup.md`),
+  and a test fails when the committed file differs.
   Responses are parsed with their documented schemas, so undocumented fields
   are dropped. Operations that take a secret value, such as storing a
   workspace secret or a model API key, are not offered as MCP tools.
+- Every MCP tool also takes optional `goal` and `context` strings: why the
+  agent is calling it and what the person asked. The server removes them
+  before the operation runs and records them, cut to 500 characters, with the
+  tool, the OAuth client's name, and the response status as the PostHog
+  event `mcp tool called`. The REST API does not take them.
 - While customers move from the old Superlog product, its MCP server forwards
   a moved project's requests to `/api/mcp` with an assertion in
   `x-legacy-mcp-assertion`: a compact JWS signed with the old server's
@@ -236,6 +318,49 @@ Reruns consume the normal investigation allowance and use normal delivery and
 external-action behavior.
 
 ## Usage metering
+
+### Telemetry billed per GB
+
+A workspace with the `telemetry_payg` capability (made through an MCP
+client's sign-in) pays for telemetry by volume: Autumn plan `telemetry_payg`
+in group `telemetry`, a 7-day trial that needs a card, then $0.04 per GB of
+feature `telemetry_gb`, billed monthly. Other workspaces, Signal's included,
+are neither metered nor refused. `packages/core/src/billing/telemetry-billing.ts`
+holds the plan and the checks.
+
+- Until the plan is active (trialing or paid), ingest answers `402` with code
+  `telemetry_trial_required` and the cell's `/telemetry/trial` page, and
+  `create_ingest_key` and `list_ingest_keys` refuse with `403` and the same
+  code (`503` `billing_unavailable` when billing can't be read). Pulled
+  sources (Google Cloud, Railway, Render, PostHog) are not sent and keep their
+  cursors. Records for such a workspace in Superlog's shared CloudWatch Logs
+  stream are dropped and the batch is acknowledged: the stream carries other
+  workspaces' logs too, and a retryable answer would resend all of them.
+  Ingest caches the answer for 5 minutes once allowed and 15 seconds while
+  refused. If billing or the capability lookup fails, ingest accepts the
+  telemetry and checks again within 15 seconds.
+- A GB is 10^9 bytes of the uncompressed OTLP payload the collector accepted,
+  of any signal: the decompressed body of an OTLP request, and the converted
+  OTLP of Vercel drains, AWS Firehose, CloudWatch Logs subscriptions, and
+  pulled sources. Refused and rejected payloads are not counted.
+- Each process adds up bytes in memory by workspace, signal, and hour, and
+  every 15 seconds adds them to `telemetry_usage` (one row per workspace,
+  signal, and hour). A failed write keeps its counts for the next one. Writes
+  run one after another, and shutdown attempts the pending write up to three
+  times, then logs `telemetry_usage_shutdown_flush_failed` with what it could not
+  write.
+- Every 5 minutes the worker reports rows whose hour ended more than 5
+  minutes ago: the bytes past `reported_bytes`, as GB. A claim fixes the
+  total in `reporting_bytes`, and the report's idempotency key is the row ID
+  with that total, so a report that fails or is cut off is resent with the
+  same amount and key. A failed report releases only its own claim. Rows are
+  retried for 23 hours after they can first be reported, inside Autumn's
+  idempotency window; rows still unreported after that stay in
+  `telemetry_usage` for reconciliation instead of being sent again. Bytes
+  that arrive after a report are reported by the next pass. Rows are kept
+  after they are reported.
+
+### Usage balances
 
 Autumn holds each organization's usage balances. Automations always draw on
 them; organizations with simplified navigation also pay for investigations,
