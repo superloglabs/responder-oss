@@ -96,9 +96,9 @@ describe("API key settings routes", () => {
     expect(mocks.create).toHaveBeenCalledWith({ name: "CI", organizationId, sessionId: "session-1", user });
   });
 
-  it("creates a key limited to source map uploads without the session lock", async () => {
+  it("creates a key limited to source map uploads under the session lock", async () => {
     signedIn("member");
-    mocks.createScoped.mockResolvedValue({ key: { ...key(userId), scopes: ["source_maps:write"] }, token: "slk_maps" });
+    mocks.create.mockResolvedValue({ key: { ...key(userId), scopes: ["source_maps:write"] }, token: "slk_maps" });
 
     const response = await app.request("/api/api-keys", {
       body: JSON.stringify({ name: "storefront CI", scope: "source_maps:write" }),
@@ -107,13 +107,14 @@ describe("API key settings routes", () => {
     });
 
     expect(response.status).toBe(201);
-    expect(mocks.createScoped).toHaveBeenCalledWith({
+    expect(mocks.create).toHaveBeenCalledWith({
       name: "storefront CI",
       organizationId,
       scopes: ["source_maps:write"],
+      sessionId: "session-1",
       user,
     });
-    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.createScoped).not.toHaveBeenCalled();
   });
 
   it("refuses an unknown scope", async () => {

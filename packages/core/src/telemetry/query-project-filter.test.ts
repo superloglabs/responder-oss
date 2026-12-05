@@ -28,6 +28,14 @@ test("log and trace services come only from their own table", async () => {
   }
 });
 
+test("a fractional or invalid service limit still makes a valid LIMIT", async () => {
+  for (const limit of [2.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const queries: string[] = [];
+    await listServices(recordingClient(queries), "project-1", undefined, "logs", { limit });
+    assert.match(queries[0]!, /\bLIMIT \d+\b/);
+  }
+});
+
 test("metric services come only from the metric tables", async () => {
   const queries: string[] = [];
   await listServices(recordingClient(queries), "project-1", undefined, "metrics");

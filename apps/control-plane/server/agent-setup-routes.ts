@@ -3,7 +3,6 @@ import { telemetryBillingStatus } from "../../../packages/core/src/billing/telem
 import {
   agentSetupPollIntervalSeconds,
   approveAgentSetupSession,
-  countPendingAgentSetupSessions,
   createAgentSetupSession,
   denyAgentSetupSession,
   formatAgentSetupCode,
@@ -42,7 +41,6 @@ const maximumClientNameLength = 100;
 export type AgentSetupRouteDependencies = {
   approve: typeof approveAgentSetupSession;
   billingStatus: typeof telemetryBillingStatus;
-  countPending: typeof countPendingAgentSetupSessions;
   create: typeof createAgentSetupSession;
   deny: typeof denyAgentSetupSession;
   get: typeof getAgentSetupSession;
@@ -58,7 +56,6 @@ export type AgentSetupRouteDependencies = {
 const defaultDependencies: AgentSetupRouteDependencies = {
   approve: approveAgentSetupSession,
   billingStatus: telemetryBillingStatus,
-  countPending: countPendingAgentSetupSessions,
   create: createAgentSetupSession,
   deny: denyAgentSetupSession,
   get: getAgentSetupSession,
@@ -106,11 +103,12 @@ export function createAgentSetupRoutes(overrides: Partial<AgentSetupRouteDepende
       if (!dependencies.rateLimiter.take(address).allowed) {
         return context.json({ error: "Too many setup sessions from this address. Try again in a few minutes." }, 429);
       }
-      if ((await dependencies.countPending()) >= maximumPendingAgentSetupSessions) {
-        return context.json({ error: "Superlog is busy. Try again in a few minutes." }, 503);
-      }
       const body = (await context.req.json().catch(() => null)) as { client?: unknown } | null;
-      const created = await dependencies.create({ clientName: agentClientName(body?.client) });
+      const created = await dependencies.create({
+        clientName: agentClientName(body?.client),
+        maximumPending: maximumPendingAgentSetupSessions,
+      });
+      if (!created) return context.json({ error: "Superlog is busy. Try again in a few minutes." }, 503);
       const origin = dependencies.origin();
       console.info(JSON.stringify({ event: "agent_setup_session_created", sessionId: created.id }));
       return context.json({
@@ -162,7 +160,9 @@ export function createAgentSetupRoutes(overrides: Partial<AgentSetupRouteDepende
             ingestKey: result.token,
             mcp: { url: `${origin}/api/mcp` },
             status: "delivered",
-            workspace: { name: await dependencies.workspaceName(result.organizationId) },
+            // The keys are already committed as delivered, so a failed name
+            // lookup must not turn this into an error the agent can't retry.
+            workspace: { name: await dependencies.workspaceName(result.organizationId).catch(() => null) },
           });
         }
       }

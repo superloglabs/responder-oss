@@ -10,6 +10,7 @@ import {
   listMemberOrganizationsWithCapability,
   organizationHasCapability,
   setOrganizationCapability,
+  withSignupLock,
 } from "../../../packages/core/src/db/organization-capabilities.js";
 import type { OrganizationCapability } from "../../../packages/core/src/db/schema.js";
 import { getAuth } from "./auth.js";
@@ -60,6 +61,9 @@ export type McpSignupRouteDependencies = {
   paygWorkspaces: (userId: string) => Promise<Array<{ id: string; name: string }>>;
   status: typeof telemetryBillingStatus;
   verifyQuery: (query: string) => Promise<boolean>;
+  // Runs `run` while holding a lock for this person, so their concurrent
+  // sign-ups check for a pending trial and create the workspace one at a time.
+  withPersonLock: <T>(userId: string, run: () => Promise<T>) => Promise<T>;
 };
 
 const defaultDependencies: McpSignupRouteDependencies = {
@@ -85,6 +89,7 @@ const defaultDependencies: McpSignupRouteDependencies = {
     if (!secret) return false;
     return verifyOAuthQueryParams(query, secret).catch(() => false);
   },
+  withPersonLock: withSignupLock,
 };
 
 function isWorkspaceAdmin(role: string): boolean {
@@ -145,53 +150,63 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
       if (!web && (!oauthQuery || !(await dependencies.verifyQuery(oauthQuery)))) {
         return context.json({ error: "This sign-in link has expired. Connect Superlog again from your MCP client." }, 400);
       }
-      // One trial at a time: while one of the person's per-GB workspaces has
-      // not started its trial, they finish that one instead of making more.
-      if (dependencies.billingEnabled()) {
-        for (const workspace of await dependencies.paygWorkspaces(userId)) {
-          if (!(await dependencies.status(workspace.id)).active) {
-            return context.json({
-              code: "trial_not_started",
-              error: `Start the free trial for ${workspace.name} first, or use that workspace.`,
-              workspace,
-            }, 409);
+      // The pending-trial check and the creation run under one lock per
+      // person, so two sign-ups at once can't both pass the check.
+      type Outcome = { response: Response } | { organizationId: string };
+      const respond = (body: unknown, status: 400 | 409 | 500 | 502): Outcome =>
+        ({ response: context.json(body, status) });
+      const outcome = await dependencies.withPersonLock(userId, async (): Promise<Outcome> => {
+        // One trial at a time: while one of the person's per-GB workspaces has
+        // not started its trial, they finish that one instead of making more.
+        if (dependencies.billingEnabled()) {
+          for (const workspace of await dependencies.paygWorkspaces(userId)) {
+            if (!(await dependencies.status(workspace.id)).active) {
+              return respond({
+                code: "trial_not_started",
+                error: `Start the free trial for ${workspace.name} first, or use that workspace.`,
+                workspace,
+              }, 409);
+            }
           }
         }
-      }
-      let organizationId: string;
-      try {
-        ({ id: organizationId } = await dependencies.createOrganization({
-          headers: context.req.raw.headers,
-          name,
-          slug,
-        }));
-      } catch (error) {
-        const message = errorMessage(error);
-        if (message) return context.json({ error: message }, 400);
-        console.error("Unable to create the workspace", error);
-        return context.json({ error: "Could not create the workspace. Try again." }, 500);
-      }
-      try {
-        for (const capability of mcpSignupCapabilities) {
-          await dependencies.grantCapability({ capability, enabled: true, organizationId, updatedBy: userId });
+        let organizationId: string;
+        try {
+          ({ id: organizationId } = await dependencies.createOrganization({
+            headers: context.req.raw.headers,
+            name,
+            slug,
+          }));
+        } catch (error) {
+          const message = errorMessage(error);
+          if (message) return respond({ error: message }, 400);
+          console.error("Unable to create the workspace", error);
+          return respond({ error: "Could not create the workspace. Try again." }, 500);
         }
-      } catch (error) {
-        console.error(JSON.stringify({
-          errorCode: error instanceof Error ? error.constructor.name : "unknown",
-          event: "mcp_signup_capability_grant_failed",
-          organizationId,
-        }));
-        // Without its billing the workspace must not stay half set up; a
-        // retry creates a new one.
-        await dependencies.deleteOrganization(organizationId).catch((cause: unknown) => {
+        try {
+          for (const capability of mcpSignupCapabilities) {
+            await dependencies.grantCapability({ capability, enabled: true, organizationId, updatedBy: userId });
+          }
+        } catch (error) {
           console.error(JSON.stringify({
-            errorCode: cause instanceof Error ? cause.constructor.name : "unknown",
-            event: "mcp_signup_workspace_cleanup_failed",
+            errorCode: error instanceof Error ? error.constructor.name : "unknown",
+            event: "mcp_signup_capability_grant_failed",
             organizationId,
           }));
-        });
-        return context.json({ error: "Could not set up the workspace. Try again." }, 502);
-      }
+          // Without its billing the workspace must not stay half set up; a
+          // retry creates a new one.
+          await dependencies.deleteOrganization(organizationId).catch((cause: unknown) => {
+            console.error(JSON.stringify({
+              errorCode: cause instanceof Error ? cause.constructor.name : "unknown",
+              event: "mcp_signup_workspace_cleanup_failed",
+              organizationId,
+            }));
+          });
+          return respond({ error: "Could not set up the workspace. Try again." }, 502);
+        }
+        return { organizationId };
+      });
+      if ("response" in outcome) return outcome.response;
+      const { organizationId } = outcome;
       console.info(JSON.stringify({
         event: web ? "agent_signup_workspace_created" : "mcp_signup_workspace_created",
         organizationId,
@@ -228,7 +243,10 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
       const body = (await context.req.json().catch(() => null)) as
         | { flow?: unknown; oauthQuery?: unknown; session?: unknown }
         | null;
-      let returnPath = body?.flow === "web" ? "/telemetry/start?trial=started" : "/telemetry/trial?status=started";
+      // The prompt resumes only for the workspace the checkout was for.
+      let returnPath = body?.flow === "web"
+        ? `/telemetry/start?trial=started&workspace=${encodeURIComponent(tenant.organizationId)}`
+        : "/telemetry/trial?status=started";
       // A coding agent's setup session continues on the same page.
       if (body?.flow === "web" && typeof body.session === "string" && sessionIdPattern.test(body.session)) {
         returnPath = `/telemetry/start?session=${body.session}&trial=started`;

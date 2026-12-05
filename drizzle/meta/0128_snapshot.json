@@ -1,5 +1,5 @@
 {
-  "id": "54b73b05-1f8d-4b0c-92c5-88233136976d",
+  "id": "9c87e0e8-da06-45b4-8ed9-9c3d5a0cebfe",
   "prevId": "218f616f-23e2-4fea-bf81-fe6f95c2838d",
   "version": "7",
   "dialect": "postgresql",
@@ -2529,7 +2529,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "agent_setup_sessions_status_check": {
+          "name": "agent_setup_sessions_status_check",
+          "value": "\"agent_setup_sessions\".\"status\" IN ('pending', 'approved', 'delivered', 'denied', 'expired')"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.agent_version_repositories": {

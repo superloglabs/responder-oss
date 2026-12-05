@@ -26,11 +26,11 @@ import { useDocumentTitle } from "../use-document-title";
 // new ingest key. The agent then follows this cell's /setup.md. The
 // workspace is the same one an MCP client's sign-in creates.
 
-// The trial and prompt steps survive a reload: the page marks its step in the
-// URL, and checkout returns with trial=started.
-function markStep(step: StartStep, billingEnabled: boolean): void {
+// The trial and prompt steps survive a reload: the page marks its step and
+// workspace in the URL, and checkout returns with trial=started.
+function markStep(step: StartStep, billingEnabled: boolean, organizationId: string): void {
   const url = new URL(window.location.href);
-  const search = startStepSearch(step, billingEnabled);
+  const search = startStepSearch(step, billingEnabled, organizationId);
   if (url.search === search || new URLSearchParams(url.search).get("trial") === "started") return;
   url.search = search;
   window.history.replaceState(window.history.state, "", url);
@@ -89,7 +89,7 @@ function Start({ activeOrganizationId, email }: { activeOrganizationId: string |
   // Arriving at the prompt creates its key, unless this tab already
   // showed one for the workspace.
   useEffect(() => {
-    if (step !== "name") markStep(step, billingEnabled);
+    if (step !== "name" && organizationId) markStep(step, billingEnabled, organizationId);
     if (step !== "prompt" || !organizationId || token) return;
     if (sessionStorage.getItem(shownKeyStorageKey(organizationId))) return;
     void Promise.resolve().then(() => createKey(organizationId));
@@ -495,6 +495,14 @@ function AgentSession({
         {error ? <p className="authError oauthError">{error}</p> : null}
         <button className="button button--primary authSubmit" disabled={isSubmitting} onClick={() => void decide(true)} type="button">
           {isSubmitting ? "Please wait…" : `Send keys to ${agent}`}
+        </button>
+        <button
+          className="button button--secondary authSubmit oauthSecondary"
+          disabled={isSubmitting}
+          onClick={() => { setError(null); setStep(workspaces.length > 0 ? "choose" : "name"); }}
+          type="button"
+        >
+          Choose another workspace
         </button>
         <button
           className="button button--secondary authSubmit oauthSecondary"

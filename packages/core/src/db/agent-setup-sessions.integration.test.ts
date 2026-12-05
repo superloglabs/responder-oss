@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { member, organization, session, user } from "./auth-schema.js";
 import { closeDatabase, getDatabase } from "./client.js";
 import {
@@ -10,7 +10,7 @@ import {
   getAgentSetupSession,
   pollAgentSetupSession,
 } from "./agent-setup-sessions.js";
-import { apiKeys } from "./schema.js";
+import { agentSetupSessions, apiKeys } from "./schema.js";
 import { authenticateApiKey, createScopedApiKey, hashApiKeyToken } from "./api-keys.js";
 import { findTelemetryIngestKey } from "./telemetry-ingest-keys.js";
 
@@ -47,7 +47,7 @@ describe.skipIf(!testUrl)("agent setup sessions (PostgreSQL)", () => {
 
   it("delivers a working ingest key and an API key once after approval", async () => {
     const sessionId = await signIn();
-    const created = await createAgentSetupSession({ clientName: "Claude Code" });
+    const created = (await createAgentSetupSession({ clientName: "Claude Code", maximumPending: 1_000 }))!;
     expect(await pollAgentSetupSession({ deliver, id: created.id, pollToken: created.pollToken })).toEqual({ status: "pending" });
     expect(await pollAgentSetupSession({ deliver, id: created.id, pollToken: "sl_setup_wrong" })).toEqual({ status: "not_found" });
 
@@ -87,12 +87,12 @@ describe.skipIf(!testUrl)("agent setup sessions (PostgreSQL)", () => {
     expect(await authenticateApiKey(created.token)).toMatchObject({ organizationId, scopes: ["source_maps:write"] });
     await expect(createScopedApiKey({
       name: "none", organizationId, scopes: [], user: { email: "x@example.com", id: userId, name: "x" },
-    })).rejects.toThrow();
+    })).rejects.toThrow("A scoped key needs at least one scope");
   });
 
   it("delivers only the ingest key when the approver signed out", async () => {
     const sessionId = await signIn();
-    const created = await createAgentSetupSession({ clientName: null });
+    const created = (await createAgentSetupSession({ clientName: null, maximumPending: 1_000 }))!;
     expect(await approveAgentSetupSession({ code: created.code, id: created.id, organizationId, sessionId, userId })).toBe("approved");
     await getDatabase().delete(session).where(eq(session.id, sessionId));
 
@@ -102,12 +102,27 @@ describe.skipIf(!testUrl)("agent setup sessions (PostgreSQL)", () => {
 
   it("expires and cancels sessions", async () => {
     const sessionId = await signIn();
-    const old = await createAgentSetupSession({ clientName: null, now: new Date(Date.now() - 31 * 60_000) });
+    const old = (await createAgentSetupSession({ clientName: null, now: new Date(Date.now() - 31 * 60_000), maximumPending: 1_000 }))!;
     expect((await getAgentSetupSession(old.id))?.status).toBe("expired");
     expect(await approveAgentSetupSession({ code: old.code, id: old.id, organizationId, sessionId, userId })).toBe("not_pending");
 
-    const cancelled = await createAgentSetupSession({ clientName: null });
+    const cancelled = (await createAgentSetupSession({ clientName: null, maximumPending: 1_000 }))!;
     expect(await denyAgentSetupSession({ id: cancelled.id })).toBe(true);
     expect(await pollAgentSetupSession({ deliver, id: cancelled.id, pollToken: cancelled.pollToken })).toEqual({ status: "denied" });
+  });
+
+  it("refuses a new session once the pending cap is reached, even concurrently", async () => {
+    await getDatabase().delete(agentSetupSessions);
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => createAgentSetupSession({ clientName: null, maximumPending: 2 })),
+    );
+    expect(results.filter(Boolean)).toHaveLength(2);
+  });
+
+  it("refuses a status outside the known ones", async () => {
+    const created = (await createAgentSetupSession({ clientName: null, maximumPending: 1_000 }))!;
+    await expect(
+      getDatabase().execute(sql`UPDATE agent_setup_sessions SET status = 'lost' WHERE id = ${created.id}`),
+    ).rejects.toThrow();
   });
 });

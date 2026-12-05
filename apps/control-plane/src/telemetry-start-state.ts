@@ -1,8 +1,10 @@
 import { trialStartedOnReturn } from "./oauth-authorization";
 
 // Where the web agent sign-up resumes after a reload. The page marks its step
-// in the URL once the workspace exists, and checkout returns with
-// trial=started; both need the new workspace to still be the active one.
+// and its workspace in the URL once the workspace exists, and checkout returns
+// with trial=started and the workspace; a step resumes only while that
+// workspace is still the active one, so a workspace switched in another tab
+// never gets the trial or a key meant for this one.
 
 export type StartStep = "name" | "trial" | "prompt";
 
@@ -15,11 +17,16 @@ export function startStepFromUrl(
   const step: StartStep = trialStartedOnReturn(search) || marked === "prompt"
     ? "prompt"
     : marked === "trial" ? "trial" : "name";
-  if (step === "name" || !activeOrganizationId) return { billingEnabled: true, organizationId: null, step: "name" };
+  if (step === "name" || !activeOrganizationId || params.get("workspace") !== activeOrganizationId) {
+    return { billingEnabled: true, organizationId: null, step: "name" };
+  }
   return { billingEnabled: params.get("billing") !== "off", organizationId: activeOrganizationId, step };
 }
 
-export function startStepSearch(step: StartStep, billingEnabled: boolean): string {
+export function startStepSearch(step: StartStep, billingEnabled: boolean, organizationId: string): string {
   if (step === "name") return "";
-  return step === "prompt" && !billingEnabled ? "?step=prompt&billing=off" : `?step=${step}`;
+  const params = new URLSearchParams({ step });
+  if (step === "prompt" && !billingEnabled) params.set("billing", "off");
+  params.set("workspace", organizationId);
+  return `?${params.toString()}`;
 }

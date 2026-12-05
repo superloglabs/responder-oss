@@ -23,7 +23,6 @@ function setup(overrides: Partial<AgentSetupRouteDependencies> = {}) {
   const dependencies: AgentSetupRouteDependencies = {
     approve: vi.fn(async () => "approved" as const),
     billingStatus: vi.fn(async () => ({ active: true, required: true, trialEndsAt: null })),
-    countPending: vi.fn(async () => 0),
     create: vi.fn(async () => ({
       code: "ABCD2346",
       expiresAt: new Date("2026-12-04T13:30:00.000Z"),
@@ -84,7 +83,7 @@ describe("agent setup routes", () => {
       pollUrl: `https://superlog.sh/api/agent-setup/sessions/${sessionId}`,
       url: `https://superlog.sh/telemetry/start?session=${sessionId}`,
     });
-    expect(dependencies.create).toHaveBeenCalledWith({ clientName: "Claude Code" });
+    expect(dependencies.create).toHaveBeenCalledWith({ clientName: "Claude Code", maximumPending: maximumPendingAgentSetupSessions });
   });
 
   it("caps sessions per client address and in total", async () => {
@@ -96,9 +95,24 @@ describe("agent setup routes", () => {
     expect((await from("203.0.113.1")).status).toBe(429);
     expect((await from("203.0.113.2")).status).toBe(201);
 
-    const busy = setup({ countPending: vi.fn(async () => maximumPendingAgentSetupSessions) });
+    // The cap is checked and the session inserted under one lock.
+    const busy = setup({ create: vi.fn(async () => null) });
     expect((await busy.post("/sessions", {})).status).toBe(503);
-    expect(busy.dependencies.create).not.toHaveBeenCalled();
+    expect(busy.dependencies.create).toHaveBeenCalledWith({
+      clientName: null,
+      maximumPending: maximumPendingAgentSetupSessions,
+    });
+  });
+
+  it("still returns the keys when the workspace name can't be read", async () => {
+    const { poll } = setup({
+      poll: vi.fn(async () => ({ apiKeyExpiresAt: null, apiToken: apiKey, organizationId, status: "delivered" as const, token: ingestKey })),
+      workspaceName: vi.fn(async () => { throw new Error("database unavailable"); }),
+    });
+
+    const delivered = await poll();
+    expect(delivered.status).toBe(200);
+    expect(await delivered.json()).toMatchObject({ apiKey, ingestKey, workspace: { name: null } });
   });
 
   it("answers 202 while pending and 404 without the right token", async () => {

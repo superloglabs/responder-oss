@@ -1010,7 +1010,9 @@ export async function listServices(
   options: { limit?: number; service?: string } = {},
 ) {
   const { sinceSql, untilSql, sinceExpr, untilExpr } = resolveRange(range);
-  const limit = Math.max(1, Math.min(options.limit ?? 200, 10_000));
+  // Interpolated into the SQL, so it is always a whole number in range.
+  const requested = Math.trunc(options.limit ?? 200);
+  const limit = Number.isFinite(requested) ? Math.max(1, Math.min(requested, 10_000)) : 200;
   // Metrics live in one table per metric type.
   const sources = signal === "metrics"
     ? SERVICE_SOURCES.filter((source) => source.table.startsWith("otel_metrics_"))

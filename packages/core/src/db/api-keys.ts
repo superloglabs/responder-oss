@@ -85,11 +85,14 @@ export async function createApiKey(
     expiresAt?: Date;
     name: string;
     organizationId: string;
+    // Limits the key to these scopes. Leave it out for full access.
+    scopes?: readonly ApiKeyScope[];
     sessionId: string;
     user: { email: string; id: string; name: string };
   },
   transaction?: ApiKeyTransaction,
 ): Promise<{ key: ApiKeySummary; token: string }> {
+  if (input.scopes?.length === 0) throw new Error("A scoped key needs at least one scope");
   const token = generateApiKeyToken();
   const create = async (tx: ApiKeyTransaction) => {
     const sessions = await tx
@@ -106,6 +109,7 @@ export async function createApiKey(
         name: input.name,
         organizationId: input.organizationId,
         prefix: apiKeyDisplayPrefix(token),
+        ...(input.scopes ? { scopes: [...input.scopes] } : {}),
         tokenHash: hashApiKeyToken(token),
       })
       .returning(keyColumns);
@@ -116,13 +120,14 @@ export async function createApiKey(
   return { key: { ...row, createdBy: input.user }, token };
 }
 
-// A key limited to narrow scopes, such as uploading source maps from CI.
-// Unlike createApiKey, it is not created under a browser session's lock:
-// that lock keeps a full-access key from appearing after a password reset
-// or ban ends the session that asked for it. A scoped key reaches only the
-// routes its scopes name, so an agent or CI job acting through the
-// management API or MCP may create one. It still stops working when its
-// creator leaves the workspace or is banned, like every key.
+// A key limited to narrow scopes, such as uploading source maps from CI,
+// for callers of the management API or MCP. They have no browser session to
+// lock: they are authenticated by an existing API key or OAuth grant, which
+// stops working when its own session or membership ends, so a key they create
+// cannot outlive the credential that asked for it by more than that check.
+// Keys created from Settings use createApiKey with `scopes`, under the
+// session lock. Like every key, it stops working when its creator leaves the
+// workspace or is banned.
 export async function createScopedApiKey(input: {
   expiresAt?: Date;
   name: string;

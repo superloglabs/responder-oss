@@ -11,7 +11,8 @@ CREATE TABLE "agent_setup_sessions" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"expires_at" timestamp with time zone NOT NULL,
 	"approved_at" timestamp with time zone,
-	"delivered_at" timestamp with time zone
+	"delivered_at" timestamp with time zone,
+	CONSTRAINT "agent_setup_sessions_status_check" CHECK ("agent_setup_sessions"."status" IN ('pending', 'approved', 'delivered', 'denied', 'expired'))
 );
 --> statement-breakpoint
 ALTER TABLE "api_keys" ADD COLUMN "expires_at" timestamp with time zone;--> statement-breakpoint

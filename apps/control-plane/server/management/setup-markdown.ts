@@ -40,11 +40,16 @@ You are setting it up end to end: account, instrumentation, dashboards, alerts, 
 
 ## 1. Connect to Superlog
 
-The person signs up in their browser; you get the keys by polling. Use the EU region (${euOrigin}) unless the person says US (${usOrigin}).
+The person signs up in their browser; you get the keys by polling. Superlog has two regions, and the region the session is created in decides every later URL: the session response gives you \`url\`, \`pollUrl\`, \`apiBase\`, and the \`environment\` with the ingest endpoint, so use those and never build them yourself. Use the EU region unless the person says US.
 
-1. Create a setup session:
+1. Create a setup session in their region:
 
+       # EU (default)
        curl -s -X POST ${euOrigin}/api/agent-setup/sessions \\
+         -H 'content-type: application/json' -d '{"client":"<your name, such as Claude Code>"}'
+
+       # US
+       curl -s -X POST ${usOrigin}/api/agent-setup/sessions \\
          -H 'content-type: application/json' -d '{"client":"<your name, such as Claude Code>"}'
 
    The response has \`url\`, \`code\`, \`pollUrl\`, \`pollToken\`, and \`interval\`.
@@ -54,11 +59,14 @@ The person signs up in their browser; you get the keys by polling. Use the EU re
        curl -s "$pollUrl" -H "authorization: Bearer $pollToken"
 
    202 means keep polling. 200 returns \`environment\` (the OTLP settings with an ingest key), \`apiKey\`, and \`apiBase\`, once. 410 means the session expired or was cancelled: start again.
-4. Write \`environment\` into the app's untracked env file (such as \`.env.local\`, in \`.gitignore\`) and the variable names, without values, into the example env file. Keep \`apiKey\` in your shell as \`SUPERLOG_API_KEY\`, never in a file in the repository. Call the API with \`authorization: Bearer $SUPERLOG_API_KEY\`; the full reference is \`$apiBase/openapi.json\`.
+4. Write \`environment\` into the app's untracked env file (such as \`.env.local\`, in \`.gitignore\`) and the variable names, without values, into the example env file.
+5. Check \`apiKey\` before using it. When it is null, \`apiKeyError\` says why (the person signed out before you collected the keys): keep the ingest key you got, and create a new session for the API key you need for dashboards and alerts. Otherwise keep \`apiKey\` in your shell as \`SUPERLOG_API_KEY\`, never in a file in the repository. Call the API with \`authorization: Bearer $SUPERLOG_API_KEY\`; the full reference is \`$apiBase/openapi.json\`.
 
 ${telemetrySetupSteps("api")}
 
 ## Stacks
+
+The stack sections show the EU ingest endpoint; use the endpoint from your session's \`environment\` instead.
 
 ${telemetrySetupStacks.map((stack) => `- **${stack}**: ${telemetrySetupStackSummaries[stack]}`).join("\n")}
 

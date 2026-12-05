@@ -2,7 +2,6 @@ import { Hono } from "hono";
 import { z } from "zod";
 import {
   createApiKey,
-  createScopedApiKey,
   EndedSessionError,
   listApiKeys,
   revokeApiKey,
@@ -52,19 +51,15 @@ export const apiKeyRoutes = new Hono()
     }
     let created: Awaited<ReturnType<typeof createApiKey>>;
     try {
-      created = parsed.data.scope === "full"
-        ? await createApiKey({
-          name: parsed.data.name,
-          organizationId: tenant.organizationId,
-          sessionId: tenant.sessionId,
-          user: tenant.user,
-        })
-        : await createScopedApiKey({
-          name: parsed.data.name,
-          organizationId: tenant.organizationId,
-          scopes: [parsed.data.scope],
-          user: tenant.user,
-        });
+      // Every key made in Settings is created under the session lock, so it
+      // can't appear after a password reset or ban ends that session.
+      created = await createApiKey({
+        name: parsed.data.name,
+        organizationId: tenant.organizationId,
+        ...(parsed.data.scope === "full" ? {} : { scopes: [parsed.data.scope] }),
+        sessionId: tenant.sessionId,
+        user: tenant.user,
+      });
     } catch (error) {
       if (error instanceof EndedSessionError) return context.json({ error: "Unauthorized" }, 401);
       throw error;

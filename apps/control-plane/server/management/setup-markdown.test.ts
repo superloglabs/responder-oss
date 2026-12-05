@@ -13,7 +13,8 @@ describe("setup.md", () => {
   it("starts with the setup link and covers both regions and every stack", () => {
     const page = setupMarkdown();
     expect(page).toContain("curl -s -X POST https://superlog.sh/api/agent-setup/sessions");
-    expect(page).toContain("https://us.superlog.sh");
+    expect(page).toContain("curl -s -X POST https://us.superlog.sh/api/agent-setup/sessions");
+    expect(page).toContain("apiKeyError");
     expect(page).toContain("https://superlog.sh/api/ingest");
     expect(page).toContain("POST $apiBase/dashboards");
     expect(page).toContain("POST $apiBase/alerts");

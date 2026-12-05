@@ -21,8 +21,10 @@ const EXCEPTION_LOG =
   "(LogAttributes['exception.type'] != '' OR LogAttributes['exception.message'] != '' OR LogAttributes['exception.stacktrace'] != '')";
 const ERROR_STATUS = "('Error', 'STATUS_CODE_ERROR')";
 
-// Resource attributes a service should set. Each query counts the records
-// that carry one; deployment.environment, the key it replaced, still counts.
+// Resource attributes a service should set. The logs and spans queries count
+// the records that carry one; metric records aren't checked. The key
+// deployment.environment, which deployment.environment.name replaced, still
+// counts.
 const expectedResourceAttributes = [
   { column: "with_service_version", count: "serviceVersion", key: "service.version", sql: "ResourceAttributes['service.version'] != ''" },
   {
@@ -84,7 +86,7 @@ export function setupProblems(service: Omit<SetupStatusService, "problems">): st
     problems.push(`${service.errorLogsWithoutException} of ${service.errorLogs} error logs have no exception.type, exception.message or exception.stacktrace, so they group into issues by message only. Pass the caught error object to the logger.`);
   }
   if (service.missingResourceAttributes.length > 0) {
-    problems.push(`Resource attributes not set on all of the service's telemetry: ${service.missingResourceAttributes.join(", ")}.`);
+    problems.push(`Resource attributes not set on all of the service's logs and spans: ${service.missingResourceAttributes.join(", ")}.`);
   }
   return problems;
 }

@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { member, organization } from "./auth-schema.js";
 import { getDatabase } from "./client.js";
 import {
@@ -167,4 +167,16 @@ export async function listMemberOrganizationsWithCapability(
 // only its member and capability rows, which its foreign keys delete with it.
 export async function deleteNewOrganization(organizationId: string): Promise<void> {
   await getDatabase().delete(organization).where(eq(organization.id, organizationId));
+}
+
+// Runs `run` while holding a transaction-scoped advisory lock for one person's
+// sign-ups, so their concurrent requests check for a workspace waiting for its
+// trial and create a new one one at a time. The lock is released when the
+// transaction ends, even if `run` throws; the transaction writes nothing, and
+// the work inside uses other connections.
+export function withSignupLock<T>(userId: string, run: () => Promise<T>): Promise<T> {
+  return getDatabase().transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`mcp_signup:${userId}`}))`);
+    return run();
+  });
 }

@@ -346,8 +346,8 @@ holds the plan and the checks.
 - Each process adds up bytes in memory by workspace, signal, and hour, and
   every 15 seconds adds them to `telemetry_usage` (one row per workspace,
   signal, and hour). A failed write keeps its counts for the next one. Writes
-  run one after another, and shutdown retries the last write three times,
-  then logs `telemetry_usage_shutdown_flush_failed` with what it could not
+  run one after another, and shutdown attempts the pending write up to three
+  times, then logs `telemetry_usage_shutdown_flush_failed` with what it could not
   write.
 - Every 5 minutes the worker reports rows whose hour ended more than 5
   minutes ago: the bytes past `reported_bytes`, as GB. A claim fixes the

@@ -6,11 +6,16 @@ You are setting it up end to end: account, instrumentation, dashboards, alerts, 
 
 ## 1. Connect to Superlog
 
-The person signs up in their browser; you get the keys by polling. Use the EU region (https://superlog.sh) unless the person says US (https://us.superlog.sh).
+The person signs up in their browser; you get the keys by polling. Superlog has two regions, and the region the session is created in decides every later URL: the session response gives you `url`, `pollUrl`, `apiBase`, and the `environment` with the ingest endpoint, so use those and never build them yourself. Use the EU region unless the person says US.
 
-1. Create a setup session:
+1. Create a setup session in their region:
 
+       # EU (default)
        curl -s -X POST https://superlog.sh/api/agent-setup/sessions \
+         -H 'content-type: application/json' -d '{"client":"<your name, such as Claude Code>"}'
+
+       # US
+       curl -s -X POST https://us.superlog.sh/api/agent-setup/sessions \
          -H 'content-type: application/json' -d '{"client":"<your name, such as Claude Code>"}'
 
    The response has `url`, `code`, `pollUrl`, `pollToken`, and `interval`.
@@ -20,7 +25,8 @@ The person signs up in their browser; you get the keys by polling. Use the EU re
        curl -s "$pollUrl" -H "authorization: Bearer $pollToken"
 
    202 means keep polling. 200 returns `environment` (the OTLP settings with an ingest key), `apiKey`, and `apiBase`, once. 410 means the session expired or was cancelled: start again.
-4. Write `environment` into the app's untracked env file (such as `.env.local`, in `.gitignore`) and the variable names, without values, into the example env file. Keep `apiKey` in your shell as `SUPERLOG_API_KEY`, never in a file in the repository. Call the API with `authorization: Bearer $SUPERLOG_API_KEY`; the full reference is `$apiBase/openapi.json`.
+4. Write `environment` into the app's untracked env file (such as `.env.local`, in `.gitignore`) and the variable names, without values, into the example env file.
+5. Check `apiKey` before using it. When it is null, `apiKeyError` says why (the person signed out before you collected the keys): keep the ingest key you got, and create a new session for the API key you need for dashboards and alerts. Otherwise keep `apiKey` in your shell as `SUPERLOG_API_KEY`, never in a file in the repository. Call the API with `authorization: Bearer $SUPERLOG_API_KEY`; the full reference is `$apiBase/openapi.json`.
 
 ## 2. Plan what to watch
 
@@ -57,10 +63,12 @@ Widget types are `timeseries_count` (logs or spans), `timeseries_metric`, `log_t
 
 Alerts: one for every fault in the plan. `POST $apiBase/alerts`:
 
-    {"name": "checkout-api: 5xx responses", "source": "traces", "aggregation": "count",
+    {"name": "checkout-api: error spans", "source": "traces", "aggregation": "count",
      "filter": {"service": "checkout-api", "statusCode": "STATUS_CODE_ERROR"},
      "groupMode": "single", "comparator": "gt", "threshold": 0, "windowMinutes": 5,
-     "description": "What broke and where to look first."}
+     "description": "Spans with error status: server errors and unhandled exceptions. What broke and where to look first."}
+
+`statusCode` matches the span's status, not the HTTP code; filter `span.http.response.status_code` in `resourceAttrs` to alert on specific HTTP responses.
 
 An alert for a service that stops sending fires on one that has never sent: create it with `"enabled": false` and turn it on after deploy. Add synthetic checks for public URLs and health endpoints with `POST $apiBase/synthetic-checks`.
 
@@ -81,6 +89,8 @@ For each platform the project deploys to that Superlog reads (Vercel, Railway, R
 In plain words: which problems Superlog will now catch and where it will tell them (each alert, in Slack), the dashboard to open first (its URL), and that you or any coding agent can now read their production logs and traces through Superlog when something breaks.
 
 ## Stacks
+
+The stack sections show the EU ingest endpoint; use the endpoint from your session's `environment` instead.
 
 - **node**: Node.js, Bun, and TypeScript servers, workers, and CLIs other than Next.js.
 - **nextjs**: The server side of Next.js apps.

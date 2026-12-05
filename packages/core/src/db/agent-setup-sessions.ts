@@ -74,35 +74,44 @@ function session(row: typeof agentSetupSessions.$inferSelect, now: Date): AgentS
   };
 }
 
-export async function countPendingAgentSetupSessions(now = new Date()): Promise<number> {
-  const [row] = await getDatabase()
-    .select({ total: count() })
-    .from(agentSetupSessions)
-    .where(and(eq(agentSetupSessions.status, "pending"), gt(agentSetupSessions.expiresAt, now)));
-  return row?.total ?? 0;
-}
-
-export async function createAgentSetupSession(input: { clientName: string | null; now?: Date }): Promise<{
+// Creates a session unless `maximumPending` unexpired sessions are already
+// pending. The count and the insert run under one transaction-scoped
+// advisory lock, so concurrent requests can't all pass the check and exceed
+// the cap. Returns null when the cap is reached.
+export async function createAgentSetupSession(input: {
+  clientName: string | null;
+  maximumPending: number;
+  now?: Date;
+}): Promise<{
   code: string;
   expiresAt: Date;
   id: string;
   pollToken: string;
-}> {
+} | null> {
   const now = input.now ?? new Date();
   const pollToken = `${pollTokenPrefix}${randomBytes(32).toString("base64url")}`;
   const code = generateAgentSetupCode();
   const expiresAt = new Date(now.getTime() + agentSetupSessionLifetimeMs);
-  const [row] = await getDatabase()
-    .insert(agentSetupSessions)
-    .values({
-      clientName: input.clientName,
-      createdAt: now,
-      expiresAt,
-      pollTokenHash: hashAgentSetupPollToken(pollToken),
-      userCode: code,
-    })
-    .returning({ id: agentSetupSessions.id });
-  return { code, expiresAt, id: row!.id, pollToken };
+  const id = await getDatabase().transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('agent_setup_sessions_pending_cap'))`);
+    const [pending] = await tx
+      .select({ total: count() })
+      .from(agentSetupSessions)
+      .where(and(eq(agentSetupSessions.status, "pending"), gt(agentSetupSessions.expiresAt, now)));
+    if ((pending?.total ?? 0) >= input.maximumPending) return null;
+    const [row] = await tx
+      .insert(agentSetupSessions)
+      .values({
+        clientName: input.clientName,
+        createdAt: now,
+        expiresAt,
+        pollTokenHash: hashAgentSetupPollToken(pollToken),
+        userCode: code,
+      })
+      .returning({ id: agentSetupSessions.id });
+    return row!.id;
+  });
+  return id ? { code, expiresAt, id, pollToken } : null;
 }
 
 export async function getAgentSetupSession(id: string, now = new Date()): Promise<AgentSetupSession | null> {

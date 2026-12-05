@@ -1429,8 +1429,10 @@ value once, with the OpenTelemetry SDK settings for it. A workspace billed per
 GB (see Telemetry billed per GB in `architecture.md`) is answered `402` on
 every ingest route until its trial has started, and the accepted bytes are
 metered. The exception is Superlog's shared CloudWatch Logs stream
-(`/api/ingest/aws/cloudwatch-logs`), which drops such a workspace's records
-and acknowledges the batch, since it also carries other workspaces' logs.
+(`/api/ingest/aws/cloudwatch-logs`), which drops such a workspace's records,
+since the batch also carries other workspaces' logs. The batch is still
+answered `503` when delivery for another workspace in it is busy or fails in a
+way worth retrying, so Firehose resends it then.
 
 The MCP server also guides an agent through setting up a workspace's
 telemetry. `get_telemetry_setup_guide` returns the steps: explain Superlog,

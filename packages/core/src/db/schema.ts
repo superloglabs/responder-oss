@@ -1040,6 +1040,10 @@ export const agentSetupSessions = pgTable(
   },
   (table) => [
     index("agent_setup_sessions_pending_idx").on(table.expiresAt).where(sql`${table.status} = 'pending'`),
+    check(
+      "agent_setup_sessions_status_check",
+      sql`${table.status} IN ('pending', 'approved', 'delivered', 'denied', 'expired')`,
+    ),
   ],
 );
 

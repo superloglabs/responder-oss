@@ -103,6 +103,9 @@ async function shutdown(signal: NodeJS.Signals) {
         errorMessage: error instanceof Error ? error.message : String(error),
         event: "telemetry_usage_shutdown_flush_failed",
       }));
+      // Billable bytes were lost; exit non-zero like the other shutdown
+      // failures so the orchestrator sees it.
+      process.exitCode = 1;
     });
     await flushServerMonitoring();
   });

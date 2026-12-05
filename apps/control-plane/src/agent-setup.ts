@@ -33,6 +33,7 @@ export function agentSetupClosedReason(summary: Pick<AgentSetupSummary, "status"
     case "denied":
       return "You cancelled this setup. Ask your agent to start again if you change your mind.";
     case "approved":
+      return "You already approved this setup. Go back to your agent; it picks up its keys on its next check.";
     case "delivered":
       return "This setup link was already used. Go back to your agent; it has its keys.";
   }

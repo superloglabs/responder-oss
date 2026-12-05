@@ -163,14 +163,24 @@ describe("ingest key operations", () => {
     expect(mocks.create).not.toHaveBeenCalled();
   });
 
-  it("answers a retryable 503 when billing can't be read", async () => {
+  it("answers a retryable 503 when billing can't be read, and logs why", async () => {
     mocks.billing.mockRejectedValue(new Error("Autumn is down"));
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     expect(await callTool("create_ingest_key", { name: "web" })).toMatchObject({
       body: { code: "billing_unavailable" },
       isError: true,
     });
+    const response = await app.request("/api/v1/ingest-keys", {
+      body: JSON.stringify({ name: "web" }),
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      method: "POST",
+    });
+    expect(response.status).toBe(503);
+    expect(consoleError).toHaveBeenCalledWith(expect.stringContaining("ingest_key_billing_check_failed"));
+    expect(consoleError).toHaveBeenCalledWith(expect.stringContaining("Autumn is down"));
     expect(mocks.create).not.toHaveBeenCalled();
+    consoleError.mockRestore();
   });
 
   it("refuses keys to a workspace billed per GB until its trial starts", async () => {

@@ -76,8 +76,9 @@ export function apiKeyExpiry(key: Pick<WorkspaceApiKey, "expiresAt">, now = new 
   const minutes = Math.ceil((new Date(key.expiresAt).getTime() - now.getTime()) / 60_000);
   if (minutes <= 0) return "Expired";
   if (minutes < 60) return `Expires in ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
-  const hours = Math.floor(minutes / 60);
+  // Rounded up, so a key never looks closer to expiring than it is.
+  const hours = Math.ceil(minutes / 60);
   if (hours < 48) return `Expires in ${hours} ${hours === 1 ? "hour" : "hours"}`;
-  const days = Math.floor(hours / 24);
+  const days = Math.ceil(minutes / 1_440);
   return `Expires in ${days} days`;
 }

@@ -825,6 +825,8 @@ async function shutdown(signal: string): Promise<void> {
       errorMessage: error instanceof Error ? error.message : String(error),
       event: "telemetry_usage_shutdown_flush_failed",
     }));
+    // Billable bytes were lost: finish shutting down, then exit non-zero.
+    process.exitCode = 1;
   });
   await telemetryUsageBillingPass;
   await syntheticChecks.stop();
@@ -841,7 +843,7 @@ async function shutdown(signal: string): Promise<void> {
 
 onShutdownSignal((signal) => {
   void shutdown(signal)
-    .then(() => process.exit(0))
+    .then(() => process.exit(process.exitCode ?? 0))
     .catch((error: unknown) => {
       console.error(
         JSON.stringify({

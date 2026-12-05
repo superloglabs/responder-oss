@@ -29,6 +29,9 @@ describe("API key scope and expiry", () => {
     expect(apiKeyExpiry({ expiresAt: null }, now)).toBeNull();
     expect(apiKeyExpiry({ expiresAt: "2026-10-03T08:00:00.000Z" }, now)).toBe("Expires in 20 hours");
     expect(apiKeyExpiry({ expiresAt: "2026-10-02T12:30:00.000Z" }, now)).toBe("Expires in 30 minutes");
+    // Remaining time rounds up, so a key never looks closer to expiring than it is.
+    expect(apiKeyExpiry({ expiresAt: "2026-10-02T13:59:00.000Z" }, now)).toBe("Expires in 2 hours");
+    expect(apiKeyExpiry({ expiresAt: "2026-10-05T11:00:00.000Z" }, now)).toBe("Expires in 3 days");
     expect(apiKeyExpiry({ expiresAt: "2026-10-02T11:00:00.000Z" }, now)).toBe("Expired");
     expect(apiKeyExpired({ expiresAt: "2026-10-02T11:00:00.000Z" }, now)).toBe(true);
     expect(apiKeyExpired({ expiresAt: null }, now)).toBe(false);

@@ -102,10 +102,12 @@ export function telemetrySetupSteps(mode: TelemetrySetupGuideMode): string {
                 "filter": {"resourceAttrs": [{"key": "service.name", "value": "checkout-api"}]}}}`;
   const exampleAlert = `${call.createAlert}:
 
-    {"name": "checkout-api: 5xx responses", "source": "traces", "aggregation": "count",
+    {"name": "checkout-api: error spans", "source": "traces", "aggregation": "count",
      "filter": {"service": "checkout-api", "statusCode": "STATUS_CODE_ERROR"},
      "groupMode": "single", "comparator": "gt", "threshold": 0, "windowMinutes": 5,
-     "description": "What broke and where to look first."}`;
+     "description": "Spans with error status: server errors and unhandled exceptions. What broke and where to look first."}
+
+\`statusCode\` matches the span's status, not the HTTP code; filter \`span.http.response.status_code\` in \`resourceAttrs\` to alert on specific HTTP responses.`;
   return `## 2. Plan what to watch
 
 Map every runnable app and service: web front ends, APIs, workers, queue consumers, cron jobs, CLIs, mobile apps, and serverless functions. Use the workspace manifests (pnpm-workspace.yaml, package.json workspaces, go.work, pyproject files, apps/* and services/*) and deploy configuration (Dockerfiles, vercel.json, fly.toml, railway.json, render.yaml, Kubernetes manifests). Note each one's language, framework, logger, and existing observability.

@@ -19,6 +19,9 @@ describe("agent setup page helpers", () => {
     expect(agentSetupClosedReason({ status: "pending" })).toBeNull();
     expect(agentSetupClosedReason({ status: "expired" })).toContain("expired");
     expect(agentSetupClosedReason({ status: "denied" })).toContain("cancelled");
+    // Approved means the keys are on their way; only delivered means the agent has them.
+    expect(agentSetupClosedReason({ status: "approved" })).not.toContain("has its keys");
+    expect(agentSetupClosedReason({ status: "delivered" })).toContain("has its keys");
     expect(agentSetupClosedReason({ status: "delivered" })).toContain("already used");
   });
 });

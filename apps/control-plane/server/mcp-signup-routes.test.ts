@@ -27,6 +27,7 @@ function setup(overrides: Partial<McpSignupRouteDependencies> = {}) {
     paygWorkspaces: vi.fn(async () => []),
     status: vi.fn(async () => ({ active: false, required: true, trialEndsAt: null })),
     verifyQuery: vi.fn(async (query: string) => query === oauthQuery),
+    withPersonLock: vi.fn(async (_userId: string, run: () => Promise<unknown>) => run()) as McpSignupRouteDependencies["withPersonLock"],
     ...overrides,
   };
   const app = new Hono().route("/api/mcp-signup", createMcpSignupRoutes(dependencies));
@@ -87,7 +88,7 @@ describe("MCP sign-up routes", () => {
 
     expect(dependencies.createCheckout).toHaveBeenCalledWith(
       organizationId,
-      "https://superlog.sh/telemetry/start?trial=started",
+      `https://superlog.sh/telemetry/start?trial=started&workspace=${organizationId}`,
       expect.anything(),
     );
   });
@@ -102,7 +103,7 @@ describe("MCP sign-up routes", () => {
 
     expect(vi.mocked(dependencies.createCheckout).mock.calls.map((call) => call[1])).toEqual([
       `https://superlog.sh/telemetry/start?session=${session}&trial=started`,
-      "https://superlog.sh/telemetry/start?trial=started",
+      `https://superlog.sh/telemetry/start?trial=started&workspace=${organizationId}`,
     ]);
   });
 
@@ -158,6 +159,34 @@ describe("MCP sign-up routes", () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ code: "trial_not_started", workspace: { name: "Acme" } });
     expect(dependencies.createOrganization).not.toHaveBeenCalled();
+  });
+
+  it("checks and creates under one lock per person, so two sign-ups at once make one workspace", async () => {
+    const created: Array<{ id: string; name: string }> = [];
+    let tail = Promise.resolve();
+    const { dependencies, post } = setup({
+      createOrganization: vi.fn(async ({ name }: { name: string }) => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        const workspace = { id: `workspace-${created.length}`, name };
+        created.push(workspace);
+        return { id: workspace.id };
+      }),
+      paygWorkspaces: vi.fn(async () => [...created]),
+      withPersonLock: vi.fn((_userId: string, run: () => Promise<unknown>) => {
+        const result = tail.then(run);
+        tail = result.then(() => undefined, () => undefined);
+        return result;
+      }) as McpSignupRouteDependencies["withPersonLock"],
+    });
+
+    const [first, second] = await Promise.all([
+      post("/workspace", { name: "Acme", oauthQuery, slug: "acme" }),
+      post("/workspace", { name: "Acme 2", oauthQuery, slug: "acme-2" }),
+    ]);
+
+    expect([first.status, second.status].sort()).toEqual([201, 409]);
+    expect(dependencies.createOrganization).toHaveBeenCalledTimes(1);
+    expect(dependencies.withPersonLock).toHaveBeenCalledWith(userId, expect.any(Function));
   });
 
   it("allows another per-GB workspace once the person's others have a plan, or when billing is off", async () => {
