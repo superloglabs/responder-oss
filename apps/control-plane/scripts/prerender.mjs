@@ -15,6 +15,40 @@ const applicationRoot = path.resolve(
 );
 const distRoot = path.join(applicationRoot, "dist");
 const shell = await readFile(path.join(distRoot, "index.html"), "utf8");
+const manifestPath = path.join(distRoot, ".vite", "manifest.json");
+const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+
+// The scripts and stylesheets a module needs beyond what the shell already
+// loads: its chunk, the chunks it imports, and their CSS.
+function moduleAssets(source) {
+  const entry = manifest[source];
+  if (!entry) throw new Error(`The build has no chunk for ${source}`);
+  const scripts = new Set();
+  const styles = new Set();
+  const visit = (key) => {
+    const chunk = manifest[key];
+    if (!chunk || chunk.isEntry || scripts.has(chunk.file)) return;
+    scripts.add(chunk.file);
+    for (const file of chunk.css ?? []) styles.add(file);
+    for (const child of chunk.imports ?? []) visit(child);
+  };
+  visit(source);
+  const loaded = (file) => shell.includes(`/${file}"`);
+  return {
+    scripts: [...scripts].filter((file) => !loaded(file)),
+    styles: [...styles].filter((file) => !loaded(file)),
+  };
+}
+
+// A prerendered page renders its lazily loaded module at once, so its
+// document fetches that module with the shell instead of after it.
+function renderModuleLinks(source) {
+  const { scripts, styles } = moduleAssets(source);
+  return [
+    ...styles.map((file) => `<link rel="stylesheet" crossorigin href="/${escapeHtml(file)}">`),
+    ...scripts.map((file) => `<link rel="modulepreload" crossorigin href="/${escapeHtml(file)}">`),
+  ].join("\n    ");
+}
 
 function escapeHtml(value) {
   return value
@@ -56,14 +90,18 @@ function renderNotFoundHead() {
 }
 
 // Without a head of its own, a page keeps the shell's title and description.
-function renderDocument(pathname, head) {
-  const markup = renderPublicRoute(pathname);
-  const document = head
+async function renderDocument(route, head) {
+  const markup = await renderPublicRoute(route.pathname);
+  const links = renderModuleLinks(route.module);
+  const titled = head
     ? shell
         .replace(/\s*<meta\s+name="description"[\s\S]*?\/>/, "")
         .replace(/\s*<title>[\s\S]*?<\/title>/, "")
-        .replace("</head>", () => `    ${head}\n  </head>`)
     : shell;
+  const extraHead = [head, links].filter(Boolean).join("\n    ");
+  const document = extraHead
+    ? titled.replace("</head>", () => `    ${extraHead}\n  </head>`)
+    : titled;
   // Replacer functions insert the text literally, without $ patterns.
   return document.replace('<div id="root"></div>', () => `<div id="root">${markup}</div>`);
 }
@@ -76,7 +114,7 @@ for (const route of publicDocumentRoutes) {
   await mkdir(path.dirname(output), { recursive: true });
   await writeFile(
     output,
-    renderDocument(route.pathname, metadata ? renderHead(metadata) : undefined),
+    await renderDocument(route, metadata ? renderHead(metadata) : undefined),
   );
 }
 
@@ -85,14 +123,17 @@ for (const route of prerenderedApplicationRoutes) {
   await mkdir(path.dirname(output), { recursive: true });
   await writeFile(
     output,
-    renderDocument(route.pathname, renderApplicationHead(route.title)),
+    await renderDocument(route, renderApplicationHead(route.title)),
   );
 }
 
 await writeFile(
   path.join(distRoot, notFoundDocument.output),
-  renderDocument(notFoundDocument.pathname, renderNotFoundHead()),
+  await renderDocument(notFoundDocument, renderNotFoundHead()),
 );
+
+// The manifest only feeds this script; the site does not serve it.
+await rm(path.join(distRoot, ".vite"), { force: true, recursive: true });
 
 await rm(path.join(applicationRoot, ".prerender"), {
   force: true,

@@ -2,33 +2,6 @@ import { SuperlogRoutes } from "@superlog/react/router";
 import { type ComponentType, lazy, Suspense, useState } from "react";
 import { Navigate, Outlet, Route, useLocation } from "react-router-dom";
 import { editionSeoMetadataForPath } from "./edition-metadata";
-import {
-  BlogArticlePage,
-  BlogIndexPage,
-  BlogPostPage,
-  ChangelogPage,
-  ComparisonIndexPage,
-  ComparisonPage,
-  DpaPage,
-  EnterprisePage,
-  HomePage,
-  IntegrationPage,
-  IntegrationsPage,
-  NotFoundPage,
-  ObservabilityPage,
-  OpenSourcePage,
-  PrivacyPage,
-  PricingPage,
-  ProductUpdateArticlePage,
-  ResourcePage,
-  ResourcesIndexPage,
-  SecurityPage,
-  SmsConsentPage,
-  SubprocessorsPage,
-  SupportPage,
-  TeamPage,
-  TermsPage,
-} from "./edition-pages";
 import { blogArticlePath } from "./public-routes";
 import { usePageMetadata } from "./use-page-metadata";
 import { useOrganizationCapabilities } from "./organization-capabilities";
@@ -64,6 +37,36 @@ function lazyNamed<Module, Name extends keyof Module>(
   }
   return LazyPage as Module[Name];
 }
+
+// Public pages load as one chunk, so the application does not download them.
+// The build prerenders each public page with its content and preloads this
+// chunk, so a public page hydrates without showing the fallback.
+const loadEditionPages = () => import("./edition-pages");
+const BlogArticlePage = lazyNamed(loadEditionPages, "BlogArticlePage");
+const BlogIndexPage = lazyNamed(loadEditionPages, "BlogIndexPage");
+const BlogPostPage = lazyNamed(loadEditionPages, "BlogPostPage");
+const ChangelogPage = lazyNamed(loadEditionPages, "ChangelogPage");
+const ComparisonIndexPage = lazyNamed(loadEditionPages, "ComparisonIndexPage");
+const ComparisonPage = lazyNamed(loadEditionPages, "ComparisonPage");
+const DpaPage = lazyNamed(loadEditionPages, "DpaPage");
+const EnterprisePage = lazyNamed(loadEditionPages, "EnterprisePage");
+const HomePage = lazyNamed(loadEditionPages, "HomePage");
+const IntegrationPage = lazyNamed(loadEditionPages, "IntegrationPage");
+const IntegrationsPage = lazyNamed(loadEditionPages, "IntegrationsPage");
+const NotFoundPage = lazyNamed(loadEditionPages, "NotFoundPage");
+const ObservabilityPage = lazyNamed(loadEditionPages, "ObservabilityPage");
+const OpenSourcePage = lazyNamed(loadEditionPages, "OpenSourcePage");
+const PrivacyPage = lazyNamed(loadEditionPages, "PrivacyPage");
+const PricingPage = lazyNamed(loadEditionPages, "PricingPage");
+const ProductUpdateArticlePage = lazyNamed(loadEditionPages, "ProductUpdateArticlePage");
+const ResourcePage = lazyNamed(loadEditionPages, "ResourcePage");
+const ResourcesIndexPage = lazyNamed(loadEditionPages, "ResourcesIndexPage");
+const SecurityPage = lazyNamed(loadEditionPages, "SecurityPage");
+const SmsConsentPage = lazyNamed(loadEditionPages, "SmsConsentPage");
+const SubprocessorsPage = lazyNamed(loadEditionPages, "SubprocessorsPage");
+const SupportPage = lazyNamed(loadEditionPages, "SupportPage");
+const TeamPage = lazyNamed(loadEditionPages, "TeamPage");
+const TermsPage = lazyNamed(loadEditionPages, "TermsPage");
 
 const AuthGate = lazyNamed(() => import("./components/auth-gate"), "AuthGate");
 const AgentDetailPage = lazyNamed(() => import("./pages/agent-detail"), "AgentDetailPage");

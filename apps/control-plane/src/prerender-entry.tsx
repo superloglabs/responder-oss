@@ -1,4 +1,4 @@
-import { renderToString } from "react-dom/server";
+import { prerender } from "react-dom/static";
 import { StaticRouter } from "react-router-dom";
 import { Application } from "./application";
 import { editionSeoMetadataForPath } from "./edition-metadata";
@@ -6,10 +6,13 @@ import { notFoundDocument, prerenderedApplicationRoutes, publicDocumentRoutes } 
 
 export { editionSeoMetadataForPath, notFoundDocument, prerenderedApplicationRoutes, publicDocumentRoutes };
 
-export function renderPublicRoute(pathname: string) {
-  return renderToString(
+// Waits for lazily loaded pages, so the document holds the page's content
+// rather than its loading fallback.
+export async function renderPublicRoute(pathname: string): Promise<string> {
+  const { prelude } = await prerender(
     <StaticRouter location={pathname}>
-      <Application landingSearch="" />
+      <Application />
     </StaticRouter>,
   );
+  return new Response(prelude).text();
 }

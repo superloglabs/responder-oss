@@ -33,7 +33,12 @@ export const publicDocumentPathnames: readonly string[] = [
   ),
 ];
 
+// The module each prerendered document preloads, so it hydrates without
+// waiting for its lazily loaded page.
+const publicPageModule = "src/edition-pages.tsx";
+
 export const publicDocumentRoutes = publicDocumentPathnames.map((pathname) => ({
+  module: publicPageModule,
   output: documentOutput(pathname),
   pathname,
 }));
@@ -43,6 +48,7 @@ export const publicDocumentRoutes = publicDocumentPathnames.map((pathname) => ({
 // are not public pages: they carry noindex and stay out of the sitemap.
 export const prerenderedApplicationRoutes = [
   {
+    module: "src/pages/telemetry-start.tsx",
     output: documentOutput("/telemetry/start"),
     pathname: "/telemetry/start",
     title: "Set up Superlog with your coding agent",
@@ -53,6 +59,7 @@ export const prerenderedApplicationRoutes = [
 // serves it, with a 404 status, for any address that is neither a public page
 // nor an application path.
 export const notFoundDocument = {
+  module: publicPageModule,
   output: "404.html",
   pathname: "/404",
 } as const;
