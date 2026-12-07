@@ -96,6 +96,26 @@ export const legacyAccountRedirect = pgTable(
   (table) => [index("legacy_account_redirect_enabled_idx").on(table.redirectEnabled)],
 );
 
+/**
+ * Where a person's account was created: which page the sign-up started on and
+ * the campaign tags that page's address carried. Written once, when the
+ * account is created, so operators can tell ad, website, MCP, and invitation
+ * sign-ups apart. It holds no click ids or other identifiers.
+ */
+export const userSignupSources = pgTable("user_signup_sources", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  // mcp (an MCP client's sign-in page), invitation, web, or unknown.
+  entry: text("entry").notNull(),
+  // The sign-up page's path, without its query string.
+  entryPath: text("entry_path"),
+  utmSource: text("utm_source"),
+  utmMedium: text("utm_medium"),
+  utmCampaign: text("utm_campaign"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const integrationProvider = pgEnum("integration_provider", [
   "aws",
   "gcp",

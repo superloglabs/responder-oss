@@ -911,6 +911,13 @@
       "when": 1796478984545,
       "tag": "0129_telemetry_workspace_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 130,
+      "version": "7",
+      "when": 1796651041945,
+      "tag": "0130_user_signup_sources",
+      "breakpoints": true
     }
   ]
 }
