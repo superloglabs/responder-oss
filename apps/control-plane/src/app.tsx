@@ -109,8 +109,8 @@ const TraceDetailPage = lazyNamed(() => import("./pages/trace-detail"), "TraceDe
 const TelemetryOverviewPage = lazyNamed(() => import("./pages/telemetry-overview"), "TelemetryOverviewPage");
 const TelemetrySetupPage = lazyNamed(() => import("./pages/telemetry-setup"), "TelemetrySetupPage");
 const TelemetryTrialPage = lazyNamed(() => import("./pages/telemetry-trial"), "TelemetryTrialPage");
-// The telemetry sign-up shows the form's outline while it loads, the same
-// outline public/sign-up-skeleton.js puts on the page before this script runs.
+// The telemetry sign-up shows the form's outline while it loads. The build
+// prerenders this fallback into /telemetry/start's document.
 const LazyTelemetryStartPage = lazy(async () => ({
   default: (await import("./pages/telemetry-start")).TelemetryStartPage,
 }));

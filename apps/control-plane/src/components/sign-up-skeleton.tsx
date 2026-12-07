@@ -1,6 +1,5 @@
-// The sign-up form's outline, shown from the first paint until the form can
-// render. public/sign-up-skeleton.js writes the same markup into the page
-// before the application script loads; keep the two the same.
+// The sign-up form's outline, shown until the form can render. The build
+// prerenders /telemetry/start with it, so it is there from the first paint.
 export function SignUpSkeleton() {
   return (
     <main aria-busy="true" className="authPage" role="status">

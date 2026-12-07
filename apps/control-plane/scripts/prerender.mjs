@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import {
   editionSeoMetadataForPath,
   notFoundDocument,
+  prerenderedApplicationRoutes,
   publicDocumentRoutes,
   renderPublicRoute,
 } from "../.prerender/prerender-entry.js";
@@ -40,6 +41,13 @@ function renderHead(metadata) {
   ].join("\n    ");
 }
 
+function renderApplicationHead(title) {
+  return [
+    `<title>${escapeHtml(title)}</title>`,
+    '<meta data-responder-seo="" name="robots" content="noindex">',
+  ].join("\n    ");
+}
+
 function renderNotFoundHead() {
   return [
     "<title>Page not found · Superlog</title>",
@@ -69,6 +77,15 @@ for (const route of publicDocumentRoutes) {
   await writeFile(
     output,
     renderDocument(route.pathname, metadata ? renderHead(metadata) : undefined),
+  );
+}
+
+for (const route of prerenderedApplicationRoutes) {
+  const output = path.join(distRoot, route.output);
+  await mkdir(path.dirname(output), { recursive: true });
+  await writeFile(
+    output,
+    renderDocument(route.pathname, renderApplicationHead(route.title)),
   );
 }
 
