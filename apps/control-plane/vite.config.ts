@@ -74,6 +74,8 @@ const previewDocumentRoutes: Plugin = {
 
 export default defineConfig({
   build: {
+    // The prerender reads it to preload each document's page; it deletes it.
+    manifest: true,
     sourcemap: buildsSentrySourceMaps || uploadsSuperlogSourceMaps ? "hidden" : false,
   },
   plugins: [
