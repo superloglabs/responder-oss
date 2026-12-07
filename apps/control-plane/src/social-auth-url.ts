@@ -45,6 +45,10 @@ export function socialAuthErrorMessage(search: string): string | null {
     return "Sign up with a permanent email address. Temporary email services are not accepted.";
   }
 
+  if (error === "UNDELIVERABLE_EMAIL") {
+    return "This email domain cannot receive mail. Sign up with an address you can read.";
+  }
+
   if (error === "SIGN_UP_LOOKUP_LIMIT") {
     return "Too many sign-up attempts. Try again in an hour.";
   }
