@@ -161,10 +161,13 @@ describe("loaded browser monitoring", () => {
     const monitoring = startBrowserMonitoring({}, {});
     const error = new Error("early");
 
-    monitoring.captureGlobalError(error);
+    monitoring.captureGlobalError(error, "onunhandledrejection");
 
     expect(sentryMocks.captureException).toHaveBeenCalledWith(error);
-    expect(telemetryMocks.captureException).toHaveBeenCalledWith(error, { handled: false, mechanism: "onerror" });
+    expect(telemetryMocks.captureException).toHaveBeenCalledWith(error, {
+      handled: false,
+      mechanism: "onunhandledrejection",
+    });
   });
 
   it("skips Sentry when it is not set up", () => {

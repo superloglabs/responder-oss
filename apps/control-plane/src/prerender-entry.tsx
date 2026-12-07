@@ -1,4 +1,3 @@
-import { renderToString } from "react-dom/server";
 import { prerender } from "react-dom/static";
 import { StaticRouter } from "react-router-dom";
 import { Application } from "./application";
@@ -7,23 +6,19 @@ import { notFoundDocument, prerenderedApplicationRoutes, publicDocumentRoutes } 
 
 export { editionSeoMetadataForPath, notFoundDocument, prerenderedApplicationRoutes, publicDocumentRoutes };
 
-function routeElement(pathname: string) {
-  return (
+// Renders a page to HTML after its lazily loaded code has rendered, so the
+// browser hydrates the same markup instead of switching to client rendering.
+// A render error fails the build rather than shipping a fallback.
+export async function renderRoute(pathname: string): Promise<string> {
+  const errors: unknown[] = [];
+  const { prelude } = await prerender(
     <StaticRouter location={pathname}>
       <Application />
-    </StaticRouter>
+    </StaticRouter>,
+    { onError: (error) => void errors.push(error) },
   );
-}
-
-// Waits for lazily loaded pages, so the document holds the page's content
-// rather than its loading fallback.
-export async function renderPublicRoute(pathname: string): Promise<string> {
-  const { prelude } = await prerender(routeElement(pathname));
+  if (errors.length > 0) {
+    throw new AggregateError(errors, `Prerendering ${pathname} failed`);
+  }
   return new Response(prelude).text();
-}
-
-// An application page is rendered without waiting for its code, so the
-// document holds the page's loading state.
-export function renderApplicationRoute(pathname: string): string {
-  return renderToString(routeElement(pathname));
 }

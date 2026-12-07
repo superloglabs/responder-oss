@@ -44,4 +44,27 @@ describe("consent preferences", () => {
 
     expect(open).not.toHaveBeenCalled();
   });
+
+  it("loads again after a failed load, and opens the dialog only for a click that comes after", async () => {
+    const onError = vi.fn();
+    const open = vi.fn();
+    let attempts = 0;
+    const preferences = createConsentPreferences(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("chunk failed");
+      preferences.register(open);
+    }, onError);
+
+    preferences.open();
+    await preferences.load();
+    expect(onError).toHaveBeenCalledWith(expect.any(Error));
+
+    // The banner's idle load succeeds later; the failed click must not open it.
+    await preferences.load();
+    expect(attempts).toBe(2);
+    expect(open).not.toHaveBeenCalled();
+
+    preferences.open();
+    expect(open).toHaveBeenCalledOnce();
+  });
 });

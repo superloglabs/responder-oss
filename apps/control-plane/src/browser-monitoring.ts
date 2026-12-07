@@ -105,8 +105,9 @@ export function setBrowserMonitoringIdentity(
   applyTelemetryIdentity();
 }
 
-// Starts Sentry and browser telemetry. The page loads this module after its
-// first render (see monitoring.ts) and hands it what happened before.
+// Starts Sentry and browser telemetry. The page loads this module as a
+// separate chunk without waiting for it (see monitoring.ts) and hands it what
+// happened before it loaded.
 export function startBrowserMonitoring(
   config: BrowserMonitoringConfig = defaultConfig,
   telemetryConfig: BrowserTelemetryEnvironment = defaultTelemetryConfig,
@@ -122,9 +123,9 @@ export function startBrowserMonitoring(
         componentStack ? { contexts: { react: { componentStack } } } : undefined,
       );
     },
-    captureGlobalError(error) {
+    captureGlobalError(error, mechanism) {
       if (Sentry.isInitialized()) Sentry.captureException(error);
-      captureException(error, { handled: false, mechanism: "onerror" });
+      captureException(error, { handled: false, mechanism });
     },
     reportReactError(_kind, error, info) {
       reactError(error, { componentStack: info.componentStack ?? undefined });

@@ -6,8 +6,7 @@ import {
   notFoundDocument,
   prerenderedApplicationRoutes,
   publicDocumentRoutes,
-  renderApplicationRoute,
-  renderPublicRoute,
+  renderRoute,
 } from "../.prerender/prerender-entry.js";
 
 const applicationRoot = path.resolve(
@@ -91,8 +90,8 @@ function renderNotFoundHead() {
 }
 
 // Without a head of its own, a page keeps the shell's title and description.
-async function renderDocument(route, head, render = renderPublicRoute) {
-  const markup = await render(route.pathname);
+async function renderDocument(route, head) {
+  const markup = await renderRoute(route.pathname);
   const links = renderModuleLinks(route.module);
   const titled = head
     ? shell
@@ -124,7 +123,7 @@ for (const route of prerenderedApplicationRoutes) {
   await mkdir(path.dirname(output), { recursive: true });
   await writeFile(
     output,
-    await renderDocument(route, renderApplicationHead(route.title), renderApplicationRoute),
+    await renderDocument(route, renderApplicationHead(route.title)),
   );
 }
 

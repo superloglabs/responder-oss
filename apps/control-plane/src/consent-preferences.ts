@@ -1,15 +1,24 @@
+import { monitoring } from "./monitoring";
+
 // The consent manager loads after the page's first render, in a React root of
 // its own. The "Cookie settings" button opens its dialog through this module;
 // a click before it has loaded loads it and opens the dialog once it mounts.
-export function createConsentPreferences(mount: () => Promise<void>) {
+export function createConsentPreferences(
+  mount: () => Promise<void>,
+  onError: (error: unknown) => void = () => undefined,
+) {
   let opener: (() => void) | null = null;
   let openWhenRegistered = false;
   let loading: Promise<void> | undefined;
 
   function load(): Promise<void> {
-    loading ??= mount().catch(() => {
-      // A failed load can be tried again, for example by the next click.
+    loading ??= mount().catch((error: unknown) => {
+      // A failed load can be tried again, for example by the next click. The
+      // click that waited for this one is dropped, so a later load does not
+      // open the dialog by itself.
       loading = undefined;
+      openWhenRegistered = false;
+      onError(error);
     });
     return loading;
   }
@@ -45,8 +54,10 @@ export function setConsentLandingSearch(search: string): void {
   landingSearch = search;
 }
 
-export const consentPreferences = createConsentPreferences(() =>
-  import("./components/consent-root").then(({ mountConsentManager }) =>
-    mountConsentManager(landingSearch),
-  ),
+export const consentPreferences = createConsentPreferences(
+  () =>
+    import("./components/consent-root").then(({ mountConsentManager }) =>
+      mountConsentManager(landingSearch),
+    ),
+  (error) => monitoring.captureGlobalError(error, "onunhandledrejection"),
 );

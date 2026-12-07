@@ -522,6 +522,7 @@ function AgentSession({
 // People arrive here new, so a signed-out visitor starts on account
 // creation, which the sign-in form reads from ?signup.
 function startOnAccountCreation(): void {
+  if (typeof window === "undefined") return;
   const url = new URL(window.location.href);
   if (url.searchParams.has("signup") || url.searchParams.has("step") || trialStartedOnReturn(url.search)) return;
   url.searchParams.set("signup", "");
@@ -534,7 +535,9 @@ export function TelemetryStartPage() {
   const session = authClient.useSession();
   const screen = useSessionScreen(session);
 
-  if (screen === "loading") return <SignUpSkeleton />;
+  // The build prerenders this page; its document holds the loading state,
+  // which is also what the browser's first render shows.
+  if (typeof window === "undefined" || screen === "loading") return <SignUpSkeleton />;
   let content;
   if (screen === "unavailable") {
     content = (
