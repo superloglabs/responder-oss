@@ -33,6 +33,7 @@ import { blogArticlePath } from "./public-routes";
 import { usePageMetadata } from "./use-page-metadata";
 import { useOrganizationCapabilities } from "./organization-capabilities";
 import { homePath } from "./primary-navigation";
+import { freebuffSignupRedirect } from "./freebuff-landing";
 
 function PageLoading() {
   return (
@@ -149,6 +150,19 @@ function HomeRedirect() {
   return target === "/app" ? <WorkspaceHomePage /> : <Navigate replace to={target} />;
 }
 
+// Freebuff ad visitors land on /app; they go to the telemetry sign-up
+// before the sign-in gate would start them on Signal.
+function AppEntry() {
+  const { search } = useLocation();
+  const target = freebuffSignupRedirect(search);
+  if (target) return <Navigate replace to={target} />;
+  return (
+    <AuthGate>
+      <HomeRedirect />
+    </AuthGate>
+  );
+}
+
 function LegacyBillingRedirect() {
   const { search } = useLocation();
   return <Navigate replace to={{ pathname: "/settings/billing", search }} />;
@@ -214,8 +228,8 @@ export function App() {
           />
         </>
       ) : null}
+      <Route element={<AppEntry />} path="/app" />
       <Route element={<ProtectedApp />}>
-        <Route element={<HomeRedirect />} path="/app" />
         <Route element={<SignalLayout />} path="/signal">
           <Route element={<SignalHome />} index />
           <Route element={<SignalSetup />} path="setup/:step?/:page?/:mode?" />
