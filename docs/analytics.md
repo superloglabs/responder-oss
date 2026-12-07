@@ -24,6 +24,15 @@ activity can be separated from other products sharing the PostHog project.
 | `investigation rerun` | A finished investigation is accepted for another run with the active Agent configuration | `investigation_id`, `agent_id`, `agent_config_version_id`, `provider` |
 | `tag mode used` | A new `@Responder` mention in Slack or Linear, or a direct message in Slack, is accepted as a Tag mode turn; `surface` is `slack` or `linear` | `investigation_id`, `agent_id`, `slack_user_id`, `user_name`, `team_id`, `channel_id`, `thread_timestamp`, `surface`, `organization_name` |
 
+Each new account also gets one row in `user_signup_sources`, written in the
+same `user.create` hook: `entry` (`web`, `mcp` for an MCP client's sign-in
+page, `invitation`, or `unknown`), the sign-up page's path, and its
+`utm_source`, `utm_medium`, and `utm_campaign` when they are short labels. The
+page is the OAuth return address for a social sign-up and the same-origin
+Referer for an email sign-up. The row holds no click ids or other identifiers,
+so operators can tell ad, website, MCP, and invitation sign-ups apart without
+marketing consent. Recording it never fails a sign-up.
+
 Events associated with a workspace include `organization_id` and the PostHog
 `organization` group. Authenticated events use the Better Auth user ID as their
 distinct ID. Machine-triggered investigations and Slack actions do not create

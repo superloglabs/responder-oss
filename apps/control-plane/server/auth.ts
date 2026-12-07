@@ -17,12 +17,16 @@ import {
   setOrganizationCapability,
 } from "../../../packages/core/src/db/organization-capabilities.js";
 import {
+  recordSignupSource,
+  signupSourceFromPageUrl,
+} from "../../../packages/core/src/db/signup-sources.js";
+import {
   rememberedOrganizationId,
   rememberOrganization,
 } from "../../../packages/core/src/db/workspace-preferences.js";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { betterAuth } from "better-auth";
-import { APIError } from "better-auth/api";
+import { APIError, getOAuthState } from "better-auth/api";
 import { admin, organization } from "better-auth/plugins";
 import {
   adminAc as superuserAc,
@@ -159,6 +163,43 @@ export function authSignupMethod(
   return "unknown";
 }
 
+// The page a sign-up started on. A social sign-up returns through the
+// provider's callback, so its page is the return address saved in the OAuth
+// state; an email sign-up posts from the page itself, which the same-origin
+// Referer names.
+export async function signupPageUrl(
+  context: { getHeader?: (name: string) => string | null | undefined } | null | undefined,
+): Promise<string | null> {
+  let state: { callbackURL?: unknown; newUserURL?: unknown } | null = null;
+  try {
+    state = await getOAuthState();
+  } catch {
+    state = null;
+  }
+  const fromState = state?.newUserURL ?? state?.callbackURL;
+  if (typeof fromState === "string" && fromState) return fromState;
+  return context?.getHeader?.("referer") ?? null;
+}
+
+// Recording the source never fails the sign-up.
+async function recordAccountSignupSource(
+  userId: string,
+  context: { getHeader?: (name: string) => string | null | undefined } | null | undefined,
+) {
+  try {
+    const source = signupSourceFromPageUrl(
+      await signupPageUrl(context),
+      configuredAuthTrustedOrigins(),
+    );
+    await recordSignupSource(userId, source);
+  } catch (error) {
+    console.error(JSON.stringify({
+      errorCode: error instanceof Error ? error.constructor.name : "unknown",
+      event: "signup_source_record_failed",
+    }));
+  }
+}
+
 export function createResponderAuth() {
   const baseURL = process.env.BETTER_AUTH_URL ?? "http://localhost:3000";
   const secret = process.env.BETTER_AUTH_SECRET;
@@ -253,6 +294,7 @@ export function createResponderAuth() {
               "user_create_after",
             );
             const signupMethod = authSignupMethod(context);
+            await recordAccountSignupSource(user.id, context);
             await captureAnalyticsEvent({
               distinctId: user.id,
               event: "user signed up",
