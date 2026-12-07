@@ -11434,6 +11434,53 @@ body:has(.appShell--scans) {
   font-size: 14px;
   line-height: 20px;
 }
+
+/* The sign-up form's outline (components/sign-up-skeleton.tsx), sized like
+   the form so nothing moves when it renders. Scoped to the outline so it
+   wins over .dsSkeleton's own width and height. */
+.signUpSkeleton .dsSkeleton {
+  border-radius: 6px;
+}
+.signUpSkeleton .signUpSkeleton__title {
+  width: 42%;
+  height: 16px;
+  margin: 4px auto 0;
+}
+.signUpSkeleton .signUpSkeleton__subtitle {
+  width: 62%;
+  height: 14px;
+  margin: 13px auto 35px;
+}
+.signUpSkeleton .signUpSkeleton__button {
+  height: 32px;
+}
+.signUpSkeleton .signUpSkeleton__button + .signUpSkeleton__button {
+  margin-top: 8px;
+}
+.signUpSkeleton .signUpSkeleton__divider {
+  height: 60px;
+}
+.signUpSkeleton .signUpSkeleton__label {
+  width: 22%;
+  height: 12px;
+  margin: 4px 0 10px;
+}
+.signUpSkeleton .signUpSkeleton__input {
+  height: 28px;
+  margin-bottom: 16px;
+}
+.signUpSkeleton .signUpSkeleton__submit {
+  height: 28px;
+}
+.signUpSkeleton .signUpSkeleton__terms {
+  width: 84%;
+  height: 12px;
+  margin: 28px auto 0;
+}
+.signUpSkeleton .signUpSkeleton__terms + .signUpSkeleton__terms {
+  width: 36%;
+  margin-top: 12px;
+}
 .authPage .socialAuth {
   gap: 8px;
 }

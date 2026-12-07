@@ -34,6 +34,7 @@ import { usePageMetadata } from "./use-page-metadata";
 import { useOrganizationCapabilities } from "./organization-capabilities";
 import { homePath } from "./primary-navigation";
 import { isFreebuffLanding } from "./freebuff-landing";
+import { SignUpSkeleton } from "./components/sign-up-skeleton";
 
 function PageLoading() {
   return (
@@ -108,7 +109,18 @@ const TraceDetailPage = lazyNamed(() => import("./pages/trace-detail"), "TraceDe
 const TelemetryOverviewPage = lazyNamed(() => import("./pages/telemetry-overview"), "TelemetryOverviewPage");
 const TelemetrySetupPage = lazyNamed(() => import("./pages/telemetry-setup"), "TelemetrySetupPage");
 const TelemetryTrialPage = lazyNamed(() => import("./pages/telemetry-trial"), "TelemetryTrialPage");
-const TelemetryStartPage = lazyNamed(() => import("./pages/telemetry-start"), "TelemetryStartPage");
+// The telemetry sign-up shows the form's outline while it loads, the same
+// outline public/sign-up-skeleton.js puts on the page before this script runs.
+const LazyTelemetryStartPage = lazy(async () => ({
+  default: (await import("./pages/telemetry-start")).TelemetryStartPage,
+}));
+function TelemetryStartPage() {
+  return (
+    <Suspense fallback={<SignUpSkeleton />}>
+      <LazyTelemetryStartPage />
+    </Suspense>
+  );
+}
 const TelemetrySourcePage = lazyNamed(() => import("./pages/telemetry-source"), "TelemetrySourcePage");
 const TracesPage = lazyNamed(() => import("./pages/traces"), "TracesPage");
 const TracesOverviewPage = lazyNamed(() => import("./pages/traces-overview"), "TracesOverviewPage");
