@@ -4,7 +4,7 @@ import { superlogSourceMaps } from "@superlog/sourcemaps/vite";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath, URL } from "node:url";
 import { defineConfig, type Plugin } from "vite";
-import { publicDocumentPathnames } from "./src/public-routes.js";
+import { prerenderedApplicationRoutes, publicDocumentPathnames } from "./src/public-routes.js";
 
 const webPort = Number(
   process.env.PORT ?? process.env.CONTROL_PLANE_WEB_PORT ?? 3000,
@@ -25,7 +25,10 @@ const buildsSentrySourceMaps =
 // uploads their maps, so browser errors in Superlog show the original source.
 // SUPERLOG_URL is the instance to upload to and defaults to superlog.sh.
 const uploadsSuperlogSourceMaps = Boolean(process.env.SUPERLOG_API_KEY?.trim());
-const publicDocumentPaths: ReadonlySet<string> = new Set(publicDocumentPathnames);
+const publicDocumentPaths: ReadonlySet<string> = new Set([
+  ...publicDocumentPathnames,
+  ...prerenderedApplicationRoutes.map((route) => route.pathname),
+]);
 
 // Tags and uploads before any other plugin writes. When the build also makes
 // maps for Sentry, they stay for Sentry's upload, which deletes them after it.

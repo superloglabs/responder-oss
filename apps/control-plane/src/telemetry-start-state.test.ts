@@ -40,4 +40,10 @@ describe("startStepSearch", () => {
     expect(startStepSearch("prompt", false, workspace)).toBe(`?step=prompt&billing=off&workspace=${workspace}`);
     expect(startStepSearch("name", true, workspace)).toBe("");
   });
+
+  it("keeps the ad source, so a reload of /app resumes the sign-up", () => {
+    expect(startStepSearch("trial", true, workspace, "?utm_source=freebuff&bfcid=bfc_1.abc&signup="))
+      .toBe(`?step=trial&workspace=${workspace}&utm_source=freebuff`);
+    expect(startStepSearch("prompt", true, workspace, "?signup=")).toBe(`?step=prompt&workspace=${workspace}`);
+  });
 });

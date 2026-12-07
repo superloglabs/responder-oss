@@ -20,6 +20,7 @@ import {
 import { oauthErrorMessage, trialStartedOnReturn } from "../oauth-authorization";
 import { startStepFromUrl, startStepSearch, type StartStep } from "../telemetry-start-state";
 import { useDocumentTitle } from "../use-document-title";
+import { SignUpSkeleton } from "../components/sign-up-skeleton";
 
 // The web agent sign-up: create an account, name a new workspace, start its
 // telemetry trial, and leave with a prompt for a coding agent that holds a
@@ -30,7 +31,7 @@ import { useDocumentTitle } from "../use-document-title";
 // workspace in the URL, and checkout returns with trial=started.
 function markStep(step: StartStep, billingEnabled: boolean, organizationId: string): void {
   const url = new URL(window.location.href);
-  const search = startStepSearch(step, billingEnabled, organizationId);
+  const search = startStepSearch(step, billingEnabled, organizationId, url.search);
   if (url.search === search || new URLSearchParams(url.search).get("trial") === "started") return;
   url.search = search;
   window.history.replaceState(window.history.state, "", url);
@@ -533,10 +534,9 @@ export function TelemetryStartPage() {
   const session = authClient.useSession();
   const screen = useSessionScreen(session);
 
+  if (screen === "loading") return <SignUpSkeleton />;
   let content;
-  if (screen === "loading") {
-    content = <CardContentSkeleton label="Loading Superlog…" />;
-  } else if (screen === "unavailable") {
+  if (screen === "unavailable") {
     content = (
       <>
         <div className="authIntro">

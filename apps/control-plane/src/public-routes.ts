@@ -38,6 +38,17 @@ export const publicDocumentRoutes = publicDocumentPathnames.map((pathname) => ({
   pathname,
 }));
 
+// Application pages the build renders to a document of their own, so their
+// first paint shows the page's loading state instead of an empty shell. They
+// are not public pages: they carry noindex and stay out of the sitemap.
+export const prerenderedApplicationRoutes = [
+  {
+    output: documentOutput("/telemetry/start"),
+    pathname: "/telemetry/start",
+    title: "Set up Superlog with your coding agent",
+  },
+] as const;
+
 // The build renders the application's not-found page to this file. Hosting
 // serves it, with a 404 status, for any address that is neither a public page
 // nor an application path.

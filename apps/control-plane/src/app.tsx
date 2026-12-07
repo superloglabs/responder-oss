@@ -1,5 +1,5 @@
 import { SuperlogRoutes } from "@superlog/react/router";
-import { type ComponentType, lazy, Suspense } from "react";
+import { type ComponentType, lazy, Suspense, useState } from "react";
 import { Navigate, Outlet, Route, useLocation } from "react-router-dom";
 import { editionSeoMetadataForPath } from "./edition-metadata";
 import {
@@ -33,6 +33,8 @@ import { blogArticlePath } from "./public-routes";
 import { usePageMetadata } from "./use-page-metadata";
 import { useOrganizationCapabilities } from "./organization-capabilities";
 import { homePath } from "./primary-navigation";
+import { isFreebuffLanding } from "./freebuff-landing";
+import { SignUpSkeleton } from "./components/sign-up-skeleton";
 
 function PageLoading() {
   return (
@@ -107,7 +109,18 @@ const TraceDetailPage = lazyNamed(() => import("./pages/trace-detail"), "TraceDe
 const TelemetryOverviewPage = lazyNamed(() => import("./pages/telemetry-overview"), "TelemetryOverviewPage");
 const TelemetrySetupPage = lazyNamed(() => import("./pages/telemetry-setup"), "TelemetrySetupPage");
 const TelemetryTrialPage = lazyNamed(() => import("./pages/telemetry-trial"), "TelemetryTrialPage");
-const TelemetryStartPage = lazyNamed(() => import("./pages/telemetry-start"), "TelemetryStartPage");
+// The telemetry sign-up shows the form's outline while it loads. The build
+// prerenders this fallback into /telemetry/start's document.
+const LazyTelemetryStartPage = lazy(async () => ({
+  default: (await import("./pages/telemetry-start")).TelemetryStartPage,
+}));
+function TelemetryStartPage() {
+  return (
+    <Suspense fallback={<SignUpSkeleton />}>
+      <LazyTelemetryStartPage />
+    </Suspense>
+  );
+}
 const TelemetrySourcePage = lazyNamed(() => import("./pages/telemetry-source"), "TelemetrySourcePage");
 const TracesPage = lazyNamed(() => import("./pages/traces"), "TracesPage");
 const TracesOverviewPage = lazyNamed(() => import("./pages/traces-overview"), "TracesOverviewPage");
@@ -147,6 +160,20 @@ function HomeRedirect() {
   const capabilities = useOrganizationCapabilities();
   const target = homePath(capabilities);
   return target === "/app" ? <WorkspaceHomePage /> : <Navigate replace to={target} />;
+}
+
+// Freebuff ad visitors land on /app and get the telemetry sign-up in place,
+// before the sign-in gate would start them on Signal. The choice is made once,
+// because the sign-up rewrites the query as it moves through its steps.
+function AppEntry() {
+  const { search } = useLocation();
+  const [freebuffLanding] = useState(() => isFreebuffLanding(search));
+  if (freebuffLanding) return <TelemetryStartPage />;
+  return (
+    <AuthGate>
+      <HomeRedirect />
+    </AuthGate>
+  );
 }
 
 function LegacyBillingRedirect() {
@@ -214,8 +241,8 @@ export function App() {
           />
         </>
       ) : null}
+      <Route element={<AppEntry />} path="/app" />
       <Route element={<ProtectedApp />}>
-        <Route element={<HomeRedirect />} path="/app" />
         <Route element={<SignalLayout />} path="/signal">
           <Route element={<SignalHome />} index />
           <Route element={<SignalSetup />} path="setup/:step?/:page?/:mode?" />
