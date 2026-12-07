@@ -15,18 +15,23 @@ const lookupsPerClientLimit = 10;
 const lookupsPerClientWindowMs = 60 * 60 * 1_000;
 
 export const disposableEmailErrorCode = "DISPOSABLE_EMAIL";
+export const undeliverableEmailErrorCode = "UNDELIVERABLE_EMAIL";
 export const signUpLookupLimitErrorCode = "SIGN_UP_LOOKUP_LIMIT";
 
-type CachedVerdict = { disposable: boolean; expiresAt: number };
+// "disposable": a throwaway mailbox service. "undeliverable": the domain
+// accepts no mail, such as example.com with its null MX record.
+export type EmailDomainVerdict = "allowed" | "disposable" | "undeliverable";
+
+type CachedVerdict = { verdict: EmailDomainVerdict; expiresAt: number };
 
 const verdicts = new Map<string, CachedVerdict>();
-const pendingLookups = new Map<string, Promise<boolean | null>>();
+const pendingLookups = new Map<string, Promise<EmailDomainVerdict | null>>();
 let lookupsPerClient = createRateLimiter({
   limit: lookupsPerClientLimit,
   windowMs: lookupsPerClientWindowMs,
 });
 
-export interface DisposableDomainCheckOptions {
+export interface EmailDomainCheckOptions {
   apiKey?: string | undefined;
   // Identifies the client for the per-client lookup limit, such as its IP.
   clientKey?: string | undefined;
@@ -42,13 +47,13 @@ export function emailDomain(email: string): string | null {
   return domain.length > 0 ? domain : null;
 }
 
-function remember(domain: string, disposable: boolean, now: number) {
+function remember(domain: string, verdict: EmailDomainVerdict, now: number) {
   verdicts.delete(domain);
   if (verdicts.size >= cacheLimit) {
     const oldest = verdicts.keys().next().value;
     if (oldest !== undefined) verdicts.delete(oldest);
   }
-  verdicts.set(domain, { disposable, expiresAt: now + cacheTtlMs });
+  verdicts.set(domain, { verdict, expiresAt: now + cacheTtlMs });
 }
 
 // The verdict, or null when UserCheck could not answer.
@@ -57,10 +62,10 @@ async function lookUpDomain(
   apiKey: string,
   fetchImpl: typeof fetch,
   timeoutMs: number,
-): Promise<boolean | null> {
+): Promise<EmailDomainVerdict | null> {
   try {
     const response = await fetchImpl(
-      `${userCheckDomainUrl}${encodeURIComponent(domain)}?include_mx=false`,
+      `${userCheckDomainUrl}${encodeURIComponent(domain)}?include_mx=true`,
       {
         headers: { Authorization: `Bearer ${apiKey}` },
         signal: AbortSignal.timeout(timeoutMs),
@@ -69,8 +74,11 @@ async function lookUpDomain(
     if (!response.ok) {
       throw new Error(`UserCheck responded with status ${response.status}`);
     }
-    const body = (await response.json()) as { disposable?: unknown };
-    return body.disposable === true;
+    const body = (await response.json()) as { disposable?: unknown; mx?: unknown };
+    if (body.disposable === true) return "disposable";
+    // Only an explicit false. UserCheck sends null when its DNS lookup failed.
+    if (body.mx === false) return "undeliverable";
+    return "allowed";
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";
     console.warn(`Unable to check sign-up email domain with UserCheck: ${message}`);
@@ -79,14 +87,14 @@ async function lookUpDomain(
 }
 
 /**
- * Reports whether UserCheck confirms the email's domain as a disposable
- * (throwaway) mailbox service. Without USERCHECK_API_KEY, or when UserCheck
- * fails, times out, or is over quota, the answer is false: sign-up never
- * depends on UserCheck being up. Verdicts are kept for a day per domain, and
+ * Reports whether UserCheck finds the email's domain to be a disposable
+ * (throwaway) mailbox service or a domain that accepts no mail. Without
+ * USERCHECK_API_KEY, or when UserCheck fails, times out, or is over quota,
+ * the answer is "allowed": sign-up never depends on UserCheck being up. Verdicts are kept for a day per domain, and
  * concurrent sign-ups for one domain share a single lookup. A client past its
  * lookup limit is refused.
  */
-export async function isDisposableEmailDomain(
+export async function checkEmailDomain(
   email: string,
   {
     apiKey = process.env.USERCHECK_API_KEY?.trim(),
@@ -94,14 +102,14 @@ export async function isDisposableEmailDomain(
     fetchImpl = fetch,
     now = Date.now,
     timeoutMs = defaultTimeoutMs,
-  }: DisposableDomainCheckOptions = {},
-): Promise<boolean> {
-  if (!apiKey) return false;
+  }: EmailDomainCheckOptions = {},
+): Promise<EmailDomainVerdict> {
+  if (!apiKey) return "allowed";
   const domain = emailDomain(email);
-  if (!domain) return false;
+  if (!domain) return "allowed";
 
   const cached = verdicts.get(domain);
-  if (cached && cached.expiresAt > now()) return cached.disposable;
+  if (cached && cached.expiresAt > now()) return cached.verdict;
 
   let pending = pendingLookups.get(domain);
   if (!pending) {
@@ -117,22 +125,30 @@ export async function isDisposableEmailDomain(
     pendingLookups.set(domain, pending);
     const verdict = await pending;
     if (verdict !== null) remember(domain, verdict, now());
-    return verdict ?? false;
+    return verdict ?? "allowed";
   }
-  return (await pending) ?? false;
+  return (await pending) ?? "allowed";
 }
 
-/** Throws the error the sign-up form shows when the domain is disposable. */
-export async function rejectDisposableSignUpEmail(
+/** Throws the error the sign-up form shows when the domain is refused. */
+export async function rejectUnusableSignUpEmail(
   email: string,
-  options?: DisposableDomainCheckOptions,
+  options?: EmailDomainCheckOptions,
 ): Promise<void> {
-  if (!(await isDisposableEmailDomain(email, options))) return;
-  throw new APIError("BAD_REQUEST", {
-    code: disposableEmailErrorCode,
-    message:
-      "Sign up with a permanent email address. Temporary email services are not accepted.",
-  });
+  const verdict = await checkEmailDomain(email, options);
+  if (verdict === "disposable") {
+    throw new APIError("BAD_REQUEST", {
+      code: disposableEmailErrorCode,
+      message:
+        "Sign up with a permanent email address. Temporary email services are not accepted.",
+    });
+  }
+  if (verdict === "undeliverable") {
+    throw new APIError("BAD_REQUEST", {
+      code: undeliverableEmailErrorCode,
+      message: "This email domain cannot receive mail. Sign up with an address you can read.",
+    });
+  }
 }
 
 export function resetSignUpEmailCheckForTests(now?: () => number) {

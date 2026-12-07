@@ -53,7 +53,7 @@ import {
   mcpRefreshTokenPrefix,
   mcpResourceUrl,
 } from "./mcp-oauth.js";
-import { rejectDisposableSignUpEmail } from "./sign-up-email-check.js";
+import { rejectUnusableSignUpEmail } from "./sign-up-email-check.js";
 
 export const superuserRoles = {
   superuser: superuserAc,
@@ -241,7 +241,7 @@ export function createResponderAuth() {
         create: {
           // Covers email and social sign-ups alike.
           before: async (user, context) => {
-            await rejectDisposableSignUpEmail(user.email, {
+            await rejectUnusableSignUpEmail(user.email, {
               clientKey: context?.getHeader("x-responder-client-ip") ?? undefined,
             });
           },
