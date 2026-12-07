@@ -1,5 +1,5 @@
 import { SuperlogRoutes } from "@superlog/react/router";
-import { type ComponentType, lazy, Suspense } from "react";
+import { type ComponentType, lazy, Suspense, useState } from "react";
 import { Navigate, Outlet, Route, useLocation } from "react-router-dom";
 import { editionSeoMetadataForPath } from "./edition-metadata";
 import {
@@ -33,7 +33,7 @@ import { blogArticlePath } from "./public-routes";
 import { usePageMetadata } from "./use-page-metadata";
 import { useOrganizationCapabilities } from "./organization-capabilities";
 import { homePath } from "./primary-navigation";
-import { freebuffSignupRedirect } from "./freebuff-landing";
+import { isFreebuffLanding } from "./freebuff-landing";
 
 function PageLoading() {
   return (
@@ -150,12 +150,13 @@ function HomeRedirect() {
   return target === "/app" ? <WorkspaceHomePage /> : <Navigate replace to={target} />;
 }
 
-// Freebuff ad visitors land on /app; they go to the telemetry sign-up
-// before the sign-in gate would start them on Signal.
+// Freebuff ad visitors land on /app and get the telemetry sign-up in place,
+// before the sign-in gate would start them on Signal. The choice is made once,
+// because the sign-up rewrites the query as it moves through its steps.
 function AppEntry() {
   const { search } = useLocation();
-  const target = freebuffSignupRedirect(search);
-  if (target) return <Navigate replace to={target} />;
+  const [freebuffLanding] = useState(() => isFreebuffLanding(search));
+  if (freebuffLanding) return <TelemetryStartPage />;
   return (
     <AuthGate>
       <HomeRedirect />
