@@ -2,8 +2,8 @@
 // prerenders /telemetry/start with it, so it is there from the first paint.
 export function SignUpSkeleton() {
   return (
-    <main aria-busy="true" className="authPage" role="status">
-      <span className="srOnly">Loading Superlog…</span>
+    <main className="authPage">
+      <span aria-busy="true" className="srOnly" role="status">Loading Superlog…</span>
       <section aria-hidden="true" className="authCard signUpSkeleton">
         <div className="authBrand">
           <img alt="" draggable={false} src="/superlog-mark.svg" />

@@ -23,10 +23,19 @@ export function startStepFromUrl(
   return { billingEnabled: params.get("billing") !== "off", organizationId: activeOrganizationId, step };
 }
 
-export function startStepSearch(step: StartStep, billingEnabled: boolean, organizationId: string): string {
+// The ad source stays in the address: /app shows this sign-up only for
+// visitors from an ad, so a reload there needs it to resume the step.
+export function startStepSearch(
+  step: StartStep,
+  billingEnabled: boolean,
+  organizationId: string,
+  currentSearch = "",
+): string {
   if (step === "name") return "";
   const params = new URLSearchParams({ step });
   if (step === "prompt" && !billingEnabled) params.set("billing", "off");
   params.set("workspace", organizationId);
+  const source = new URLSearchParams(currentSearch).get("utm_source");
+  if (source) params.set("utm_source", source);
   return `?${params.toString()}`;
 }

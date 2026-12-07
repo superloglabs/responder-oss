@@ -31,7 +31,7 @@ import { SignUpSkeleton } from "../components/sign-up-skeleton";
 // workspace in the URL, and checkout returns with trial=started.
 function markStep(step: StartStep, billingEnabled: boolean, organizationId: string): void {
   const url = new URL(window.location.href);
-  const search = startStepSearch(step, billingEnabled, organizationId);
+  const search = startStepSearch(step, billingEnabled, organizationId, url.search);
   if (url.search === search || new URLSearchParams(url.search).get("trial") === "started") return;
   url.search = search;
   window.history.replaceState(window.history.state, "", url);
