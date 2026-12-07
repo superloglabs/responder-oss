@@ -5,13 +5,13 @@ import {
   type Theme,
   useConsentManager,
 } from "@c15t/react";
-import { type ReactNode, useCallback, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { authClient } from "../auth-client";
 import {
   allowBrowserAnalytics,
   revokeBrowserAnalytics,
 } from "../browser-analytics";
-import { OpenConsentPreferences } from "../consent-preferences";
+import { consentPreferences } from "../consent-preferences";
 import {
   forgetFreebuffClickId,
   rememberFreebuffClickId,
@@ -21,6 +21,7 @@ import { redditPixelScripts } from "../reddit-pixel";
 import { forgetSnitcherVisitor, snitcherScripts } from "../snitcher";
 import { forgetXClickId, rememberXClickId } from "../x-click-id";
 import { xPixelScripts } from "../x-pixel";
+import "@c15t/react/styles.css";
 import "./consent-manager.css";
 
 // Tokens read the light palette defined as --consent-* variables in
@@ -98,18 +99,11 @@ function ConsentEffects({ landingSearch }: { landingSearch: string }) {
   return null;
 }
 
-function ConsentPreferencesProvider({ children }: { children: ReactNode }) {
+// Lets the "Cookie settings" button open the dialog.
+function ConsentPreferences() {
   const { setActiveUI } = useConsentManager();
-  const openConsentPreferences = useCallback(
-    () => setActiveUI("dialog"),
-    [setActiveUI],
-  );
-
-  return (
-    <OpenConsentPreferences.Provider value={openConsentPreferences}>
-      {children}
-    </OpenConsentPreferences.Provider>
-  );
+  useEffect(() => consentPreferences.register(() => setActiveUI("dialog")), [setActiveUI]);
+  return null;
 }
 
 /**
@@ -117,13 +111,7 @@ function ConsentPreferencesProvider({ children }: { children: ReactNode }) {
  * the visitor's regional policy, and loads analytics and advertising only
  * within the categories the visitor allows.
  */
-export function ConsentManager({
-  children,
-  landingSearch,
-}: {
-  children: ReactNode;
-  landingSearch: string;
-}) {
+export function ConsentManager({ landingSearch }: { landingSearch: string }) {
   return (
     <ConsentManagerProvider
       options={{
@@ -152,7 +140,7 @@ export function ConsentManager({
       <ConsentBanner hideBranding legalLinks={["privacyPolicy"]} />
       <ConsentDialog hideBranding legalLinks={["privacyPolicy"]} />
       <ConsentEffects landingSearch={landingSearch} />
-      <ConsentPreferencesProvider>{children}</ConsentPreferencesProvider>
+      <ConsentPreferences />
     </ConsentManagerProvider>
   );
 }

@@ -1,7 +1,52 @@
-import { createContext } from "react";
+// The consent manager loads after the page's first render, in a React root of
+// its own. The "Cookie settings" button opens its dialog through this module;
+// a click before it has loaded loads it and opens the dialog once it mounts.
+export function createConsentPreferences(mount: () => Promise<void>) {
+  let opener: (() => void) | null = null;
+  let openWhenRegistered = false;
+  let loading: Promise<void> | undefined;
 
-/**
- * Opens the consent preferences dialog. It is null where no consent manager is
- * mounted, such as during static prerendering.
- */
-export const OpenConsentPreferences = createContext<(() => void) | null>(null);
+  function load(): Promise<void> {
+    loading ??= mount().catch(() => {
+      // A failed load can be tried again, for example by the next click.
+      loading = undefined;
+    });
+    return loading;
+  }
+
+  return {
+    load,
+    open() {
+      if (opener) {
+        opener();
+        return;
+      }
+      openWhenRegistered = true;
+      void load();
+    },
+    register(open: () => void): () => void {
+      opener = open;
+      if (openWhenRegistered) {
+        openWhenRegistered = false;
+        open();
+      }
+      return () => {
+        if (opener === open) opener = null;
+      };
+    },
+  };
+}
+
+let landingSearch = "";
+
+// The query the page loaded with, which may carry ad click ids. The consent
+// manager stores them once the visitor allows marketing.
+export function setConsentLandingSearch(search: string): void {
+  landingSearch = search;
+}
+
+export const consentPreferences = createConsentPreferences(() =>
+  import("./components/consent-root").then(({ mountConsentManager }) =>
+    mountConsentManager(landingSearch),
+  ),
+);
