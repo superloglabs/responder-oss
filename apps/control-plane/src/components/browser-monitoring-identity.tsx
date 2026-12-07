@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { authClient } from "../auth-client";
-import { setBrowserMonitoringIdentity } from "../browser-monitoring";
+import { monitoring } from "../monitoring";
 
 export function BrowserMonitoringIdentity() {
   const session = authClient.useSession();
@@ -13,7 +13,7 @@ export function BrowserMonitoringIdentity() {
 
   useEffect(() => {
     if (session.isPending || signedInToOrganization) return;
-    setBrowserMonitoringIdentity(userId, organizationId, userName, undefined);
+    monitoring.setIdentity({ organizationId, organizationName: undefined, userId, userName });
   }, [organizationId, session.isPending, signedInToOrganization, userId, userName]);
 
   // The organization request needs a session, so signed-out visitors skip it.
@@ -52,7 +52,7 @@ function OrganizationIdentity({
     : undefined;
 
   useEffect(() => {
-    setBrowserMonitoringIdentity(userId, organizationId, userName, organizationName);
+    monitoring.setIdentity({ organizationId, organizationName, userId, userName });
   }, [organizationId, organizationName, userId, userName]);
 
   return null;

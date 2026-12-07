@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const sentryMocks = vi.hoisted(() => ({
   browserTracingIntegration: vi.fn().mockReturnValue("browser-tracing"),
+  captureException: vi.fn().mockReturnValue("sentry-event"),
   init: vi.fn(),
   isInitialized: vi.fn().mockReturnValue(false),
   setTag: vi.fn(),
@@ -10,8 +11,14 @@ const sentryMocks = vi.hoisted(() => ({
 
 vi.mock("@sentry/react", () => sentryMocks);
 
-const telemetryMocks = vi.hoisted(() => ({ setAttributes: vi.fn(), setUser: vi.fn() }));
+const telemetryMocks = vi.hoisted(() => ({ captureException: vi.fn(), setAttributes: vi.fn(), setUser: vi.fn() }));
 vi.mock("@superlog/browser/api", () => telemetryMocks);
+
+const reactMocks = vi.hoisted(() => {
+  const handler = vi.fn();
+  return { handler, reactErrorHandler: vi.fn(() => handler) };
+});
+vi.mock("@superlog/react", () => ({ reactErrorHandler: reactMocks.reactErrorHandler }));
 
 const starterMocks = vi.hoisted(() => ({ startBrowserTelemetry: vi.fn().mockReturnValue(true) }));
 vi.mock("./browser-telemetry", () => starterMocks);
@@ -20,6 +27,7 @@ import {
   initializeBrowserMonitoring,
   initializeBrowserTelemetry,
   setBrowserMonitoringIdentity,
+  startBrowserMonitoring,
 } from "./browser-monitoring";
 
 describe("browser error monitoring", () => {
@@ -126,5 +134,53 @@ describe("browser error monitoring", () => {
       initializeBrowserTelemetry({ ingestEndpoint: "https://superlog.sh/api/ingest", ingestKey: "sl_ingest_key" }),
     ).toBe(false);
     vi.unstubAllGlobals();
+  });
+});
+
+describe("loaded browser monitoring", () => {
+  beforeEach(() => {
+    sentryMocks.captureException.mockClear();
+    sentryMocks.isInitialized.mockReset().mockReturnValue(true);
+    telemetryMocks.captureException.mockClear();
+    reactMocks.handler.mockClear();
+  });
+
+  it("sends a boundary error to Sentry with its component stack and returns the event id", () => {
+    const monitoring = startBrowserMonitoring({}, {});
+    const error = new Error("render failed");
+
+    expect(monitoring.captureBoundaryError(error, "at Page")).toBe("sentry-event");
+    expect(sentryMocks.captureException).toHaveBeenCalledWith(error, {
+      contexts: { react: { componentStack: "at Page" } },
+    });
+    // Browser telemetry gets it from React's onCaughtError instead.
+    expect(telemetryMocks.captureException).not.toHaveBeenCalled();
+  });
+
+  it("sends an early global error to Sentry and browser telemetry", () => {
+    const monitoring = startBrowserMonitoring({}, {});
+    const error = new Error("early");
+
+    monitoring.captureGlobalError(error);
+
+    expect(sentryMocks.captureException).toHaveBeenCalledWith(error);
+    expect(telemetryMocks.captureException).toHaveBeenCalledWith(error, { handled: false, mechanism: "onerror" });
+  });
+
+  it("skips Sentry when it is not set up", () => {
+    sentryMocks.isInitialized.mockReturnValue(false);
+    const monitoring = startBrowserMonitoring({}, {});
+
+    expect(monitoring.captureBoundaryError(new Error("x"))).toBeUndefined();
+    expect(sentryMocks.captureException).not.toHaveBeenCalled();
+  });
+
+  it("passes React root errors to browser telemetry", () => {
+    const monitoring = startBrowserMonitoring({}, {});
+    const error = new Error("mismatch");
+
+    monitoring.reportReactError("recoverable", error, { componentStack: "at Page" });
+
+    expect(reactMocks.handler).toHaveBeenCalledWith(error, { componentStack: "at Page" });
   });
 });
