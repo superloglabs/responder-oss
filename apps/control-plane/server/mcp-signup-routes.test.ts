@@ -273,6 +273,14 @@ describe("MCP sign-up routes", () => {
     expect(await response.json()).toEqual({ active: true, billingEnabled: true, canStart: true, cardlessEndsAt: null, trialEndsAt: "2026-12-11T00:00:00.000Z" });
   });
 
+  it("passes on when a cardless trial ends", async () => {
+    const { app } = setup({ status: vi.fn(async () => ({ active: false, cardlessEndsAt: "2026-12-15T12:00:00.000Z", required: true, trialEndsAt: null })) });
+
+    const response = await app.request("https://superlog.test/api/mcp-signup/trial");
+
+    expect(await response.json()).toMatchObject({ active: false, cardlessEndsAt: "2026-12-15T12:00:00.000Z" });
+  });
+
   it("says whether the viewer can start the trial", async () => {
     const member = setup({
       getTenant: vi.fn(async () => ({

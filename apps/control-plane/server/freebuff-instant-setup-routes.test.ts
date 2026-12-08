@@ -56,6 +56,7 @@ function dependencies(overrides: Partial<FreebuffInstantSetupDependencies> = {})
   return {
     audience: () => audience,
     claimAssertionId: vi.fn(async () => true),
+    claimSetup: vi.fn(async (input) => ({ organizationId: input.organizationId, userId: input.userId })),
     createAccount: vi.fn(async ({ email, name }) => ({ ...existingUser, createdAt: new Date(now), email, id: "user-new", name })),
     createApiKey: vi.fn(async () => ({ key: {} as never, token: "slk_test" })),
     createOrganization: vi.fn(async () => ({ id: "org-new" })),
@@ -70,10 +71,8 @@ function dependencies(overrides: Partial<FreebuffInstantSetupDependencies> = {})
     now: () => now,
     recordSignup: vi.fn(async () => undefined),
     rememberOrganization: vi.fn(async () => undefined),
-    saveSetup: vi.fn(async () => undefined),
     sendWelcome: vi.fn(async () => undefined),
     startCardlessTrial: vi.fn(async () => undefined),
-    withLock: (_key, run) => run(),
     ...overrides,
   } as FreebuffInstantSetupDependencies;
 }
@@ -112,7 +111,7 @@ describe("Freebuff instant setup", () => {
     expect((deps.grantCapability as ReturnType<typeof vi.fn>).mock.calls.map(([input]) => input.capability))
       .toEqual([...mcpSignupCapabilities]);
     expect(deps.startCardlessTrial).toHaveBeenCalledWith("org-new", new Date(now + 7 * 24 * 60 * 60 * 1000));
-    expect(deps.saveSetup).toHaveBeenCalledWith({ organizationId: "org-new", subject: "subject-1", userId: "user-new" });
+    expect(deps.claimSetup).toHaveBeenCalledWith({ organizationId: "org-new", subject: "subject-1", userId: "user-new" });
     expect(deps.rememberOrganization).toHaveBeenCalledWith("user-new", "org-new");
     expect(deps.createApiKey).toHaveBeenCalledWith(expect.objectContaining({
       expiresAt: new Date(now + freebuffApiKeyLifetimeSeconds * 1000),
@@ -193,8 +192,49 @@ describe("Freebuff instant setup", () => {
 
     expect(response.status).toBe(500);
     expect(deps.deleteOrganization).toHaveBeenCalledWith("org-new");
-    expect(deps.saveSetup).not.toHaveBeenCalled();
+    expect(deps.claimSetup).not.toHaveBeenCalled();
     expect(deps.createApiKey).not.toHaveBeenCalled();
+  });
+
+  it("uses the workspace another task made for the same developer, and deletes its own", async () => {
+    const deps = dependencies({
+      findAccount: vi.fn(async () => existingUser),
+      claimSetup: vi.fn(async () => ({ organizationId: "org-winner", userId: "user-1" })),
+    });
+    const response = await post(deps, { assertion: assertion() });
+
+    expect(response.status).toBe(200);
+    expect(deps.deleteOrganization).toHaveBeenCalledWith("org-new");
+    expect(deps.createApiKey).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org-winner" }));
+    expect(deps.sendWelcome).not.toHaveBeenCalled();
+  });
+
+  it("refuses a developer whose workspace belongs to another account", async () => {
+    const deps = dependencies({
+      findAccount: vi.fn(async () => existingUser),
+      findSetup: vi.fn(async () => ({ organizationId: "org-other", userId: "user-other" })),
+    });
+    expect((await post(deps, { assertion: assertion() })).status).toBe(409);
+    expect(deps.createOrganization).not.toHaveBeenCalled();
+    expect(deps.createApiKey).not.toHaveBeenCalled();
+  });
+
+  it("sends the welcome email when the workspace is made, even if the key then fails", async () => {
+    const deps = dependencies({ createApiKey: vi.fn(async () => { throw new Error("database down"); }) });
+    expect((await post(deps, { assertion: assertion() })).status).toBe(500);
+    expect(deps.sendWelcome).toHaveBeenCalledWith(expect.objectContaining({ newAccount: true }));
+
+    // A retry with a new assertion reuses the account and workspace, and
+    // doesn't send the email again.
+    const retry = dependencies({
+      findAccount: vi.fn(async () => ({ ...existingUser, id: "user-new" })),
+      findSetup: vi.fn(async () => ({ organizationId: "org-new", userId: "user-new" })),
+    });
+    const response = await post(retry, { assertion: assertion({ jti: "jti-2" }) });
+    expect(response.status).toBe(200);
+    expect(retry.createOrganization).not.toHaveBeenCalled();
+    expect(retry.sendWelcome).not.toHaveBeenCalled();
+    expect(retry.createApiKey).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org-new" }));
   });
 
   it("answers even when the welcome email fails", async () => {

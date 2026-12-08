@@ -135,7 +135,8 @@ export function createSignInRoutes(
       return context.json({ method: "new" } satisfies SignInMethod);
     })
     // Emails a link that creates the account when opened. An address that
-    // already has an account gets a sign-in link instead.
+    // already has an account here gets a sign-in link instead, and one with
+    // an account in another cell gets no link: the person signs in there.
     .post("/sign-up/email-link", async (context) => {
       const headers = context.req.raw.headers;
       const address = clientAddress(headers);
@@ -150,12 +151,19 @@ export function createSignInRoutes(
       const email = parsed.data;
       const callbackURL = localUrl(body?.callbackURL, origins) ?? "/";
       const newUserCallbackURL = localUrl(body?.newUserCallbackURL, origins) ?? callbackURL;
-      try {
-        await dependencies.rejectDisposable(email, { clientKey: address });
-      } catch (error) {
-        const apiError = error as { body?: { code?: unknown; message?: unknown } };
-        const message = typeof apiError.body?.message === "string" ? apiError.body.message : "This email can't be used";
-        return context.json({ code: apiError.body?.code ?? null, error: message }, 400);
+      if (!(await dependencies.findAccount(email))) {
+        const elsewhere = (await dependencies.otherCellWorkspaces(email, dependencies.directory()).catch(() => []))[0];
+        if (elsewhere) {
+          const { id, label, url } = elsewhere.cell;
+          return context.json({ cell: { id, label, url }, code: "ACCOUNT_IN_OTHER_REGION", error: `Your account is in the ${label} region. Sign in at ${new URL(url).host}.` }, 409);
+        }
+        try {
+          await dependencies.rejectDisposable(email, { clientKey: address });
+        } catch (error) {
+          const apiError = error as { body?: { code?: unknown; message?: unknown } };
+          const message = typeof apiError.body?.message === "string" ? apiError.body.message : "This email can't be used";
+          return context.json({ code: apiError.body?.code ?? null, error: message }, 400);
+        }
       }
       try {
         await dependencies.sendLink({ callbackURL, email, headers, newUserCallbackURL, signupToken: signupLinkToken(email) });

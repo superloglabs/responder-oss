@@ -122,6 +122,36 @@ function useResendCountdown(active: boolean): [number, () => void] {
   return [left, () => setLeft(resendWaitSeconds)];
 }
 
+// The sign-in password, masked until the person shows it.
+export function CurrentPasswordInput() {
+  const [showPassword, setShowPassword] = useState(false);
+  return (
+    <span className="authPassword">
+      <input
+        autoComplete="current-password"
+        autoFocus
+        id="auth-password"
+        name="password"
+        placeholder="Your password"
+        required
+        type={showPassword ? "text" : "password"}
+      />
+      <button
+        type="button"
+        aria-label={showPassword ? "Hide password" : "Show password"}
+        aria-pressed={showPassword}
+        onClick={() => setShowPassword((value) => !value)}
+      >
+        <svg aria-hidden="true" fill="none" viewBox="0 0 18 18">
+          <path d="M1.5 9s2.5-5 7.5-5 7.5 5 7.5 5-2.5 5-7.5 5S1.5 9 1.5 9Z" stroke="currentColor" />
+          <circle cx="9" cy="9" r="2" stroke="currentColor" />
+          {showPassword ? <path d="m2 2 14 14" stroke="currentColor" /> : null}
+        </svg>
+      </button>
+    </span>
+  );
+}
+
 // Email-first sign-in: the email decides whether the person types a
 // password, goes to Google or GitHub, or gets an emailed link. New
 // addresses get a link that creates the account.
@@ -139,7 +169,6 @@ export function SignIn({
   const [initialEmail] = useState(() => new URLSearchParams(window.location.search).get("email") ?? "");
   const [step, setStep] = useState<SignInStep>({ kind: "email" });
   const [pending, setPending] = useState<Pending>(null);
-  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(() => socialAuthErrorMessage(window.location.search));
   const [resendIn, startResendCountdown] = useResendCountdown(step.kind === "sent");
   useEffect(() => {
@@ -151,7 +180,6 @@ export function SignIn({
   function goTo(next: SignInStep) {
     setError(null);
     setPending(null);
-    setShowPassword(false);
     setStep(next);
   }
 
@@ -379,29 +407,7 @@ export function SignIn({
                 Forgot password?
               </button>
             </span>
-            <span className="authPassword">
-              <input
-                autoComplete="current-password"
-                autoFocus
-                id="auth-password"
-                name="password"
-                placeholder="Your password"
-                required
-                type={showPassword ? "text" : "password"}
-              />
-              <button
-                type="button"
-                aria-label={showPassword ? "Hide password" : "Show password"}
-                aria-pressed={showPassword}
-                onClick={() => setShowPassword((value) => !value)}
-              >
-                <svg aria-hidden="true" fill="none" viewBox="0 0 18 18">
-                  <path d="M1.5 9s2.5-5 7.5-5 7.5 5 7.5 5-2.5 5-7.5 5S1.5 9 1.5 9Z" stroke="currentColor" />
-                  <circle cx="9" cy="9" r="2" stroke="currentColor" />
-                  {showPassword ? <path d="m2 2 14 14" stroke="currentColor" /> : null}
-                </svg>
-              </button>
-            </span>
+            <CurrentPasswordInput />
           </div>
           <button
             aria-busy={pending === "password"}

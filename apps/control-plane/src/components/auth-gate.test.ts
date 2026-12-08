@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthGate } from "./auth-gate";
+import { AuthGate, CurrentPasswordInput } from "./auth-gate";
 
 const session = vi.hoisted(() => ({ data: null as unknown }));
 
@@ -30,6 +30,14 @@ describe("signed-out authentication", () => {
     expect(html).not.toContain('type="password"');
     expect(html).toContain("Continue with Google");
     expect(html).toContain("Continue with GitHub");
+  });
+
+  it("keeps the password masked and gives its visibility control an accessible name", () => {
+    const html = renderToStaticMarkup(createElement(CurrentPasswordInput));
+    expect(html).toContain('type="password"');
+    expect(html).toContain('autoComplete="current-password"');
+    expect(html).toContain('id="auth-password"');
+    expect(html).toMatch(/<button[^>]*type="button"[^>]*aria-label="Show password"[^>]*aria-pressed="false"/);
   });
 
   it("fills in the email handed over from another region", () => {

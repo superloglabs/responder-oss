@@ -13,7 +13,7 @@ function localAddress(value: string | null, origin: string): string {
   }
   try {
     const url = new URL(value);
-    return url.origin === origin ? `${url.pathname}${url.search}` : "/";
+    return url.origin === origin ? `${url.pathname}${url.search}${url.hash}` : "/";
   } catch {
     return "/";
   }
@@ -21,16 +21,21 @@ function localAddress(value: string | null, origin: string): string {
 
 export type SignInLinkState =
   | { kind: "ready"; verifyUrl: string }
-  | { kind: "invalid" };
+  // `returnTo` is where the person was signing in to, such as an MCP
+  // client's authorization, so asking for a new link continues it.
+  | { kind: "invalid"; returnTo: string };
 
 export function signInLinkState(search: string, origin: string): SignInLinkState {
   const parameters = new URLSearchParams(search);
   const token = parameters.get("token");
-  if (parameters.has("error") || !token) return { kind: "invalid" };
+  if (parameters.has("error") || !token) {
+    return { kind: "invalid", returnTo: localAddress(parameters.get("return") ?? parameters.get("callbackURL"), origin) };
+  }
   const callbackURL = localAddress(parameters.get("callbackURL"), origin);
   const verify = new URLSearchParams({
     callbackURL,
-    errorCallbackURL: signInLinkPath,
+    // Better Auth adds the error to this address, which keeps the return.
+    errorCallbackURL: `${signInLinkPath}?${new URLSearchParams({ return: callbackURL }).toString()}`,
     newUserCallbackURL: localAddress(parameters.get("newUserCallbackURL") ?? callbackURL, origin),
     token,
   });

@@ -111,6 +111,22 @@ describe("POST /sign-up/email-link", () => {
     expect(dependencies.sendLink).not.toHaveBeenCalled();
   });
 
+  it("sends a sign-in link without the disposable check when the account exists", async () => {
+    const rejectDisposable = vi.fn(async () => { throw new Error("disposable"); });
+    const { dependencies, post } = setup({ findAccount: vi.fn(async () => ({ accounts: [] })), rejectDisposable });
+    expect((await post("/sign-up/email-link", { email: "ada@throwaway.example" })).status).toBe(200);
+    expect(rejectDisposable).not.toHaveBeenCalled();
+    expect(dependencies.sendLink).toHaveBeenCalled();
+  });
+
+  it("sends no sign-up link for an address with an account in another region", async () => {
+    const { dependencies, post } = setup({ otherCellWorkspaces: vi.fn(async () => [{ cell: usCell }]) });
+    const response = await post("/sign-up/email-link", { email: "ada@example.com" });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ cell: usCell, code: "ACCOUNT_IN_OTHER_REGION" });
+    expect(dependencies.sendLink).not.toHaveBeenCalled();
+  });
+
   it("limits sign-up links per client address", async () => {
     const { dependencies, post } = setup({ signupLimiter: { take: () => ({ allowed: false }) } });
     expect((await post("/sign-up/email-link", { email: "ada@example.com" })).status).toBe(429);

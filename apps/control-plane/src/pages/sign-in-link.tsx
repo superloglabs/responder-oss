@@ -37,7 +37,7 @@ export function SignInLinkPage() {
         <h1>Link expired</h1>
         <p className="authLead">This link has expired or was already used. Enter your email again for a new one.</p>
       </div>
-      <a className="button button--primary authSubmit" href="/app">Back to sign in</a>
+      <a className="button button--primary authSubmit" href={state.returnTo === "/" ? "/app" : state.returnTo}>Back to sign in</a>
     </AuthFrame>
   );
 }

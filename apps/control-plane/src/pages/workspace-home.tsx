@@ -68,6 +68,21 @@ function StepActions({ step }: { step: SetupStepId }) {
   return <><Link className="homeStep__action" to="/telemetry/setup/opentelemetry">Copy the settings</Link>{copy("Ask your agent to do it")}</>;
 }
 
+// The free week, which turns to ended when it runs out while the page is
+// open, as ingest stops accepting telemetry then.
+function useFreeWeek(cardlessEndsAt: string | null | undefined): FreeWeek | null {
+  const [now, setNow] = useState(() => Date.now());
+  const week = freeWeekFrom(cardlessEndsAt, now);
+  const endsIn = week && !week.ended ? week.endsAt - now : null;
+  useEffect(() => {
+    // Timers past about 24 days fire at once, so longer waits are skipped.
+    if (endsIn === null || endsIn > 2 ** 31 - 1) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), endsIn + 1_000);
+    return () => window.clearTimeout(timer);
+  }, [endsIn]);
+  return week;
+}
+
 // Opens checkout for a card. Only owners and admins can add one.
 function useCardCheckout() {
   const [opening, setOpening] = useState(false);
@@ -313,7 +328,7 @@ function BillingCard({ error, signalPrice, usage, week }: {
           <div className="homeCard__lead"><span>{plan.label}</span><strong>{plan.value}</strong></div>
         ) : null}
         <HomeRows rows={[
-          { label: billed && (plan.label === "Free trial" || week) ? "Then" : "Rate", value: rate },
+          { label: billed && (plan.label === "Free trial" || (week && !week.ended)) ? "Then" : "Rate", value: rate },
           ...(card ? [{ label: "Card", value: card }] : week ? [{ label: "Card", value: "Not added" }] : []),
         ]} />
         <p className="homeCard__note">
@@ -343,7 +358,8 @@ export function WorkspaceHomePage() {
   const status = home.value?.status;
   const receiving = Boolean(status?.lastSeenAt);
   const trialing = usage.value?.account?.plan.status === "trialing";
-  const week = usage.value?.metered && usage.value.billingEnabled ? freeWeekFrom(usage.value.cardlessEndsAt) : null;
+  const cardlessEndsAt = usage.value?.metered && usage.value.billingEnabled ? usage.value.cardlessEndsAt : null;
+  const week = useFreeWeek(cardlessEndsAt);
   const card: CardPrompt | null = week && usage.value
     ? { canManage: usage.value.canManage, pricePerGb: usage.value.pricePerGb, week }
     : null;
@@ -372,6 +388,7 @@ export function WorkspaceHomePage() {
                   Workspace usage this month
                   {signalPrice && summary ? <> <span>·</span> Signal {formatDollars(signalPrice)}, telemetry {formatDollars(summary.telemetryCost)}</> : null}
                   {trialing ? <> <span>·</span> free during your trial</> : null}
+                  {week && !week.ended ? <> <span>·</span> free until {freeWeekEnd(week)}</> : null}
                 </p>
               </div>
               <DetailsLink to="/settings/usage">Usage details</DetailsLink>

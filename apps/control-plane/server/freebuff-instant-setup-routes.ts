@@ -3,13 +3,12 @@ import { Hono } from "hono";
 import { createIssuedApiKey } from "../../../packages/core/src/db/api-keys.js";
 import {
   claimFreebuffAssertionId,
+  claimFreebuffInstantSetup,
   findFreebuffInstantSetup,
-  saveFreebuffInstantSetup,
 } from "../../../packages/core/src/db/freebuff-instant-setups.js";
 import {
   deleteNewOrganization,
   setOrganizationCapability,
-  withSignupLock,
 } from "../../../packages/core/src/db/organization-capabilities.js";
 import { startTelemetryCardlessTrial } from "../../../packages/core/src/db/telemetry-cardless-trials.js";
 import { rememberOrganization } from "../../../packages/core/src/db/workspace-preferences.js";
@@ -61,6 +60,7 @@ type Account = { email: string; emailVerified: boolean; banned: boolean; id: str
 export type FreebuffInstantSetupDependencies = {
   audience: () => string;
   claimAssertionId: typeof claimFreebuffAssertionId;
+  claimSetup: typeof claimFreebuffInstantSetup;
   createAccount: (input: { email: string; name: string }) => Promise<Account>;
   createApiKey: typeof createIssuedApiKey;
   createOrganization: (input: { name: string; slug: string; userId: string }) => Promise<{ id: string }>;
@@ -72,10 +72,8 @@ export type FreebuffInstantSetupDependencies = {
   now: () => number;
   recordSignup: typeof recordServerSignup;
   rememberOrganization: (userId: string, organizationId: string) => Promise<void>;
-  saveSetup: typeof saveFreebuffInstantSetup;
   sendWelcome: (input: { email: string; newAccount: boolean; workspaceName: string }) => Promise<void>;
   startCardlessTrial: typeof startTelemetryCardlessTrial;
-  withLock: <T>(key: string, run: () => Promise<T>) => Promise<T>;
 };
 
 function account(user: {
@@ -105,6 +103,7 @@ export function freebuffInstantSetupUrl(environment: NodeJS.ProcessEnv = process
 const defaultDependencies: FreebuffInstantSetupDependencies = {
   audience: () => freebuffInstantSetupUrl(),
   claimAssertionId: claimFreebuffAssertionId,
+  claimSetup: claimFreebuffInstantSetup,
   async createAccount({ email, name }) {
     const context = await getAuth().$context;
     const created = await context.internalAdapter.createUser({ email, emailVerified: true, name }, { method: "freebuff-instant-setup" });
@@ -129,7 +128,6 @@ const defaultDependencies: FreebuffInstantSetupDependencies = {
   now: Date.now,
   recordSignup: recordServerSignup,
   rememberOrganization,
-  saveSetup: saveFreebuffInstantSetup,
   async sendWelcome({ email, newAccount, workspaceName }) {
     const signInUrl = await createSignInLink({
       callbackPath: "/",
@@ -144,7 +142,6 @@ const defaultDependencies: FreebuffInstantSetupDependencies = {
     });
   },
   startCardlessTrial: startTelemetryCardlessTrial,
-  withLock: withSignupLock,
 };
 
 // The part of the email before the @, as a display name of at least two
@@ -178,7 +175,7 @@ function logError(event: string, error: unknown, fields: Record<string, unknown>
 
 type Outcome =
   | { status: "refused"; code: string; httpStatus: 403 | 409 }
-  | { accountCreated: boolean; organizationId: string; status: "ready"; user: Account; workspaceCreated: boolean; workspaceName: string };
+  | { accountCreated: boolean; organizationId: string; status: "ready"; user: Account; workspaceCreated: boolean };
 
 export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInstantSetupDependencies> = {}) {
   const dependencies = { ...defaultDependencies, ...overrides };
@@ -204,15 +201,12 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
     }
 
     const existing = await dependencies.findSetup(assertion.subject);
-    if (existing && existing.userId === user.id) {
-      return {
-        accountCreated,
-        organizationId: existing.organizationId,
-        status: "ready",
-        user,
-        workspaceCreated: false,
-        workspaceName: "",
-      };
+    // The Freebuff developer's workspace belongs to another Superlog
+    // account, as when their email at Freebuff changed. Refused rather than
+    // guessing which account is theirs; the run falls back to sign-up.
+    if (existing && existing.userId !== user.id) return { code: "account_mismatch", httpStatus: 409, status: "refused" };
+    if (existing) {
+      return { accountCreated, organizationId: existing.organizationId, status: "ready", user, workspaceCreated: false };
     }
 
     const workspaceName = `${nameFromEmail(assertion.email)}'s workspace`.slice(0, 100);
@@ -231,12 +225,22 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
         organizationId,
         new Date(dependencies.now() + freebuffCardlessTrialDays * dayMs),
       );
-      await dependencies.saveSetup({ organizationId, subject: assertion.subject, userId: user.id });
     } catch (error) {
-      await dependencies.deleteOrganization(organizationId).catch((cause: unknown) => {
-        logError("freebuff_instant_setup_cleanup_failed", cause, { organizationId });
-      });
+      await removeWorkspace(organizationId);
       throw error;
+    }
+    let claimed: { organizationId: string; userId: string };
+    try {
+      claimed = await dependencies.claimSetup({ organizationId, subject: assertion.subject, userId: user.id });
+    } catch (error) {
+      await removeWorkspace(organizationId);
+      throw error;
+    }
+    // Another setup for this developer, on another task, got there first.
+    if (claimed.organizationId !== organizationId) {
+      await removeWorkspace(organizationId);
+      if (claimed.userId !== user.id) return { code: "account_mismatch", httpStatus: 409, status: "refused" };
+      return { accountCreated, organizationId: claimed.organizationId, status: "ready", user, workspaceCreated: false };
     }
     if (accountCreated) {
       // The person's first sign-in opens this workspace.
@@ -244,7 +248,22 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
         logError("freebuff_instant_setup_remember_failed", error, { organizationId });
       });
     }
-    return { accountCreated, organizationId, status: "ready", user, workspaceCreated: true, workspaceName };
+    // Sent once, when the workspace is made, so a later failure and retry
+    // doesn't lose it. It doesn't hold up the answer, which Freebuff waits at
+    // most 15 seconds for.
+    void dependencies
+      .sendWelcome({ email: user.email, newAccount: accountCreated, workspaceName })
+      .then(
+        () => log("freebuff_welcome_email_sent", { organizationId, userId: user.id }),
+        (error: unknown) => logError("freebuff_welcome_email_failed", error, { organizationId, userId: user.id }),
+      );
+    return { accountCreated, organizationId, status: "ready", user, workspaceCreated: true };
+  }
+
+  async function removeWorkspace(organizationId: string) {
+    await dependencies.deleteOrganization(organizationId).catch((cause: unknown) => {
+      logError("freebuff_instant_setup_cleanup_failed", cause, { organizationId });
+    });
   }
 
   return new Hono().post("/", async (context) => {
@@ -280,9 +299,7 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
 
     let outcome: Outcome;
     try {
-      // One setup at a time per Freebuff developer, so two runs at once
-      // don't each make a workspace.
-      outcome = await dependencies.withLock(`freebuff:${assertion.subject}`, () => workspaceFor(assertion, clickId));
+      outcome = await workspaceFor(assertion, clickId);
     } catch (error) {
       logError("freebuff_instant_setup_failed", error);
       return context.json({ error: "setup_failed" }, 500);
@@ -292,7 +309,7 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
       return context.json({ error: outcome.code }, outcome.httpStatus);
     }
 
-    const { accountCreated, organizationId, user, workspaceCreated, workspaceName } = outcome;
+    const { accountCreated, organizationId, user, workspaceCreated } = outcome;
     let apiKey: string;
     try {
       ({ token: apiKey } = await dependencies.createApiKey({
@@ -306,16 +323,6 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
       return context.json({ error: "setup_failed" }, 500);
     }
 
-    // The email does not hold up the answer, which Freebuff waits at most 15
-    // seconds for.
-    if (workspaceCreated) {
-      void dependencies
-        .sendWelcome({ email: user.email, newAccount: accountCreated, workspaceName })
-        .then(
-          () => log("freebuff_welcome_email_sent", { organizationId, userId: user.id }),
-          (error: unknown) => logError("freebuff_welcome_email_failed", error, { organizationId, userId: user.id }),
-        );
-    }
     log("freebuff_instant_setup_completed", {
       accountCreated,
       campaignId: assertion.campaignId,

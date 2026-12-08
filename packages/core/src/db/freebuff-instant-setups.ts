@@ -41,17 +41,29 @@ export async function findFreebuffInstantSetup(
   return row ?? null;
 }
 
-// Points the Freebuff developer at the workspace made for them.
-export async function saveFreebuffInstantSetup(input: {
+// Points the Freebuff developer at the workspace just made for them, unless
+// another setup got there first: two setups for one developer can run at
+// once on different control-plane tasks, and the database decides which
+// workspace is theirs. A mapping whose person has left its workspace, or
+// whose workspace is gone, is replaced. Returns the developer's workspace,
+// which the caller uses instead of its own when they differ.
+export async function claimFreebuffInstantSetup(input: {
   organizationId: string;
   subject: string;
   userId: string;
-}): Promise<void> {
-  await getDatabase()
+}): Promise<{ organizationId: string; userId: string }> {
+  const database = getDatabase();
+  const [inserted] = await database
     .insert(freebuffInstantSetups)
     .values(input)
-    .onConflictDoUpdate({
-      set: { organizationId: input.organizationId, updatedAt: new Date(), userId: input.userId },
-      target: freebuffInstantSetups.subject,
-    });
+    .onConflictDoNothing({ target: freebuffInstantSetups.subject })
+    .returning({ organizationId: freebuffInstantSetups.organizationId });
+  if (inserted) return { organizationId: input.organizationId, userId: input.userId };
+  const current = await findFreebuffInstantSetup(input.subject);
+  if (current) return current;
+  await database
+    .update(freebuffInstantSetups)
+    .set({ organizationId: input.organizationId, updatedAt: new Date(), userId: input.userId })
+    .where(eq(freebuffInstantSetups.subject, input.subject));
+  return { organizationId: input.organizationId, userId: input.userId };
 }

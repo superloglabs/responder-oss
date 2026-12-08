@@ -117,6 +117,15 @@ describe("telemetry billing", () => {
     });
   });
 
+  it("stops accepting telemetry when the cardless trial ends, whatever the cache holds", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-15T11:59:30.000Z") });
+    mocks.cardlessEnd.mockResolvedValue(new Date("2026-12-15T12:00:00.000Z"));
+    expect(await telemetryIngestAllowed(organizationId)).toBe(true);
+
+    vi.setSystemTime(new Date("2026-12-15T12:00:01.000Z"));
+    expect(await telemetryIngestAllowed(organizationId)).toBe(false);
+  });
+
   it("reports the plan rather than the cardless trial once a card is added", async () => {
     mocks.cardlessEnd.mockResolvedValue(new Date("2026-12-15T12:00:00.000Z"));
     mocks.getOrCreate.mockResolvedValue(customer([{ planId: "telemetry_payg", status: "active", trialEndsAt }]));
@@ -223,7 +232,7 @@ describe("telemetry usage reports", () => {
     return {
       claim: vi.fn().mockResolvedValueOnce(reports).mockResolvedValue([]),
       complete: vi.fn(async () => undefined),
-      hasPlan: vi.fn(async () => true),
+      planStart: vi.fn(async (): Promise<number | null> => 0),
       now: () => new Date("2026-12-04T12:00:00.000Z"),
       release: vi.fn(async () => undefined),
       track,
@@ -273,13 +282,27 @@ describe("telemetry usage reports", () => {
 
   it("marks usage sent without a plan as reported without billing it", async () => {
     const deps = dependencies([report("row-1", 0, 1_000), report("row-2", 0, 2_000)]);
-    deps.hasPlan.mockResolvedValue(false);
+    deps.planStart.mockResolvedValue(null);
 
     expect(await reportTelemetryUsage(deps)).toEqual({ failed: 0, reported: 2 });
     expect(deps.track).not.toHaveBeenCalled();
     expect(deps.complete).toHaveBeenCalledWith("row-1", 1_000);
     // One lookup per workspace per run.
-    expect(deps.hasPlan).toHaveBeenCalledTimes(1);
+    expect(deps.planStart).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't bill usage from before the plan started, reported after it", async () => {
+    // The report's hour is 09:00 to 10:00; the plan started at 10:30.
+    const deps = dependencies([report("row-1", 0, 1_000)]);
+    deps.planStart.mockResolvedValue(Date.parse("2026-12-04T10:30:00.000Z"));
+    expect(await reportTelemetryUsage(deps)).toEqual({ failed: 0, reported: 1 });
+    expect(deps.track).not.toHaveBeenCalled();
+
+    // A plan that started during the hour bills it.
+    const during = dependencies([report("row-1", 0, 1_000)]);
+    during.planStart.mockResolvedValue(Date.parse("2026-12-04T09:30:00.000Z"));
+    await reportTelemetryUsage(during);
+    expect(during.track).toHaveBeenCalled();
   });
 
   it("does nothing with billing off", async () => {

@@ -84,7 +84,7 @@ describe("verifyFreebuffAssertion", () => {
     ["wrong_audience", token({ aud: "https://superlog.example/other" })],
     ["wrong_issuer", token({ iss: "https://evil.example/oidc" })],
     ["expired", token({ exp: nowSeconds })],
-    ["lifetime_too_long", token({ exp: nowSeconds + 3600 })],
+    ["lifetime_too_long", token({ exp: nowSeconds + 7 * 60 })],
     ["wrong_purpose", token({ freebuff_purpose: "sign_in" })],
     ["email_not_verified", token({ email_verified: "true" })],
     ["invalid_email", token({ email: "not-an-email" })],

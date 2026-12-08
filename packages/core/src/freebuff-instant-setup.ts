@@ -10,11 +10,11 @@ export const FREEBUFF_JWKS_URL = "https://freebuff.com/oidc/jwks";
 export const FREEBUFF_ASSERTION_TYPE = "freebuff-instant-setup+jwt";
 export const FREEBUFF_INSTANT_SETUP_PATH = "/api/freebuff/instant-setup";
 
-// Freebuff's assertions live 5 minutes. One that claims to live longer is
-// refused, so the record of used ids stays small.
-const maximumLifetimeSeconds = 10 * 60;
-// Clock difference allowed for when the assertion says it was issued.
-const issuedAtSkewSeconds = 60;
+// Clock difference allowed between Freebuff and Superlog.
+const clockSkewSeconds = 60;
+// Freebuff's assertions live 5 minutes. One that claims to live longer, past
+// the clock difference, is refused, so the record of used ids stays small.
+const maximumLifetimeSeconds = 5 * 60 + clockSkewSeconds;
 const maximumClaimLength = 320;
 const keysTtlMs = 10 * 60_000;
 // An unknown key id refetches the keys at most this often.
@@ -164,7 +164,7 @@ export async function verifyFreebuffAssertion(
   if (typeof exp !== "number" || !Number.isFinite(exp)) throw new FreebuffAssertionError("missing_expiry");
   if (exp <= now) throw new FreebuffAssertionError("expired");
   if (exp - now > maximumLifetimeSeconds) throw new FreebuffAssertionError("lifetime_too_long");
-  if (typeof iat === "number" && iat > now + issuedAtSkewSeconds) throw new FreebuffAssertionError("issued_in_future");
+  if (typeof iat === "number" && iat > now + clockSkewSeconds) throw new FreebuffAssertionError("issued_in_future");
   if (claims.freebuff_purpose !== "instant_setup") throw new FreebuffAssertionError("wrong_purpose");
   if (claims.email_verified !== true) throw new FreebuffAssertionError("email_not_verified");
   const email = claimText(claims.email, "missing_email").trim().toLowerCase();

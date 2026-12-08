@@ -116,6 +116,8 @@
 .sheetAlert__action:hover { background: #ffffff3d; }
 .sheetAlert__action:disabled { cursor: default; opacity: .8; }
 .sheetAlert__note { color: #ffffffcc; }
+/* On phones the navigation bar sticks to the top instead. */
+@media (max-width: 600px) { .sheetAlert { position: static; } }
 .issuesPage { display: flex; flex-direction: column; gap: 32px; min-width: 0; }
 .issuesHeading { display: flex; align-items: center; justify-content: space-between; min-height: 20px; padding: 0 8px; }
 .issuesHeading h1 { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--issues-muted); }
