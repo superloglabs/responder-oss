@@ -4,6 +4,7 @@ import { Button } from "../design-system";
 import {
   canTurnOnSignal,
   fetchSignalBilling,
+  findingsDestinationText,
   openSignalBillingPortal,
   shortDate,
   startSignalCheckout,
@@ -237,11 +238,11 @@ function PlanStatus({ billing, settings, destinationChosen }: {
   }
   if (!canTurnOnSignal(billing)) {
     if (settings.enabled) lines.push("Signal has no plan, so it does not investigate. Choose a plan or turn Signal off.");
-    else if (!destinationChosen) lines.push("Choose a Slack channel or add a Discord webhook before choosing a plan.");
+    else if (!destinationChosen) lines.push("Choose where findings go before choosing a plan.");
   } else if (settings.enabled) {
-    lines.push(`Signal is on. It posts findings to ${settings.slack && settings.discord.connected ? "Slack and Discord" : settings.slack ? "Slack" : "Discord"} as it finds them.`);
+    lines.push(`Signal is on. New findings go to ${findingsDestinationText(settings)}.`);
   } else {
-    lines.push(destinationChosen ? "Signal will post findings to the channel you chose." : "Choose a Slack channel or add a Discord webhook before turning Signal on.");
+    lines.push(destinationChosen ? `New findings will go to ${findingsDestinationText(settings)}.` : "Choose where findings go before turning Signal on.");
   }
   if (lines.length === 0) return null;
   return <p className="signalNote">{lines.join(" ")}</p>;

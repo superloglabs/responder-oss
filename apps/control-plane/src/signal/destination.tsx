@@ -9,8 +9,8 @@ import { slackChannels, type SourceActions } from "./setup-data";
 import { ChannelSelect } from "./setup-shared";
 import { SettingsRow, SignalLogo } from "./shared";
 
-// Setup's question of where findings go: Slack or Discord, one at a time.
-// The chosen option opens its own setup; the other stays one line.
+// Setup's question of where findings go: Slack, Discord, or email, one at a
+// time. The chosen option opens its own setup; the others stay one line.
 export function FindingsDestinationPicker({ choice, onChoose, actions, options, onOptions, draft, onDraft, onDiscordSaved, slackFailure }: {
   choice: FindingsDestination | null;
   onChoose: (choice: FindingsDestination) => void;
@@ -36,6 +36,13 @@ export function FindingsDestinationPicker({ choice, onChoose, actions, options, 
         <DiscordWebhook label="Webhook" connected={draft.discord.connected} delivery={draft.delivery}
           connectedDescription="We posted a test message to the channel. Findings go there from now on."
           onSaved={onDiscordSaved} />
+      </div>
+    </Option>
+    <Option provider="email" name="Email" selected={choice === "email"} onSelect={() => onChoose("email")}
+      description="Email each finding to the workspace's owners and admins. No Slack or Discord needed.">
+      <div className="signalDestination__details">
+        <SettingsRow label="Recipients"
+          description="Owners and admins of this workspace. Each email has a link to stop them. You can add Slack or Discord later in Setup › Notifications." />
       </div>
     </Option>
   </div>;

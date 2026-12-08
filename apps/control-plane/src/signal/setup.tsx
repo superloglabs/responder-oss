@@ -84,6 +84,8 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
   const actions = sourceActions({ integrations, otelServices: otel.count, listPath: returnTo, navigate });
   const index = steps.indexOf(step);
   const go = (target: Step) => navigate(`/signal/setup/${target}`);
+  // Skipping GitHub skips choosing repositories too, so Back skips it.
+  const previous = step === "slack" && !actions.connected("github") ? "code" : steps[index - 1];
 
   async function save(next: SignalSettings, then?: Step | "findings") {
     setSaving(true);
@@ -100,11 +102,11 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
     }
   }
 
-  // Findings go to the one destination chosen: choosing Slack removes a
-  // Discord webhook saved earlier in this step, and choosing Discord drops
-  // the Slack channel.
+  // Findings go to the one destination chosen: choosing Slack or email
+  // removes a Discord webhook saved earlier in this step, and choosing
+  // Discord or email drops the Slack channel.
   async function continueFromDestination() {
-    if (destination === "slack" && draft.discord.connected) {
+    if (destination !== "discord" && draft.discord.connected) {
       setSaving(true);
       try {
         setSettings(await saveDiscordWebhook(null), true);
@@ -114,7 +116,12 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
         return;
       }
     }
-    await save({ ...draft, slack: destination === "slack" ? draft.slack : null, discord: { connected: destination === "discord" } }, "context");
+    await save({
+      ...draft,
+      slack: destination === "slack" ? draft.slack : null,
+      discord: { connected: destination === "discord" },
+      email: destination === "email",
+    }, "context");
   }
 
   // A provider's own site sends people back here with the outcome.
@@ -177,7 +184,7 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
       onTurnOff={() => save({ ...draft, enabled: false })} />}
 
     {step !== "plan" && <footer className={`signalSetupActions${step === "code" ? " signalSetupActions--inline" : ""}`}>
-      {index > 0 ? <Button onClick={() => go(steps[index - 1]!)}>Back</Button> : <span />}
+      {previous ? <Button onClick={() => go(previous)}>Back</Button> : <span />}
       {step === "code" && !actions.connected("github")
         // Without GitHub, Signal explains problems from telemetry alone.
         ? <div className="signalSetupChoice">

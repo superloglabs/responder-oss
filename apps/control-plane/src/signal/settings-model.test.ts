@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findingsDestinationChosen, settingsBody, withSettingsDefaults } from "./model";
+import { findingsDestinationChosen, findingsDestinationText, settingsBody, withSettingsDefaults } from "./model";
 import { capOptions, maxSkippedServices, skippedServiceError } from "./settings-model";
 
 describe("Signal settings", () => {
@@ -28,20 +28,25 @@ describe("Signal settings", () => {
     const settings = withSettingsDefaults({ enabled: true, setupComplete: true, slack: null, repositoryIds: ["r"] });
     expect(settings).toMatchObject({
       minimumSeverity: "SEV-3", dailyInvestigationCap: null, dismissalCooldownHours: 24, skippedServices: [], notes: "",
-      slackScan: { enabled: false, channels: [] }, retentionDays: null, replicas: { connected: false }, discord: { connected: false }, jira: null,
+      slackScan: { enabled: false, channels: [] }, retentionDays: null, replicas: { connected: false }, discord: { connected: false }, email: false, jira: null,
       codingAgents: { agents: ["claude", "codex"], claudeSurface: "terminal" },
       limits: { dailyInvestigationCap: 50 },
     });
     expect(Object.keys(settingsBody(settings)).sort()).toEqual([
-      "codingAgents", "dailyInvestigationCap", "dismissalCooldownHours", "enabled", "jira", "minimumSeverity", "notes", "repositoryIds", "retentionDays", "skippedServices", "slack", "slackScan",
+      "codingAgents", "dailyInvestigationCap", "dismissalCooldownHours", "email", "enabled", "jira", "minimumSeverity", "notes", "repositoryIds", "retentionDays", "skippedServices", "slack", "slackScan",
     ]);
   });
 
-  it("lets findings go to a Slack channel, a Discord webhook, or both", () => {
+  it("lets findings go to a Slack channel, a Discord webhook, email, or more than one", () => {
     const slack = { integrationAccountId: "a", channelId: "C1" };
-    expect(findingsDestinationChosen({ slack: null, discord: { connected: false } })).toBe(false);
-    expect(findingsDestinationChosen({ slack, discord: { connected: false } })).toBe(true);
-    expect(findingsDestinationChosen({ slack: null, discord: { connected: true } })).toBe(true);
-    expect(findingsDestinationChosen({ slack, discord: { connected: true } })).toBe(true);
+    const none = { slack: null, discord: { connected: false }, email: false };
+    expect(findingsDestinationChosen(none)).toBe(false);
+    expect(findingsDestinationChosen({ ...none, slack })).toBe(true);
+    expect(findingsDestinationChosen({ ...none, discord: { connected: true } })).toBe(true);
+    expect(findingsDestinationChosen({ ...none, email: true })).toBe(true);
+    expect(findingsDestinationText({ ...none, slack, discord: { connected: true } })).toBe("Slack and Discord");
+    expect(findingsDestinationText({ ...none, email: true })).toBe("owners and admins by email");
+    expect(findingsDestinationText({ ...none, slack, email: true })).toBe("Slack, and to owners and admins by email");
+    expect(findingsDestinationText(none)).toBe("");
   });
 });
