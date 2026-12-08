@@ -245,9 +245,13 @@ Short-lived scripts and serverless handlers: call \`await sdk.shutdown()\` (or f
     case "nextjs":
       return `# Next.js (server)
 
-Use @vercel/otel from instrumentation.ts at the project root (or in src/). Next.js calls register() in each server runtime. Also set up the browser side with the browser stack.
+Use @vercel/otel from instrumentation.ts, in src/ when the app has a src/ directory and at the project root otherwise; Next.js ignores the file in the other place without an error. Next.js calls register() in each server runtime. Also set up the browser side with the browser stack.
 
-Packages: @vercel/otel, @opentelemetry/api, @opentelemetry/api-logs, @opentelemetry/sdk-logs, @opentelemetry/sdk-metrics, @opentelemetry/exporter-logs-otlp-proto, @opentelemetry/exporter-metrics-otlp-proto.
+@vercel/otel 2.x supports OpenTelemetry API 1.9 with the 0.2xx logs and 2.x metrics packages. The latest releases (API 1.10, logs 3.x, exporters 0.3xx) are outside that range, and an unpinned install fails with ERESOLVE. Install with these ranges:
+
+\`\`\`sh
+npm install @vercel/otel@^2 @opentelemetry/api@~1.9 @opentelemetry/api-logs@^0.223 @opentelemetry/sdk-logs@^0.223 @opentelemetry/sdk-metrics@^2 @opentelemetry/exporter-logs-otlp-proto@^0.223 @opentelemetry/exporter-metrics-otlp-proto@^0.223
+\`\`\`
 
 \`\`\`ts
 // instrumentation.ts
@@ -276,7 +280,9 @@ export function register() {
 - Don't replace registerOTel with a NodeSDK bootstrap; it breaks the bundling Next.js does for each runtime. Don't guard it behind NEXT_RUNTIME.
 - On Vercel, set the three OTEL_EXPORTER_OTLP_* variables in the project's environment variables for Production and Preview.
 
-Logs: console.* is not exported. Use pino with @opentelemetry/instrumentation-pino passed in \`instrumentations\`, or emit records with \`logs.getLogger("storefront").emit({ severityNumber, severityText, body, attributes })\` from @opentelemetry/api-logs where errors are handled. Records emitted inside a request carry its trace ID.
+Logs: console.* is not exported. Use pino with @opentelemetry/instrumentation-pino@~0.69 (0.70 and later need API 1.10) passed as \`instrumentations: ["auto", new PinoInstrumentation()]\`, or emit records with \`logs.getLogger("storefront").emit({ severityNumber, severityText, body, attributes })\` from @opentelemetry/api-logs where errors are handled. Records emitted inside a request carry its trace ID.
+
+Errors: Next.js catches what route handlers, pages, and server actions throw, so the app has no catch block for them. Export \`onRequestError\` from instrumentation.ts and emit an ERROR record there with the route (\`context.routePath\`). @vercel/otel registers its own bundled logs SDK, which ignores the \`exception\` field of emit(); set exception.type, exception.message, and exception.stacktrace as attributes instead.
 
 Route handlers and server actions: add spans with \`trace.getTracer("storefront").startActiveSpan(...)\` only for work that the automatic spans don't show.`;
 
