@@ -28,6 +28,7 @@
     "consent:generate": "tsx apps/control-plane/scripts/generate-consent-schema.mjs",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
+    "freebuff:test-setup": "node scripts/freebuff-test-setup.mjs",
     "legacy-redirect:import": "tsx scripts/import-legacy-account-redirects.ts",
     "dev": "pnpm --filter @responder/control-plane dev",
     "dev:worker": "bash scripts/local-worker.sh",

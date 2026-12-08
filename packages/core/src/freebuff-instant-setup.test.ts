@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createFreebuffKeyStore,
   FreebuffAssertionError,
+  freebuffTestKeyFromEnvironment,
   verifyFreebuffAssertion,
+  type FreebuffTestKey,
 } from "./freebuff-instant-setup.js";
 
 const audience = "https://superlog.example/api/freebuff/instant-setup";
@@ -77,6 +79,7 @@ describe("verifyFreebuffAssertion", () => {
       jti: "jti-1",
       proposalId: "proposal-1",
       subject: "subject-1",
+      test: false,
     });
   });
 
@@ -135,5 +138,75 @@ describe("createFreebuffKeyStore", () => {
     const body = jwks([{ key: signing.publicKey, kid: "key-1" }]);
     body.keys[0] = { ...body.keys[0], use: "enc" } as (typeof body.keys)[number];
     expect(await store(keyFetch(body)).key("key-1")).toBeNull();
+  });
+});
+
+describe("verifyFreebuffAssertion with the test key", () => {
+  const testSigning = keyPair();
+  const testKey: FreebuffTestKey = { emailDomains: ["superlog.example"], key: testSigning.publicKey, kid: "superlog-test-1" };
+
+  function testToken(claims: Record<string, unknown> = {}, key = testSigning.privateKey) {
+    return token(
+      { email: "ops+fb1@superlog.example", iss: "https://superlog.sh/freebuff-instant-setup-test", sub: "superlog-test:run-1", ...claims },
+      { header: { kid: "superlog-test-1" }, key },
+    );
+  }
+
+  it("accepts a test assertion for an allowed domain without fetching Freebuff's keys", async () => {
+    const fetchKeys = keyFetch(jwks([]));
+    await expect(verifyFreebuffAssertion(testToken(), { audience, keys: store(fetchKeys), now, testKey })).resolves.toMatchObject({
+      email: "ops+fb1@superlog.example",
+      subject: "superlog-test:run-1",
+      test: true,
+    });
+    expect(fetchKeys).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["test_email_not_allowed", testToken({ email: "dev@example.com" })],
+    ["test_email_not_allowed", testToken({ email: "dev@evil.superlog.example" })],
+    ["test_subject_invalid", testToken({ sub: "subject-1" })],
+    ["wrong_issuer", testToken({ iss: "https://freebuff.com/oidc" })],
+    ["bad_signature", testToken({}, signing.privateKey)],
+    ["wrong_audience", testToken({ aud: "https://superlog.example/other" })],
+    ["expired", testToken({ exp: nowSeconds })],
+  ])("refuses %s", async (code, assertion) => {
+    expect(await refusal(verifyFreebuffAssertion(assertion, { audience, keys: store(), now, testKey }))).toBe(code);
+  });
+
+  it("refuses a test assertion when no test key is configured", async () => {
+    expect(await refusal(verifyFreebuffAssertion(testToken(), { audience, keys: store(), now }))).toBe("unknown_key");
+  });
+
+  it("refuses the test issuer on a Freebuff key", async () => {
+    const assertion = token({ iss: "https://superlog.sh/freebuff-instant-setup-test", sub: "superlog-test:run-1" });
+    expect(await refusal(verifyFreebuffAssertion(assertion, { audience, keys: store(), now, testKey }))).toBe("wrong_issuer");
+  });
+});
+
+describe("freebuffTestKeyFromEnvironment", () => {
+  const publicJwk = JSON.stringify({ ...signing.publicKey.export({ format: "jwk" }), kid: "superlog-test-1" });
+
+  it("reads the key and lowercased domains", () => {
+    const key = freebuffTestKeyFromEnvironment({
+      FREEBUFF_TEST_EMAIL_DOMAINS: " Superlog.example, other.example ",
+      FREEBUFF_TEST_PUBLIC_KEY: publicJwk,
+    });
+    expect(key).toMatchObject({ emailDomains: ["superlog.example", "other.example"], kid: "superlog-test-1" });
+  });
+
+  it("is off unless both settings are present", () => {
+    expect(freebuffTestKeyFromEnvironment({ FREEBUFF_TEST_PUBLIC_KEY: publicJwk })).toBeNull();
+    expect(freebuffTestKeyFromEnvironment({ FREEBUFF_TEST_EMAIL_DOMAINS: "superlog.example" })).toBeNull();
+  });
+
+  it("refuses a private key or a key without a kid", () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const privateJwk = JSON.stringify({ ...signing.privateKey.export({ format: "jwk" }), kid: "superlog-test-1" });
+    const noKid = JSON.stringify(signing.publicKey.export({ format: "jwk" }));
+    for (const value of [privateJwk, noKid, "not json"]) {
+      expect(freebuffTestKeyFromEnvironment({ FREEBUFF_TEST_EMAIL_DOMAINS: "superlog.example", FREEBUFF_TEST_PUBLIC_KEY: value })).toBeNull();
+    }
+    vi.restoreAllMocks();
   });
 });
