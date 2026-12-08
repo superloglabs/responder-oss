@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { IconAlertCircle, IconEye, IconEyeOff } from "@tabler/icons-react";
-import { Button } from "../design-system";
+import { Button, Switch } from "../design-system";
 import {
   fetchJiraIssueTypes,
   fetchJiraProjects,
@@ -49,6 +49,17 @@ export function SettingsNotifications({ data, save, saved, setSettings, status }
           connectedDescription="Findings are posted to your Discord channel. Feedback, Jira, and coding agents are on each finding's page."
           // Only the webhook fields change, so changes still saving are kept.
           onSaved={(next) => saved({ discord: next.discord, delivery: next.delivery })} />
+      </div>
+    </SettingsGroup>
+    <SettingsGroup title="Email">
+      <div className="signalSettingsCard signalSettingsCard--rows">
+        <SettingsRow label="Email every finding"
+          description={settings.email
+            ? "Findings Signal posts are emailed to this workspace's members."
+            : "Owners and admins get SEV-1 and SEV-2 findings by email. Turn this on to email every posted finding to every member."}>
+          <Switch className="signalSwitch" aria-label="Email every finding" checked={settings.email}
+            label={settings.email ? "On" : "Off"} onCheckedChange={(email) => save({ email })} />
+        </SettingsRow>
       </div>
     </SettingsGroup>
     {actions.summary("jira") && <JiraSettings actions={actions} value={settings.jira} save={save} />}

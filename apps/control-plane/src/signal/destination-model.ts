@@ -1,11 +1,12 @@
 import type { SignalDeliveryProblem, SignalSettings } from "./model";
 
-export type FindingsDestination = "slack" | "discord";
+export type FindingsDestination = "slack" | "discord" | "email";
 
 // The destination a workspace starts setup with: the one it already has.
-export function initialDestination(settings: Pick<SignalSettings, "slack" | "discord">): FindingsDestination | null {
+export function initialDestination(settings: Pick<SignalSettings, "slack" | "discord" | "email">): FindingsDestination | null {
   if (settings.slack) return "slack";
   if (settings.discord.connected) return "discord";
+  if (settings.email) return "email";
   return null;
 }
 
@@ -20,7 +21,9 @@ export function destinationBlocker(
     return settings.slack ? null : "Choose a findings channel to continue.";
   }
   if (choice === "discord") return settings.discord.connected ? null : "Connect Discord to continue.";
-  return "Choose Slack or Discord to continue.";
+  // Email needs nothing set up: members already have addresses.
+  if (choice === "email") return null;
+  return "Choose Slack, Discord, or email to continue.";
 }
 
 // What Slack's sign-in sent back, in words.

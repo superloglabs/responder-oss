@@ -172,6 +172,8 @@ export interface SignalSettings {
   // and to the Slack channel when one is chosen too. The URL itself is
   // never sent back.
   discord: { connected: boolean };
+  // Whether every posted finding is emailed to the workspace's members.
+  email: boolean;
   // Why Slack or Discord refuses Signal's posts, or null while posts go
   // through. Findings waiting to be posted expire a day after they were made.
   delivery: SignalDeliveryProblem | null;
@@ -291,6 +293,7 @@ export function withSettingsDefaults(settings: Partial<SignalSettings> & Pick<Si
     codingAgents: settings.codingAgents ?? { agents: ["claude", "codex"], claudeSurface: "terminal" },
     replicas: settings.replicas ?? { connected: false },
     discord: settings.discord ?? { connected: false },
+    email: settings.email ?? false,
     delivery: settings.delivery ?? null,
     limits: settings.limits ?? { dailyInvestigationCap: 50 },
   };
@@ -301,6 +304,7 @@ export function settingsBody(settings: SignalSettings) {
   return {
     enabled: settings.enabled,
     slack: settings.slack,
+    email: settings.email,
     repositoryIds: settings.repositoryIds,
     minimumSeverity: settings.minimumSeverity,
     dailyInvestigationCap: settings.dailyInvestigationCap,
@@ -389,9 +393,18 @@ export async function saveDiscordWebhook(webhookUrl: string | null) {
   return withSettingsDefaults(body as SignalSettings);
 }
 
-// Where findings are posted: a Slack channel, a Discord webhook, or both.
-export function findingsDestinationChosen(settings: Pick<SignalSettings, "slack" | "discord">) {
-  return Boolean(settings.slack) || settings.discord.connected;
+// Where findings go: a Slack channel, a Discord webhook, email, or more
+// than one.
+export function findingsDestinationChosen(settings: Pick<SignalSettings, "slack" | "discord" | "email">) {
+  return Boolean(settings.slack) || settings.discord.connected || settings.email;
+}
+
+// Where findings go, in words: "Slack", "Slack and Discord", or "workspace
+// members by email". Empty when nothing is chosen.
+export function findingsDestinationText(settings: Pick<SignalSettings, "slack" | "discord" | "email">) {
+  const channels = [settings.slack ? "Slack" : null, settings.discord.connected ? "Discord" : null].filter(Boolean).join(" and ");
+  const email = settings.email ? "workspace members by email" : "";
+  return [channels, email].filter(Boolean).join(" and to ");
 }
 
 export function fetchSignalBilling() {

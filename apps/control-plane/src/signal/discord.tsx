@@ -20,12 +20,14 @@ export function RowError({ children }: { children: ReactNode }) {
 // The Discord webhook of a workspace: a form for its URL while none is
 // saved, and its status with Replace URL and Remove once one is. Saving
 // posts a test message, so a wrong URL is caught here.
-export function DiscordWebhook({ label, connected, delivery, connectedDescription, onSaved }: {
+export function DiscordWebhook({ label, connected, delivery, connectedDescription, onSaved, onBusy }: {
   label: string;
   connected: boolean;
   delivery: SignalDeliveryProblem | null;
   connectedDescription: string;
   onSaved: (settings: SignalSettings) => void;
+  // Hears when a save or removal starts and ends.
+  onBusy?: (busy: boolean) => void;
 }) {
   const [url, setUrl] = useState("");
   const [show, setShow] = useState(false);
@@ -44,7 +46,8 @@ export function DiscordWebhook({ label, connected, delivery, connectedDescriptio
         return;
       }
     }
-    const setBusy = webhookUrl === null ? setRemoving : setChecking;
+    const setState = webhookUrl === null ? setRemoving : setChecking;
+    const setBusy = (busy: boolean) => { setState(busy); onBusy?.(busy); };
     setBusy(true);
     try {
       onSaved(await saveDiscordWebhook(webhookUrl));

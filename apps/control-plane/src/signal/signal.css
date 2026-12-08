@@ -510,7 +510,7 @@
   .signalSourceRow__more { padding: 0 12px 16px; }
 }
 
-/* Where findings go: Slack or Discord, one option open at a time. */
+/* Where findings go: Slack, Discord, or email, one option open at a time. */
 .signalDestinations { border: .5px solid #00000014; border-radius: 6px; overflow: hidden; background: #fafafa; }
 .signalDestination + .signalDestination { border-top: .5px solid #00000014; }
 .signalDestination--selected { background: #fff; }
