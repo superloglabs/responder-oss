@@ -39,12 +39,7 @@ export function FindingsDestinationPicker({ choice, onChoose, actions, options, 
       </div>
     </Option>
     <Option provider="email" name="Email" selected={choice === "email"} onSelect={() => onChoose("email")}
-      description="Email each finding to the workspace's owners and admins. No Slack or Discord needed.">
-      <div className="signalDestination__details">
-        <SettingsRow label="Recipients"
-          description="Owners and admins of this workspace. Each email has a link to stop them. You can add Slack or Discord later in Setup › Notifications." />
-      </div>
-    </Option>
+      description="Send the findings by email to workspace members" />
   </div>;
 }
 
@@ -54,7 +49,7 @@ function Option({ provider, name, description, selected, onSelect, children }: {
   description: string;
   selected: boolean;
   onSelect: () => void;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   return <div className={`signalDestination${selected ? " signalDestination--selected" : ""}`}>
     <label className="signalDestination__option">
@@ -64,7 +59,7 @@ function Option({ provider, name, description, selected, onSelect, children }: {
       <span className="signalLogoSlot"><SignalLogo provider={provider} /></span>
       <span className="signalDestination__label"><strong>{name}</strong><span id={`signal-destination-${provider}`}>{description}</span></span>
     </label>
-    <div hidden={!selected}>{children}</div>
+    {children && <div hidden={!selected}>{children}</div>}
   </div>;
 }
 
