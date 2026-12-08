@@ -73,6 +73,7 @@ function dependencies(overrides: Partial<FreebuffInstantSetupDependencies> = {})
     rememberOrganization: vi.fn(async () => undefined),
     sendWelcome: vi.fn(async () => undefined),
     startCardlessTrial: vi.fn(async () => undefined),
+    testKey: () => null,
     ...overrides,
   } as FreebuffInstantSetupDependencies;
 }
@@ -256,6 +257,37 @@ describe("Freebuff instant setup", () => {
     expect(deps.sendWelcome).toHaveBeenCalledWith(expect.objectContaining({ newAccount: true }));
     // The other setup records the sign-up.
     expect(deps.recordSignup).not.toHaveBeenCalled();
+  });
+
+  it("sets up a test assertion like a real one, without reporting the sign-up", async () => {
+    const testSigning = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const header = encode({ alg: "RS256", kid: "superlog-test-1", typ: "freebuff-instant-setup+jwt" });
+    const payload = encode({
+      aud: audience,
+      email: "ops+fb1@superlog.example",
+      email_verified: true,
+      exp: now / 1000 + 300,
+      freebuff_purpose: "instant_setup",
+      iss: "https://superlog.sh/freebuff-instant-setup-test",
+      jti: "jti-test",
+      sub: "superlog-test:run-1",
+    });
+    const signature = sign("RSA-SHA256", Buffer.from(`${header}.${payload}`), testSigning.privateKey).toString("base64url");
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    const deps = dependencies({
+      testKey: () => ({ emailDomains: ["superlog.example"], key: testSigning.publicKey, kid: "superlog-test-1" }),
+    });
+
+    const response = await post(deps, { assertion: `${header}.${payload}.${signature}`, bfcid: "bfc_test" });
+
+    expect(response.status).toBe(200);
+    expect((await response.json() as { account: string }).account).toBe("created");
+    expect(deps.claimSetup).toHaveBeenCalledWith(expect.objectContaining({ subject: "superlog-test:run-1" }));
+    expect(deps.startCardlessTrial).toHaveBeenCalled();
+    expect(deps.sendWelcome).toHaveBeenCalledWith(expect.objectContaining({ email: "ops+fb1@superlog.example" }));
+    expect(deps.recordSignup).not.toHaveBeenCalled();
+    expect(info.mock.calls.map(([line]) => JSON.parse(String(line))))
+      .toContainEqual(expect.objectContaining({ event: "freebuff_instant_setup_completed", test: true }));
   });
 
   it("answers even when the welcome email fails", async () => {

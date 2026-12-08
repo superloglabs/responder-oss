@@ -17,9 +17,11 @@ import {
   createFreebuffKeyStore,
   FREEBUFF_INSTANT_SETUP_PATH,
   FreebuffAssertionError,
+  freebuffTestKeyFromEnvironment,
   verifyFreebuffAssertion,
   type FreebuffAssertion,
   type FreebuffKeyStore,
+  type FreebuffTestKey,
 } from "@responder/core/freebuff-instant-setup";
 import { createSignInLink, getAuth, recordServerSignup } from "./auth.js";
 import { freebuffWelcomeEmailBody } from "./email.js";
@@ -43,6 +45,10 @@ import { mcpSignupCapabilities } from "./mcp-signup-routes.js";
 //
 // The workspace is billed per GB like an MCP sign-up's, and ingest accepts
 // its telemetry for 7 days before a card is added.
+//
+// Superlog can also sign test assertions with its own key, for allowed email
+// domains only (see FREEBUFF_TEST_ISSUER). They go through the same setup,
+// but the sign-up is not reported to analytics or to Freebuff.
 
 export const freebuffApiKeyName = "Freebuff instant setup";
 export const freebuffApiKeyLifetimeSeconds = 24 * 60 * 60;
@@ -74,6 +80,7 @@ export type FreebuffInstantSetupDependencies = {
   rememberOrganization: (userId: string, organizationId: string) => Promise<void>;
   sendWelcome: (input: { email: string; newAccount: boolean; workspaceName: string }) => Promise<void>;
   startCardlessTrial: typeof startTelemetryCardlessTrial;
+  testKey: () => FreebuffTestKey | null;
 };
 
 function account(user: {
@@ -99,6 +106,8 @@ function account(user: {
 export function freebuffInstantSetupUrl(environment: NodeJS.ProcessEnv = process.env): string {
   return environment.FREEBUFF_INSTANT_SETUP_URL?.trim() || `${cellOrigin()}${FREEBUFF_INSTANT_SETUP_PATH}`;
 }
+
+let environmentTestKey: { value: FreebuffTestKey | null } | null = null;
 
 const defaultDependencies: FreebuffInstantSetupDependencies = {
   audience: () => freebuffInstantSetupUrl(),
@@ -142,6 +151,10 @@ const defaultDependencies: FreebuffInstantSetupDependencies = {
     });
   },
   startCardlessTrial: startTelemetryCardlessTrial,
+  testKey() {
+    environmentTestKey ??= { value: freebuffTestKeyFromEnvironment() };
+    return environmentTestKey.value;
+  },
 };
 
 // The part of the email before the @, as a display name of at least two
@@ -203,7 +216,7 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
       }
       newAccount = true;
     }
-    if (accountCreated) {
+    if (accountCreated && !assertion.test) {
       // Recorded now, so a failure later in setup still counts the sign-up.
       // It does not hold up the answer and logs its own failures.
       void dependencies.recordSignup({
@@ -296,6 +309,7 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
         audience: dependencies.audience(),
         keys: dependencies.keys,
         now: dependencies.now(),
+        testKey: dependencies.testKey(),
       });
     } catch (error) {
       if (error instanceof FreebuffAssertionError) {
@@ -306,8 +320,9 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
       return context.json({ error: "keys_unavailable" }, 503);
     }
 
+    const test = assertion.test;
     if (!(await dependencies.claimAssertionId(assertion.jti, assertion.expiresAt))) {
-      log("freebuff_instant_setup_refused", { reason: "replayed" });
+      log("freebuff_instant_setup_refused", { reason: "replayed", test });
       return context.json({ error: "assertion_already_used" }, 409);
     }
 
@@ -315,11 +330,11 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
     try {
       outcome = await workspaceFor(assertion, clickId);
     } catch (error) {
-      logError("freebuff_instant_setup_failed", error);
+      logError("freebuff_instant_setup_failed", error, { test });
       return context.json({ error: "setup_failed" }, 500);
     }
     if (outcome.status === "refused") {
-      log("freebuff_instant_setup_refused", { reason: outcome.code });
+      log("freebuff_instant_setup_refused", { reason: outcome.code, test });
       return context.json({ error: outcome.code }, outcome.httpStatus);
     }
 
@@ -333,7 +348,7 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
         user: { email: user.email, id: user.id, name: user.name },
       }));
     } catch (error) {
-      logError("freebuff_instant_setup_key_failed", error, { organizationId });
+      logError("freebuff_instant_setup_key_failed", error, { organizationId, test });
       return context.json({ error: "setup_failed" }, 500);
     }
 
@@ -342,6 +357,7 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
       campaignId: assertion.campaignId,
       organizationId,
       proposalId: assertion.proposalId,
+      test,
       userId: user.id,
       workspaceCreated,
     });

@@ -10,6 +10,16 @@ export const FREEBUFF_JWKS_URL = "https://freebuff.com/oidc/jwks";
 export const FREEBUFF_ASSERTION_TYPE = "freebuff-instant-setup+jwt";
 export const FREEBUFF_INSTANT_SETUP_PATH = "/api/freebuff/instant-setup";
 
+// Superlog's own test assertions. Only Freebuff can sign a real one, so to
+// try instant setup in production Superlog signs with a key of its own. The
+// key is accepted only when FREEBUFF_TEST_PUBLIC_KEY and
+// FREEBUFF_TEST_EMAIL_DOMAINS are set, and only for emails at those domains.
+// Test assertions carry their own issuer and a subject with this prefix, and
+// a Freebuff assertion with this prefix is refused, so a test workspace and a
+// Freebuff developer's workspace never share a subject.
+export const FREEBUFF_TEST_ISSUER = "https://superlog.sh/freebuff-instant-setup-test";
+export const FREEBUFF_TEST_SUBJECT_PREFIX = "superlog-test:";
+
 // Clock difference allowed between Freebuff and Superlog.
 const clockSkewSeconds = 60;
 // Freebuff's assertions live 5 minutes. One that claims to live longer, past
@@ -30,6 +40,42 @@ export interface FreebuffAssertion {
   proposalId: string | null;
   // Stable per developer for Superlog, different for every other advertiser.
   subject: string;
+  // Signed with Superlog's test key, not by Freebuff.
+  test: boolean;
+}
+
+export interface FreebuffTestKey {
+  // Email domains test assertions may name, lowercased.
+  emailDomains: string[];
+  key: KeyObject;
+  kid: string;
+}
+
+/**
+ * The test key from FREEBUFF_TEST_PUBLIC_KEY (a public RSA JWK with a `kid`)
+ * and FREEBUFF_TEST_EMAIL_DOMAINS (comma-separated). Null, so test assertions
+ * are refused, unless both are set and the key parses.
+ */
+export function freebuffTestKeyFromEnvironment(environment: NodeJS.ProcessEnv = process.env): FreebuffTestKey | null {
+  const jwk = environment.FREEBUFF_TEST_PUBLIC_KEY?.trim();
+  const emailDomains = (environment.FREEBUFF_TEST_EMAIL_DOMAINS ?? "")
+    .split(",")
+    .map((domain) => domain.trim().toLowerCase())
+    .filter(Boolean);
+  if (!jwk || emailDomains.length === 0) return null;
+  try {
+    const parsed = JSON.parse(jwk) as Record<string, unknown>;
+    if (typeof parsed.kid !== "string" || !parsed.kid || parsed.kty !== "RSA" || "d" in parsed) {
+      throw new Error("FREEBUFF_TEST_PUBLIC_KEY must be a public RSA JWK with a kid");
+    }
+    return { emailDomains, key: createPublicKey({ format: "jwk", key: parsed } as JsonWebKeyInput), kid: parsed.kid };
+  } catch (error) {
+    console.error(JSON.stringify({
+      errorMessage: error instanceof Error ? error.message : String(error),
+      event: "freebuff_test_key_invalid",
+    }));
+    return null;
+  }
 }
 
 export class FreebuffAssertionError extends Error {
@@ -130,11 +176,14 @@ function optionalClaim(value: unknown): string | null {
  * Checks a Freebuff instant setup assertion: its RS256 signature against
  * Freebuff's published keys, then its type, issuer, audience, lifetime,
  * purpose, and verified email. `audience` is this endpoint's exact URL.
+ * With `testKey`, an assertion under its key id is checked against it instead
+ * and must also use the test issuer, the test subject prefix, and an allowed
+ * email domain.
  * Replays are not checked here; the caller records `jti` until `expiresAt`.
  */
 export async function verifyFreebuffAssertion(
   token: string,
-  options: { audience: string; keys: FreebuffKeyStore; now?: number },
+  options: { audience: string; keys: FreebuffKeyStore; now?: number; testKey?: FreebuffTestKey | null },
 ): Promise<FreebuffAssertion> {
   const now = Math.floor((options.now ?? Date.now()) / 1000);
   const parts = token.split(".");
@@ -146,7 +195,8 @@ export async function verifyFreebuffAssertion(
   if (header.alg !== "RS256") throw new FreebuffAssertionError("unsupported_algorithm");
   if (header.typ !== FREEBUFF_ASSERTION_TYPE) throw new FreebuffAssertionError("wrong_type");
   const kid = claimText(header.kid, "missing_key_id");
-  const key = await options.keys.key(kid);
+  const testKey = options.testKey && kid === options.testKey.kid ? options.testKey : null;
+  const key = testKey ? testKey.key : await options.keys.key(kid);
   if (!key) throw new FreebuffAssertionError("unknown_key");
   const signed = verify(
     "RSA-SHA256",
@@ -157,7 +207,7 @@ export async function verifyFreebuffAssertion(
   if (!signed) throw new FreebuffAssertionError("bad_signature");
 
   const claims = decodeJson(encodedPayload);
-  if (claims.iss !== FREEBUFF_ISSUER) throw new FreebuffAssertionError("wrong_issuer");
+  if (claims.iss !== (testKey ? FREEBUFF_TEST_ISSUER : FREEBUFF_ISSUER)) throw new FreebuffAssertionError("wrong_issuer");
   const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
   if (!audiences.includes(options.audience)) throw new FreebuffAssertionError("wrong_audience");
   const { exp, iat } = claims;
@@ -169,6 +219,15 @@ export async function verifyFreebuffAssertion(
   if (claims.email_verified !== true) throw new FreebuffAssertionError("email_not_verified");
   const email = claimText(claims.email, "missing_email").trim().toLowerCase();
   if (!emailPattern.test(email)) throw new FreebuffAssertionError("invalid_email");
+  const subject = claimText(claims.sub, "missing_subject");
+  if (testKey) {
+    if (!testKey.emailDomains.includes(email.slice(email.lastIndexOf("@") + 1))) {
+      throw new FreebuffAssertionError("test_email_not_allowed");
+    }
+    if (!subject.startsWith(FREEBUFF_TEST_SUBJECT_PREFIX)) throw new FreebuffAssertionError("test_subject_invalid");
+  } else if (subject.startsWith(FREEBUFF_TEST_SUBJECT_PREFIX)) {
+    throw new FreebuffAssertionError("reserved_subject");
+  }
 
   return {
     campaignId: optionalClaim(claims.freebuff_campaign_id),
@@ -176,6 +235,7 @@ export async function verifyFreebuffAssertion(
     expiresAt: new Date(exp * 1000),
     jti: claimText(claims.jti, "missing_jti"),
     proposalId: optionalClaim(claims.freebuff_proposal_id),
-    subject: claimText(claims.sub, "missing_subject"),
+    subject,
+    test: testKey !== null,
   };
 }
