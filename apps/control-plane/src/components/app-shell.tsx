@@ -51,6 +51,8 @@ interface AppShellProps {
     | "issues";
   // Content spans the panel instead of the centered column.
   wide?: boolean;
+  // A notice that forms the top edge of the sheet, such as paused telemetry.
+  sheetAlert?: ReactNode;
 }
 
 export function AppShell({
@@ -60,6 +62,7 @@ export function AppShell({
   density = "default",
   guest,
   redesigned = false,
+  sheetAlert,
   wide = false,
 }: AppShellProps) {
   const capabilities = useOrganizationCapabilities(!guest);
@@ -437,6 +440,7 @@ export function AppShell({
       </header>
       {workspace ? (
         <div className="workspaceSurface" inert={isSidebarOpen}>
+          {sheetAlert}
           <div className="mobileSidebarBar">
             <button
               aria-controls="workspace-sidebar"

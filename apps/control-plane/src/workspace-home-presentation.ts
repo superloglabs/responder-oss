@@ -199,3 +199,33 @@ export function planSummary(plan: TelemetryPlan | "unavailable" | null, trialDay
     value: plan.currentPeriodEnd ? dateLabel(plan.currentPeriodEnd) : "Monthly",
   };
 }
+
+// The week a Freebuff instant-setup workspace sends telemetry in before a
+// card is added. Null for every other workspace, and once a card is added.
+export type FreeWeek = { ended: boolean; endsAt: number };
+
+export function freeWeek(cardlessEndsAt: string | null | undefined, now = Date.now()): FreeWeek | null {
+  const endsAt = cardlessEndsAt ? Date.parse(cardlessEndsAt) : Number.NaN;
+  if (Number.isNaN(endsAt)) return null;
+  return { ended: endsAt <= now, endsAt };
+}
+
+// The Set up card's step while the workspace has no card. It comes before
+// the other steps and can't be dismissed.
+export function cardStep(week: FreeWeek, pricePerGb: number): { detail: string; title: string } {
+  return {
+    detail: week.ended
+      ? `Add a card to turn telemetry back on. You pay $${pricePerGb} per GB from then.`
+      : `Telemetry is free until ${dateLabel(week.endsAt)}. Add a card to keep it flowing after that, at $${pricePerGb} per GB.`,
+    title: "Add a card",
+  };
+}
+
+export function freeWeekEnd(week: FreeWeek): string {
+  return dateLabel(week.endsAt);
+}
+
+// The billing card's headline during and after the free week.
+export function freeWeekPlan(week: FreeWeek): { label: string; value: string } {
+  return week.ended ? { label: "Free week", value: "Ended" } : { label: "Free until", value: freeWeekEnd(week) };
+}

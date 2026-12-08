@@ -22,7 +22,7 @@ const authSessionId = "71717171-7171-4717-8717-717171717171";
 function setup(overrides: Partial<AgentSetupRouteDependencies> = {}) {
   const dependencies: AgentSetupRouteDependencies = {
     approve: vi.fn(async () => "approved" as const),
-    billingStatus: vi.fn(async () => ({ active: true, required: true, trialEndsAt: null })),
+    billingStatus: vi.fn(async () => ({ active: true, cardlessEndsAt: null, required: true, trialEndsAt: null })),
     create: vi.fn(async () => ({
       code: "ABCD2346",
       expiresAt: new Date("2026-12-04T13:30:00.000Z"),
@@ -158,7 +158,7 @@ describe("agent setup routes", () => {
   });
 
   it("waits for the trial before delivering", async () => {
-    const billingStatus = vi.fn(async () => ({ active: false, required: true, trialEndsAt: null }));
+    const billingStatus = vi.fn(async () => ({ active: false, cardlessEndsAt: null, required: true, trialEndsAt: null }));
     const { poll } = setup({
       billingStatus,
       poll: vi.fn(async ({ deliver }: { deliver: (id: string) => Promise<boolean> }) =>
@@ -171,7 +171,7 @@ describe("agent setup routes", () => {
     expect(waiting.status).toBe(202);
     expect(await waiting.json()).toEqual({ status: "waiting_for_trial" });
 
-    billingStatus.mockResolvedValue({ active: true, required: true, trialEndsAt: null });
+    billingStatus.mockResolvedValue({ active: true, cardlessEndsAt: null, required: true, trialEndsAt: null });
     expect((await poll()).status).toBe(200);
   });
 
@@ -219,7 +219,7 @@ describe("agent setup routes", () => {
     expect((await noTelemetry.post(`/sessions/${sessionId}/approve`, { code: "ABCD-2346" })).status).toBe(409);
     expect(noTelemetry.dependencies.approve).not.toHaveBeenCalled();
 
-    const noTrial = setup({ billingStatus: vi.fn(async () => ({ active: false, required: true, trialEndsAt: null })) });
+    const noTrial = setup({ billingStatus: vi.fn(async () => ({ active: false, cardlessEndsAt: null, required: true, trialEndsAt: null })) });
     const refused = await noTrial.post(`/sessions/${sessionId}/approve`, { code: "ABCD-2346" });
     expect(refused.status).toBe(409);
     expect(await refused.json()).toMatchObject({ code: "telemetry_trial_required" });

@@ -42,7 +42,7 @@ describe("MCP authorization page", () => {
 
   it("asks a signed-out visitor to sign in", () => {
     session.current = { data: null, error: null, isPending: false };
-    expect(renderPage()).toContain('name="password"');
+    expect(renderPage()).toContain('autoComplete="email"');
   });
 
   const signedIn = {

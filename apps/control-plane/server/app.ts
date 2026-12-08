@@ -49,6 +49,8 @@ import {
 import { billingRoutes } from "./billing/routes.js";
 import { createMcpSignupRoutes } from "./mcp-signup-routes.js";
 import { createAgentSetupRoutes } from "./agent-setup-routes.js";
+import { createFreebuffInstantSetupRoutes } from "./freebuff-instant-setup-routes.js";
+import { createSignInRoutes } from "./sign-in-routes.js";
 import { consentBasePath, handleConsentRequest } from "./consent.js";
 import { smsConsentRoutes } from "./sms-consent.js";
 import { integrationRoutes } from "./integrations/routes.js";
@@ -577,6 +579,8 @@ export const app = instrumentedApp
       return context.json({ error: "Could not load users" }, 500);
     }
   })
+  // Email-first sign-in's lookup and sign-up links, ahead of Better Auth.
+  .route("/api/auth", createSignInRoutes({ origins: configuredAuthTrustedOrigins() }))
   .on(["GET", "POST"], "/api/auth/*", (context) =>
     handleAuthRequest(context.req.raw),
   )
@@ -614,6 +618,7 @@ export const app = instrumentedApp
   .route("/api/billing", billingRoutes)
   .route("/api/mcp-signup", createMcpSignupRoutes())
   .route("/api/agent-setup", createAgentSetupRoutes())
+  .route("/api/freebuff/instant-setup", createFreebuffInstantSetupRoutes())
   .route("/api/issues", issueRoutes)
   .route("/api/scans", scanRoutes)
   .route("/api/suggestions", suggestionRoutes)

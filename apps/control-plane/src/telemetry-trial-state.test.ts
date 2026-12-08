@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { telemetryTrialState, trialEndsLabel } from "./telemetry-trial-state";
+import { cardlessEndsAtLabel, telemetryTrialState, trialEndsLabel } from "./telemetry-trial-state";
 
 describe("telemetry trial page", () => {
   it("asks a per-GB workspace to start its trial", () => {
@@ -14,6 +14,24 @@ describe("telemetry trial page", () => {
       canStart: false,
       kind: "needs-trial",
     });
+  });
+
+  it("asks a workspace in its cardless trial to add a card before it ends", () => {
+    expect(telemetryTrialState({
+      body: { active: true, canStart: true, cardlessEndsAt: "2026-12-15T12:00:00.000Z", trialEndsAt: null },
+      status: 200,
+    }, "")).toEqual({ canStart: true, cardlessEndsAt: "2026-12-15T12:00:00.000Z", ended: false, kind: "cardless" });
+    expect(cardlessEndsAtLabel("2026-12-15T12:00:00.000Z")).toBe("Dec 15");
+    // After the week, telemetry is refused until a card is added.
+    expect(telemetryTrialState({
+      body: { active: false, canStart: true, cardlessEndsAt: "2026-12-15T12:00:00.000Z", trialEndsAt: null },
+      status: 200,
+    }, "")).toEqual({ canStart: true, cardlessEndsAt: "2026-12-15T12:00:00.000Z", ended: true, kind: "cardless" });
+    // Right after checkout, before billing has heard of the new plan.
+    expect(telemetryTrialState({
+      body: { active: true, cardlessEndsAt: "2026-12-15T12:00:00.000Z" },
+      status: 200,
+    }, "?status=started")).toEqual({ kind: "active", trialEndsAt: null });
   });
 
   it("shows the running trial, including right after checkout", () => {

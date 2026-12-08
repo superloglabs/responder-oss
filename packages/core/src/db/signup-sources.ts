@@ -1,7 +1,7 @@
 import { getDatabase } from "./client.js";
 import { userSignupSources } from "./schema.js";
 
-export type SignupEntry = "invitation" | "mcp" | "unknown" | "web";
+export type SignupEntry = "freebuff" | "invitation" | "mcp" | "unknown" | "web";
 
 export interface SignupSource {
   entry: SignupEntry;

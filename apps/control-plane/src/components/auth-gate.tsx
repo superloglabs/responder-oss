@@ -9,7 +9,6 @@ import {
   explicitSignupIntent,
   explicitSignupStorageKey,
   legacySessionRoutingIntent,
-  tryLegacyEmailSignIn,
 } from "../legacy-account-handoff";
 import { workspaceSlug } from "./workspace";
 import { useSessionScreen } from "./session-screen";
@@ -33,7 +32,6 @@ import {
   type Cell,
   type WorkspacesInOtherCells,
 } from "../cells";
-import { SegmentedControl } from "../design-system";
 
 interface AuthGateProps {
   children: ReactNode;
@@ -53,374 +51,430 @@ export function AuthFrame({ children }: AuthGateProps) {
   );
 }
 
+type SocialProvider = "github" | "google";
+
+// What the email lookup says comes next. See server/sign-in-routes.ts.
+type SignInMethod =
+  | { method: "password"; providers: SocialProvider[] }
+  | { method: "social"; provider: SocialProvider }
+  | { method: "link" }
+  | { method: "new" }
+  | { cell: Cell; method: "elsewhere" };
+
+type SignInStep =
+  | { kind: "email" }
+  | { email: string; kind: "password"; providers: SocialProvider[] }
+  | { email: string; kind: "social"; provider: SocialProvider }
+  | { email: string; kind: "sent"; newAccount: boolean }
+  | { cell: Cell; email: string; kind: "elsewhere" }
+  | { email: string; kind: "reset"; providers: SocialProvider[] };
+
+type Pending = "continue" | "link" | "password" | SocialProvider | null;
+
+const providerNames: Record<SocialProvider, string> = { github: "GitHub", google: "Google" };
+const resendWaitSeconds = 30;
+
+async function postJson<T>(url: string, body: unknown): Promise<T> {
+  const response = await fetch(url, {
+    body: JSON.stringify(body),
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    method: "POST",
+  });
+  const answer = (await response.json().catch(() => null)) as (T & { error?: unknown; message?: unknown }) | null;
+  if (!response.ok || !answer) {
+    // Our routes answer with `error`; the edge firewall's blocks with `message`.
+    const reason = typeof answer?.error === "string" ? answer.error : answer?.message;
+    throw new Error(typeof reason === "string" ? reason : "Could not continue. Try again.");
+  }
+  return answer;
+}
+
+// Emails a link that signs in to an existing account, or one that creates
+// the account. Either returns to this page; a new account's return address
+// is marked so AuthGate counts the sign-up.
+async function sendEmailLink(email: string, newAccount: boolean): Promise<void> {
+  const urls = socialAuthUrls(window.location.href);
+  if (newAccount) {
+    // On an invitation page the account is made in this region, where the
+    // invitation is, even when the address has one in another region.
+    const invitationId = window.location.pathname.match(/^\/invite\/([0-9a-f-]+)$/iu)?.[1];
+    await postJson("/api/auth/sign-up/email-link", {
+      callbackURL: urls.callbackURL,
+      email,
+      ...(invitationId ? { invitationId } : {}),
+      newUserCallbackURL: urls.newUserCallbackURL,
+    });
+    return;
+  }
+  const result = await authClient.signIn.magicLink({
+    callbackURL: urls.callbackURL,
+    email,
+    errorCallbackURL: "/sign-in/link",
+    newUserCallbackURL: urls.newUserCallbackURL,
+  });
+  if (result.error) throw new Error(result.error.message ?? "Could not send the link");
+}
+
+function useResendCountdown(active: boolean): [number, () => void] {
+  const [left, setLeft] = useState(0);
+  useEffect(() => {
+    if (!active || left <= 0) return;
+    const timer = window.setTimeout(() => setLeft((value) => value - 1), 1000);
+    return () => window.clearTimeout(timer);
+  }, [active, left]);
+  return [left, () => setLeft(resendWaitSeconds)];
+}
+
+// The sign-in password, masked until the person shows it.
+export function CurrentPasswordInput() {
+  const [showPassword, setShowPassword] = useState(false);
+  return (
+    <span className="authPassword">
+      <input
+        autoComplete="current-password"
+        autoFocus
+        id="auth-password"
+        name="password"
+        placeholder="Your password"
+        required
+        type={showPassword ? "text" : "password"}
+      />
+      <button
+        type="button"
+        aria-label={showPassword ? "Hide password" : "Show password"}
+        aria-pressed={showPassword}
+        onClick={() => setShowPassword((value) => !value)}
+      >
+        <svg aria-hidden="true" fill="none" viewBox="0 0 18 18">
+          <path d="M1.5 9s2.5-5 7.5-5 7.5 5 7.5 5-2.5 5-7.5 5S1.5 9 1.5 9Z" stroke="currentColor" />
+          <circle cx="9" cy="9" r="2" stroke="currentColor" />
+          {showPassword ? <path d="m2 2 14 14" stroke="currentColor" /> : null}
+        </svg>
+      </button>
+    </span>
+  );
+}
+
+// Email-first sign-in: the email decides whether the person types a
+// password, goes to Google or GitHub, or gets an emailed link. New
+// addresses get a link that creates the account.
 export function SignIn({
-  allowLegacyHandoff = true,
   allowRegionChoice = true,
   isInvitation = false,
 }: {
-  allowLegacyHandoff?: boolean;
   // An invitation or an OAuth authorization belongs to the cell that issued
-  // it, so those pages do not offer another region.
+  // it, so those pages do not send people to another region.
   allowRegionChoice?: boolean;
   isInvitation?: boolean;
 }) {
   const cells = useCellDirectory(allowRegionChoice && !isInvitation);
-  // Visitors who follow a sign-up link or open an automation template are
-  // usually new, so they start on account creation.
   const [settingUpTemplate] = useState(() => automationSetupReturnPath(window.location) !== null);
-  const [isCreatingAccount, setIsCreatingAccount] = useState(
-    () => settingUpTemplate || new URLSearchParams(window.location.search).has("signup"),
-  );
-  const [showPassword, setShowPassword] = useState(false);
-  const [isRequestingReset, setIsRequestingReset] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [socialProvider, setSocialProvider] = useState<
-    "github" | "google" | null
-  >(null);
-  const [error, setError] = useState<string | null>(() =>
-    socialAuthErrorMessage(window.location.search),
-  );
+  const [initialEmail] = useState(() => new URLSearchParams(window.location.search).get("email") ?? "");
+  const [step, setStep] = useState<SignInStep>({ kind: "email" });
+  const [pending, setPending] = useState<Pending>(null);
+  const [error, setError] = useState<string | null>(() => socialAuthErrorMessage(window.location.search));
+  const [resendIn, startResendCountdown] = useResendCountdown(step.kind === "sent");
   useEffect(() => {
     if (new URLSearchParams(window.location.search).has("error")) {
       sessionStorage.removeItem(explicitSignupStorageKey);
     }
   }, []);
-  let heading = isCreatingAccount ? "Create your account" : "Welcome back";
-  let description = isCreatingAccount
-    ? "Start a workspace for your incident response agents."
-    : "Sign in to manage your agents and investigations.";
-  if (settingUpTemplate) {
-    description = isCreatingAccount
-      ? "Create an account to set up this automation in your own workspace."
-      : "Sign in to set up this automation in your workspace.";
-  }
-  if (isInvitation) {
-    heading = isCreatingAccount
-      ? "Create your account to join"
-      : "You're invited";
-    description =
-      "Sign in or create an account with the invited email to join this workspace.";
+
+  function goTo(next: SignInStep) {
+    setError(null);
+    setPending(null);
+    setStep(next);
   }
 
-  async function socialSignIn(provider: "github" | "google") {
+  async function socialSignIn(provider: SocialProvider, loginHint?: string) {
     setError(null);
-    setSocialProvider(provider);
-    console.info(
-      JSON.stringify({
-        event: "social_sign_in_started",
-        provider,
-      }),
-    );
+    setPending(provider);
+    console.info(JSON.stringify({ event: "social_sign_in_started", provider }));
     try {
-      // First-time social signups land with this marker so the X signup pixel
-      // fires exactly once, in AuthGate. Stale OAuth parameters are removed so
-      // retries do not accumulate duplicate errors in the return URL.
-      const signupIntent = isCreatingAccount ? crypto.randomUUID() : undefined;
-      const returnUrls = socialAuthUrls(window.location.href, signupIntent);
-      if (isCreatingAccount) {
-        sessionStorage.setItem(
-          explicitSignupStorageKey,
-          `social:${signupIntent}`,
-        );
-      }
       const result = await authClient.signIn.social({
         provider,
-        ...returnUrls,
+        ...socialAuthUrls(window.location.href),
+        ...(loginHint ? { loginHint } : {}),
       });
       if (result.error || !result.data) {
-        if (isCreatingAccount) {
-          sessionStorage.removeItem(explicitSignupStorageKey);
-        }
-        console.error(
-          JSON.stringify({
-            event: "social_sign_in_failed",
-            provider,
-            errorCode: authErrorCode(result.error, "missing_data"),
-          }),
-        );
-        setSocialProvider(null);
-        setError(
-          result.error?.message ??
-            `${provider === "google" ? "Google" : "GitHub"} sign in failed`,
-        );
-        return;
+        console.error(JSON.stringify({
+          event: "social_sign_in_failed",
+          provider,
+          errorCode: authErrorCode(result.error, "missing_data"),
+        }));
+        setPending(null);
+        setError(result.error?.message ?? `${providerNames[provider]} sign in failed`);
       }
     } catch {
-      if (isCreatingAccount) sessionStorage.removeItem(explicitSignupStorageKey);
-      setSocialProvider(null);
       console.error(JSON.stringify({ event: "social_sign_in_failed", provider, errorCode: "network_error" }));
+      setPending(null);
       setError("Could not connect. Please try again.");
     }
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (isSubmitting || socialProvider !== null) return;
+  async function sendLink(email: string, newAccount: boolean) {
     setError(null);
-    setIsSubmitting(true);
-
-    const data = new FormData(event.currentTarget);
-    const email = String(data.get("email") ?? "");
-    const password = String(data.get("password") ?? "");
+    setPending("link");
     try {
-      if (isCreatingAccount && allowLegacyHandoff) {
-        // AuthGate clears a legacy marker after the newly-created session is
-        // visible. Keeping this intent in sessionStorage closes the race between
-        // Better Auth returning a session and the clear request completing.
-        sessionStorage.setItem(explicitSignupStorageKey, "email");
-      }
-      const result = isCreatingAccount
-        ? await authClient.signUp.email({
-            email,
-            name: String(data.get("name") ?? ""),
-            password,
-          })
-        : await authClient.signIn.email({ email, password });
+      await sendEmailLink(email, newAccount);
+      console.info(JSON.stringify({ event: newAccount ? "sign_up_link_request_success" : "sign_in_link_request_success" }));
+      goTo({ email, kind: "sent", newAccount });
+      startResendCountdown();
+    } catch (cause) {
+      console.error(JSON.stringify({ event: newAccount ? "sign_up_link_request_failed" : "sign_in_link_request_failed" }));
+      setPending(null);
+      setError(cause instanceof Error ? cause.message : "Could not send the link");
+    }
+  }
 
+  async function continueWithEmail(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    const email = String(new FormData(event.currentTarget).get("email") ?? "").trim();
+    setError(null);
+    setPending("continue");
+    let next: SignInMethod;
+    try {
+      next = await postJson<SignInMethod>("/api/auth/sign-in/lookup", { email });
+    } catch (cause) {
+      setPending(null);
+      setError(cause instanceof Error ? cause.message : "Could not continue. Try again.");
+      return;
+    }
+    if (next.method === "password") return goTo({ email, kind: "password", providers: next.providers });
+    if (next.method === "social") {
+      goTo({ email, kind: "social", provider: next.provider });
+      return void socialSignIn(next.provider, email);
+    }
+    // An invitation is accepted in this cell, so an account elsewhere signs
+    // up here like a new one.
+    if (next.method === "elsewhere" && !isInvitation) return goTo({ cell: next.cell, email, kind: "elsewhere" });
+    return void sendLink(email, next.method !== "link");
+  }
+
+  async function signInWithPassword(event: FormEvent<HTMLFormElement>, email: string) {
+    event.preventDefault();
+    if (pending) return;
+    const password = String(new FormData(event.currentTarget).get("password") ?? "");
+    setError(null);
+    setPending("password");
+    try {
+      const result = await authClient.signIn.email({ email, password });
       if (result.error) {
-        if (isCreatingAccount) {
-          sessionStorage.removeItem(explicitSignupStorageKey);
-        } else if (allowLegacyHandoff) {
-          const targetUrl = await tryLegacyEmailSignIn(email, password);
-          if (targetUrl) {
-            console.info(
-              JSON.stringify({ event: "legacy_email_handoff_success" }),
-            );
-            window.location.replace(targetUrl);
-            return;
-          }
-        }
-        setIsSubmitting(false);
-        console.error(
-          JSON.stringify({
-            event: isCreatingAccount
-              ? "email_sign_up_failed"
-              : "email_sign_in_failed",
-            errorCode: authErrorCode(result.error),
-          }),
-        );
+        console.error(JSON.stringify({ event: "email_sign_in_failed", errorCode: authErrorCode(result.error) }));
+        setPending(null);
         setError(result.error.message ?? "Authentication failed");
         return;
       }
       // The form stays busy until the new session replaces it.
-      console.info(
-        JSON.stringify({
-          event: isCreatingAccount
-            ? "email_sign_up_success"
-            : "email_sign_in_success",
-        }),
-      );
-      // During MCP OAuth the response is the next step of that flow, which
-      // the auth client follows, so it may not include the new user.
-      const signedUpUserId = (result.data as { user?: { id?: string } }).user?.id;
-      if (isCreatingAccount && signedUpUserId) {
-        trackSignupConversion(signedUpUserId);
-      }
+      console.info(JSON.stringify({ event: "email_sign_in_success" }));
     } catch {
-      console.error(JSON.stringify({
-        event: isCreatingAccount ? "email_sign_up_failed" : "email_sign_in_failed",
-        errorCode: "network_error",
-      }));
-      if (isCreatingAccount) sessionStorage.removeItem(explicitSignupStorageKey);
-      setIsSubmitting(false);
+      console.error(JSON.stringify({ event: "email_sign_in_failed", errorCode: "network_error" }));
+      setPending(null);
       setError("Could not connect. Please try again.");
     }
   }
 
-  function chooseCell(id: string) {
-    const cell = cells?.cells.find((candidate) => candidate.id === id);
-    if (!cells || !cell || id === cells.current) return;
-    rememberCell(cell.id, cells.cookieDomain);
-    window.location.assign(cellSwitchUrl(cell, new URL(window.location.href)));
+  function continueInCell(cell: Cell, email: string) {
+    const target = new URL(cellSwitchUrl(cell, new URL(window.location.href)));
+    target.searchParams.set("email", email);
+    rememberCell(cell.id, cells?.cookieDomain ?? null);
+    window.location.assign(target.toString());
   }
-  const regionChoice =
-    isCreatingAccount && allowRegionChoice && !isInvitation && cells?.current && cells.cells.length > 1
-      ? { current: cells.current, options: cells.cells }
-      : null;
 
-  if (isRequestingReset) {
+  if (step.kind === "reset") {
     return (
       <PasswordResetRequest
-        onBack={() => {
-          setError(null);
-          setIsRequestingReset(false);
-        }}
+        initialEmail={step.email}
+        onBack={() => goTo({ email: step.email, kind: "password", providers: step.providers })}
       />
     );
   }
 
+  const busy = pending !== null;
+  const identity = step.kind === "email" ? null : (
+    <p className="authLead">
+      {step.email}{" "}
+      <button className="authSwitch" disabled={busy} onClick={() => goTo({ kind: "email" })} type="button">Change</button>
+    </p>
+  );
+  const linkInstead = step.kind === "password" || step.kind === "social" ? (
+    <div className="authAltAction">
+      <button className="authForgot" disabled={busy} onClick={() => void sendLink(step.email, false)} type="button">
+        {pending === "link" ? "Sending…" : "Email me a sign-in link instead"}
+      </button>
+    </div>
+  ) : null;
+  const terms = (
+    <p className="authTerms">
+      By continuing, you agree to our <a href="/tos">Terms</a> and <a href="/privacy">Privacy Policy</a>.
+    </p>
+  );
+  const feedback = (
+    <div className="authFeedback" aria-live="polite" aria-atomic="true">
+      {error ? <p className="authError">{error}</p> : null}
+    </div>
+  );
+  const socialButton = (provider: SocialProvider, loginHint?: string) => (
+    <button
+      className="socialAuth__button"
+      disabled={busy}
+      key={provider}
+      onClick={() => void socialSignIn(provider, loginHint)}
+      type="button"
+    >
+      <ProviderGlyph decorative provider={provider} />
+      {pending === provider ? `Opening ${providerNames[provider]}…` : `Continue with ${providerNames[provider]}`}
+    </button>
+  );
+
+  if (step.kind === "sent") {
+    return (
+      <>
+        <div className="authIntro">
+          <h1>Check your email</h1>
+          <p className="authLead">
+            {step.newAccount ? "We sent a link to create your account to " : "We sent a sign-in link to "}
+            <strong>{step.email}</strong>.<br />It works once and expires in 15 minutes.
+          </p>
+        </div>
+        <div className="authAltAction">
+          <button className="authForgot" disabled={busy || resendIn > 0} onClick={() => void sendLink(step.email, step.newAccount)} type="button">
+            {pending === "link" ? "Sending…" : resendIn > 0 ? `Resend link in ${resendIn}s` : "Resend link"}
+          </button>
+          <button className="authForgot" disabled={busy} onClick={() => goTo({ kind: "email" })} type="button">
+            Use a different email
+          </button>
+        </div>
+        {feedback}
+      </>
+    );
+  }
+
+  if (step.kind === "elsewhere") {
+    const host = new URL(step.cell.url).host;
+    return (
+      <>
+        <div className="authIntro">
+          <h1>Your account is in the {step.cell.label} region</h1>
+          {identity}
+        </div>
+        {allowRegionChoice ? (
+          <button className="button button--primary authSubmit" onClick={() => continueInCell(step.cell, step.email)} type="button">
+            Continue to {host}
+          </button>
+        ) : (
+          <p className="authLead">Sign in at {host} instead.</p>
+        )}
+        {feedback}
+      </>
+    );
+  }
+
+  if (step.kind === "social") {
+    return (
+      <>
+        <div className="authIntro">
+          <h1>{pending === step.provider ? `Opening ${providerNames[step.provider]}…` : `Continue with ${providerNames[step.provider]}`}</h1>
+          {identity}
+        </div>
+        <div className="socialAuth">{socialButton(step.provider, step.email)}</div>
+        {linkInstead}
+        {feedback}
+        {terms}
+      </>
+    );
+  }
+
+  if (step.kind === "password") {
+    return (
+      <>
+        <div className="authIntro">
+          <h1>Welcome back</h1>
+          {identity}
+        </div>
+        {step.providers.length > 0 ? (
+          <div className="socialAuth">{step.providers.map((provider) => socialButton(provider, step.email))}</div>
+        ) : null}
+        <form className="authForm" onSubmit={(event) => void signInWithPassword(event, step.email)}>
+          <input autoComplete="username" hidden name="email" readOnly type="email" value={step.email} />
+          <div className="authField">
+            <span className="authFieldLabel">
+              <label htmlFor="auth-password">Enter your password</label>
+              <button
+                className="authForgot"
+                disabled={busy}
+                onClick={() => goTo({ email: step.email, kind: "reset", providers: step.providers })}
+                type="button"
+              >
+                Forgot password?
+              </button>
+            </span>
+            <CurrentPasswordInput />
+          </div>
+          <button
+            aria-busy={pending === "password"}
+            className="button button--primary authSubmit"
+            disabled={busy}
+            type="submit"
+          >
+            {pending === "password" ? "Signing in…" : "Sign in"}
+          </button>
+        </form>
+        {linkInstead}
+        {feedback}
+        {terms}
+      </>
+    );
+  }
+
+  let heading = "Welcome to Superlog";
+  let lead = "Sign in or create an account with your email.";
+  if (settingUpTemplate) lead = "Sign in or create an account to set up this automation in your own workspace.";
+  if (isInvitation) {
+    heading = "You're invited";
+    lead = "Sign in or create an account with the invited email to join this workspace.";
+  }
   return (
     <>
       <div className="authIntro">
-        {isInvitation ? (
-          <span className="invitationLabel">Workspace invitation</span>
-        ) : null}
-        <div className="authHeading">
+        {isInvitation ? <span className="invitationLabel">Workspace invitation</span> : null}
         <h1>{heading}</h1>
-        <div className="authAccountSwitch">
-          <span className="authSwitchPrompt">
-            {isCreatingAccount ? "Already have an account?" : "Don’t have an account?"}
-          </span>{" "}
-          <button
-            className="authSwitch"
-            disabled={isSubmitting || socialProvider !== null}
-            onClick={() => {
-              setError(null);
-              setShowPassword(false);
-              setIsCreatingAccount((value) => !value);
-            }}
-            type="button"
-          >
-            {isCreatingAccount ? "Sign in" : "Get started"}
-          </button>
-        </div>
-        </div>
-        <p className={isInvitation || settingUpTemplate ? undefined : "authDescription"}>{description}</p>
+        <p className="authLead">{lead}</p>
       </div>
-      {regionChoice ? (
-        <div className="authRegion">
-          <span className="authFieldLabel">Data region</span>
-          <SegmentedControl
-            aria-label="Data region"
-            onChange={chooseCell}
-            options={regionChoice.options.map((cell) => ({
-              disabled: isSubmitting || socialProvider !== null,
-              label: cell.label,
-              value: cell.id,
-            }))}
-            value={regionChoice.current}
-          />
-        </div>
-      ) : null}
-      <div className="socialAuth">
-        <button
-          className="socialAuth__button"
-          disabled={socialProvider !== null || isSubmitting}
-          onClick={() => void socialSignIn("google")}
-          type="button"
-        >
-          <ProviderGlyph decorative provider="google" />
-          {socialProvider === "google"
-            ? "Opening Google…"
-            : "Continue with Google"}
-        </button>
-        <button
-          className="socialAuth__button"
-          disabled={socialProvider !== null || isSubmitting}
-          onClick={() => void socialSignIn("github")}
-          type="button"
-        >
-          <ProviderGlyph decorative provider="github" />
-          {socialProvider === "github"
-            ? "Opening GitHub…"
-            : "Continue with GitHub"}
-        </button>
-      </div>
+      <div className="socialAuth">{socialButton("google")}{socialButton("github")}</div>
       <div className="authDivider">
         <span>or continue with email</span>
       </div>
-      <form className="authForm" onSubmit={submit}>
-        {isCreatingAccount ? (
-          <label className="authField">
-            <span>Name</span>
-            <input
-              autoComplete="name"
-              minLength={2}
-              name="name"
-              placeholder="Ada Lovelace"
-              required
-              type="text"
-            />
-          </label>
-        ) : null}
+      <form className="authForm" onSubmit={(event) => void continueWithEmail(event)}>
         <label className="authField">
           <span>Email</span>
           <input
             autoComplete="email"
+            defaultValue={initialEmail}
             name="email"
             placeholder="you@company.com"
             required
             type="email"
           />
         </label>
-        <div className="authField">
-          <span className="authFieldLabel">
-            <label htmlFor="auth-password">Enter your password</label>
-            {isCreatingAccount ? null : (
-              <button
-                className="authForgot"
-                disabled={isSubmitting}
-                onClick={() => {
-                  setError(null);
-                  setIsRequestingReset(true);
-                }}
-                type="button"
-              >
-                Forgot password?
-              </button>
-            )}
-          </span>
-          <span className="authPassword">
-            <input
-              id="auth-password"
-              autoComplete={
-                isCreatingAccount ? "new-password" : "current-password"
-              }
-              minLength={8}
-              name="password"
-              placeholder="At least 8 characters"
-              required
-              type={showPassword ? "text" : "password"}
-            />
-            <button
-              type="button"
-              aria-label={showPassword ? "Hide password" : "Show password"}
-              aria-pressed={showPassword}
-              onClick={() => setShowPassword((value) => !value)}
-            >
-              <svg aria-hidden="true" fill="none" viewBox="0 0 18 18">
-                <path
-                  d="M1.5 9s2.5-5 7.5-5 7.5 5 7.5 5-2.5 5-7.5 5S1.5 9 1.5 9Z"
-                  stroke="currentColor"
-                />
-                <circle cx="9" cy="9" r="2" stroke="currentColor" />
-                {showPassword ? (
-                  <path d="m2 2 14 14" stroke="currentColor" />
-                ) : null}
-              </svg>
-            </button>
-          </span>
-        </div>
         <button
-          aria-busy={isSubmitting}
-          aria-label={isSubmitting
-            ? isCreatingAccount ? "Creating account…" : "Signing in…"
-            : isCreatingAccount ? "Create account" : "Sign in"}
-          className="button button--primary authSubmit authSubmit--animated"
-          disabled={isSubmitting || socialProvider !== null}
+          aria-busy={pending === "continue" || pending === "link"}
+          className="button button--primary authSubmit"
+          disabled={busy}
           type="submit"
         >
-          <span aria-hidden="true" className="authSubmitIdle">
-            {isCreatingAccount ? "Create account" : "Sign in"}
-          </span>
-          <span aria-hidden="true" className="authSubmitPending">
-            {isSubmitting && <span className="dsSpinner" />}
-            {isCreatingAccount ? "Creating account…" : "Signing in…"}
-          </span>
+          {pending === "continue" || pending === "link" ? "Continuing…" : "Continue"}
         </button>
       </form>
-      <div className="authFeedback" aria-live="polite" aria-atomic="true">
-        {error ? <p className="authError">{error}</p> : null}
-      </div>
-      <p className="authTerms">
-        By {isCreatingAccount ? "creating an account" : "signing in"}, you agree to the <a href="/tos">Terms of Service</a> and{" "}
-        <a href="/privacy">Privacy Policy</a>.
-      </p>
+      {feedback}
+      {terms}
     </>
   );
 }
 
-function PasswordResetRequest({ onBack }: { onBack: () => void }) {
+function PasswordResetRequest({ initialEmail, onBack }: { initialEmail?: string; onBack: () => void }) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -477,6 +531,7 @@ function PasswordResetRequest({ onBack }: { onBack: () => void }) {
           <input
             autoComplete="email"
             autoFocus
+            defaultValue={initialEmail}
             name="email"
             placeholder="you@company.com"
             required

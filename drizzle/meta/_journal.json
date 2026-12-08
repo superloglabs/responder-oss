@@ -918,6 +918,13 @@
       "when": 1796651041945,
       "tag": "0130_user_signup_sources",
       "breakpoints": true
+    },
+    {
+      "idx": 131,
+      "version": "7",
+      "when": 1796720165160,
+      "tag": "0131_freebuff_instant_setup",
+      "breakpoints": true
     }
   ]
 }

@@ -154,6 +154,34 @@ export async function createScopedApiKey(input: {
   return { key: { ...row, createdBy: input.user }, token };
 }
 
+// A full-access key the server issues for a person without a browser
+// session, as Freebuff instant setup does after checking Freebuff's signed
+// assertion of their email. It must expire. Like every key, it stops working
+// when its creator is banned or leaves the workspace, or when it is revoked
+// in Settings.
+export async function createIssuedApiKey(input: {
+  expiresAt: Date;
+  name: string;
+  organizationId: string;
+  user: { email: string; id: string; name: string };
+}): Promise<{ key: ApiKeySummary; token: string }> {
+  const token = generateApiKeyToken();
+  const rows = await getDatabase()
+    .insert(apiKeys)
+    .values({
+      createdBy: input.user.id,
+      expiresAt: input.expiresAt,
+      name: input.name,
+      organizationId: input.organizationId,
+      prefix: apiKeyDisplayPrefix(token),
+      tokenHash: hashApiKeyToken(token),
+    })
+    .returning(keyColumns);
+  const row = rows[0];
+  if (!row) throw new Error("Unable to create API key");
+  return { key: { ...row, createdBy: input.user }, token };
+}
+
 export async function listApiKeys(
   organizationId: string,
 ): Promise<ApiKeySummary[]> {

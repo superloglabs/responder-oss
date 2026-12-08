@@ -11643,6 +11643,15 @@ body:has(.appShell--scans) {
   margin-top: 8px;
 }
 
+/* Email-first sign-in: the line under the heading, such as the address with
+   its Change link, and the quiet alternatives under a form. */
+.authPage .authIntro .authLead { margin-top: 8px; color: #666; }
+/* An address stays on one line when it fits, and breaks when it doesn't. */
+.authPage .authIntro .authLead strong { display: inline-block; max-width: 100%; color: #202020; font-weight: 400; overflow-wrap: anywhere; }
+.authPage .authIntro .authLead .authSwitch { margin: 0 0 0 6px; font-size: 14px; }
+.authPage .authAltAction { display: flex; justify-content: center; gap: 20px; margin-top: 16px; }
+.authPage .authAltAction .authForgot:disabled { cursor: default; opacity: .7; }
+
 /* Use the account switch as the subtitle; invitations retain their guidance. */
 .authPage .authDescription { display: none; }
 .authPage .authHeading { flex-direction: column; gap: 8px; }

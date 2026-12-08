@@ -6,7 +6,18 @@ You are setting it up end to end: account, instrumentation, dashboards, alerts, 
 
 ## 1. Connect to Superlog
 
-The person signs up in their browser; you get the keys by polling. Superlog has two regions, and the region the session is created in decides every later URL: creating the session gives you `url` and `pollUrl`, and the 200 poll response gives you `apiBase` and the `environment` with the ingest endpoint. Use those and never build them yourself. Use the EU region unless the person says US.
+If your environment already has a key in `SUPERLOG_INGEST_KEY`, as Freebuff gives you, skip the sign-up below:
+
+- A key starting with `slk_` that Freebuff gave you is a workspace API key, not an ingest key. Freebuff sets up workspaces in the EU region only. Keep it in your shell as `SUPERLOG_API_KEY`, use `apiBase` https://superlog.sh/api/v1, and create an ingest key with it:
+
+      curl -s -X POST https://superlog.sh/api/v1/ingest-keys \
+        -H "authorization: Bearer $SUPERLOG_API_KEY" \
+        -H 'content-type: application/json' -d '{"name":"local development"}'
+
+  The response's `environment` holds the OTLP settings with the new ingest key; write it as in item 4 below. Create one more ingest key per deploy environment the same way. The API key stops working after 24 hours; ingest keys keep working.
+- A key starting with `sl_ingest_` is an ingest key. It sends to the region it was created in: https://superlog.sh/api/ingest for keys from https://superlog.sh, https://us.superlog.sh/api/ingest for keys from https://us.superlog.sh. When you can't tell, use the EU endpoint; if it answers 401, the key is from the US region. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to that endpoint, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, and `OTEL_EXPORTER_OTLP_HEADERS=x-api-key=<the key>`. Dashboards and alerts need an API key, so still run the setup session below for one, in the same region.
+
+Otherwise, the person signs up in their browser; you get the keys by polling. Superlog has two regions, and the region the session is created in decides every later URL: creating the session gives you `url` and `pollUrl`, and the 200 poll response gives you `apiBase` and the `environment` with the ingest endpoint. Use those and never build them yourself. Use the EU region unless the person says US.
 
 1. Create a setup session in their region:
 

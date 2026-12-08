@@ -14,6 +14,7 @@ function setup(overrides: Partial<HomeRouteDependencies> & { role?: string; capa
       plan: { currentPeriodEnd: null, startedAt: Date.parse("2026-12-03T00:00:00Z"), status: "trialing" as const, trialEndsAt: Date.parse("2026-12-10T00:00:00Z") },
     })),
     billingEnabled: () => true,
+    cardlessEnd: vi.fn(async () => null),
     cancelPlan: vi.fn(async () => true),
     dismissSetup: vi.fn(async () => undefined),
     hasCapability: vi.fn(async (_organizationId: string, capability: string) => capabilities.includes(capability)),
@@ -103,6 +104,21 @@ describe("home routes", () => {
     const body = await (await unmetered.request("GET", "/usage")).json() as { account: unknown; metered: boolean };
     expect(body).toMatchObject({ account: null, accountUnavailable: false, metered: false });
     expect(unmetered.dependencies.account).not.toHaveBeenCalled();
+  });
+
+  it("reports the free week's end for a workspace without a plan", async () => {
+    const noPlan = setup({
+      account: vi.fn(async () => ({
+        card: null,
+        invoices: [],
+        plan: { currentPeriodEnd: null, startedAt: null, status: "none" as const, trialEndsAt: null },
+      })),
+      cardlessEnd: vi.fn(async () => new Date("2026-12-09T00:00:00Z")),
+    });
+    expect(await (await noPlan.request("GET", "/usage")).json()).toMatchObject({ cardlessEndsAt: "2026-12-09T00:00:00.000Z" });
+    // Once a card starts the plan, the free week is no longer shown.
+    const withPlan = setup({ cardlessEnd: vi.fn(async () => new Date("2026-12-09T00:00:00Z")) });
+    expect(await (await withPlan.request("GET", "/usage")).json()).toMatchObject({ cardlessEndsAt: null });
   });
 
   it("lets owners and admins set and clear the spend limit", async () => {
