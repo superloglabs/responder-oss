@@ -72,6 +72,9 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
   const otel = useOtelServices(step === "telemetry" || page === "otel" ? `${step}/${page}` : null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  // A Discord webhook being checked could be saved after another choice,
+  // so Continue waits for it.
+  const [discordBusy, setDiscordBusy] = useState(false);
   // Where findings go. A failed Slack sign-in comes back to Slack.
   const [destination, setDestination] = useState<FindingsDestination | null>(() =>
     searchParams.get("status") === "error" && searchParams.get("integration") === "slack" ? "slack" : initialDestination(settings));
@@ -104,24 +107,28 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
 
   // Findings go to the one destination chosen: choosing Slack or email
   // removes a Discord webhook saved earlier in this step, and choosing
-  // Discord or email drops the Slack channel.
+  // Discord or email drops the Slack channel. The choice is saved before
+  // Discord is removed, so the workspace always has somewhere to post.
   async function continueFromDestination() {
-    if (destination !== "discord" && draft.discord.connected) {
-      setSaving(true);
-      try {
-        setSettings(await saveDiscordWebhook(null), true);
-      } catch (failure) {
-        setError(failure instanceof Error ? failure.message : "Could not remove the Discord webhook.");
-        setSaving(false);
-        return;
+    setSaving(true);
+    setError("");
+    try {
+      let saved = await saveSignalSettings({
+        ...draft,
+        slack: destination === "slack" ? draft.slack : null,
+        email: destination === "email",
+      });
+      setSettings(saved, true);
+      if (destination !== "discord" && saved.discord.connected) {
+        saved = await saveDiscordWebhook(null);
+        setSettings(saved, true);
       }
+      go("context");
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not save.");
+    } finally {
+      setSaving(false);
     }
-    await save({
-      ...draft,
-      slack: destination === "slack" ? draft.slack : null,
-      discord: { connected: destination === "discord" },
-      email: destination === "email",
-    }, "context");
   }
 
   // A provider's own site sends people back here with the outcome.
@@ -154,6 +161,7 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
     {step === "slack" && <FindingsDestinationPicker choice={destination} onChoose={setDestination}
       actions={actions} options={options} onOptions={setOptions} draft={draft} onDraft={setDraft}
       slackFailure={failedProvider === "slack" ? slackSignInProblem(searchParams.get("reason")) : null}
+      onDiscordBusy={setDiscordBusy}
       // Saved at once, since Signal checks the URL with a post. Choices made
       // while it was checking are kept: they are read from the latest edit.
       onDiscordSaved={(saved) => {
@@ -194,7 +202,7 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
         : step === "repositories" ? <Button variant={draft.repositoryIds.length ? "primary" : "secondary"} disabled={saving} onClick={() => void save(draft, "slack")}>
           {draft.repositoryIds.length ? "Continue" : "Skip for now"}
         </Button>
-        : step === "slack" ? <DestinationContinue blocker={destinationBlocker(destination, draft, actions.connected("slack"))} saving={saving}
+        : step === "slack" ? <DestinationContinue blocker={destinationBlocker(destination, draft, actions.connected("slack"))} saving={saving || discordBusy}
           // Only the chosen destination is kept, so findings go where the person picked.
           onContinue={() => void continueFromDestination()} />
         : step === "context" ? <ContextContinue draft={draft} saving={saving}

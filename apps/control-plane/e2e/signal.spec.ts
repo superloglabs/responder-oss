@@ -271,7 +271,7 @@ test("sets up Signal with the workspace's real connections and turns it on after
   });
   // Saves send the settings that can change, never the read-only ones.
   expect(signal.writes[0]!.body).toEqual({
-    enabled: false, slack: null, repositoryIds: ["repo-api"], minimumSeverity: "SEV-3", dailyInvestigationCap: null,
+    enabled: false, slack: null, email: false, repositoryIds: ["repo-api"], minimumSeverity: "SEV-3", dailyInvestigationCap: null,
     dismissalCooldownHours: 24, skippedServices: [], notes: "", slackScan: { enabled: false, channels: [] }, retentionDays: null,
   });
   expect(signal.writes.map((write) => `${write.method} ${write.path}`)).toEqual([

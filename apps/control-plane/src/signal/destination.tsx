@@ -11,7 +11,7 @@ import { SettingsRow, SignalLogo } from "./shared";
 
 // Setup's question of where findings go: Slack, Discord, or email, one at a
 // time. The chosen option opens its own setup; the others stay one line.
-export function FindingsDestinationPicker({ choice, onChoose, actions, options, onOptions, draft, onDraft, onDiscordSaved, slackFailure }: {
+export function FindingsDestinationPicker({ choice, onChoose, actions, options, onOptions, draft, onDraft, onDiscordSaved, onDiscordBusy, slackFailure }: {
   choice: FindingsDestination | null;
   onChoose: (choice: FindingsDestination) => void;
   actions: SourceActions;
@@ -20,6 +20,7 @@ export function FindingsDestinationPicker({ choice, onChoose, actions, options, 
   draft: SignalSettings;
   onDraft: (draft: SignalSettings) => void;
   onDiscordSaved: (settings: SignalSettings) => void;
+  onDiscordBusy: (busy: boolean) => void;
   // Why Slack's sign-in failed, when it just sent the person back.
   slackFailure: string | null;
 }) {
@@ -35,7 +36,7 @@ export function FindingsDestinationPicker({ choice, onChoose, actions, options, 
       <div className="signalDestination__details">
         <DiscordWebhook label="Webhook" connected={draft.discord.connected} delivery={draft.delivery}
           connectedDescription="We posted a test message to the channel. Findings go there from now on."
-          onSaved={onDiscordSaved} />
+          onSaved={onDiscordSaved} onBusy={onDiscordBusy} />
       </div>
     </Option>
     <Option provider="email" name="Email" selected={choice === "email"} onSelect={() => onChoose("email")}

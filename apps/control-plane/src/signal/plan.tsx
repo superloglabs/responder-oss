@@ -228,6 +228,7 @@ function PlanStatus({ billing, settings, destinationChosen }: {
   destinationChosen: boolean;
 }) {
   const resets = billing.resetsAt ? shortDate(new Date(billing.resetsAt)) : null;
+  const where = findingsDestinationText(settings);
   const lines: string[] = [];
   if (billing.enabled && billing.included > 0) {
     const plan = billing.plan ? `${billing.plan.name} plan: ` : "";
@@ -240,9 +241,10 @@ function PlanStatus({ billing, settings, destinationChosen }: {
     if (settings.enabled) lines.push("Signal has no plan, so it does not investigate. Choose a plan or turn Signal off.");
     else if (!destinationChosen) lines.push("Choose where findings go before choosing a plan.");
   } else if (settings.enabled) {
-    lines.push(`Signal is on. New findings go to ${findingsDestinationText(settings)}.`);
+    lines.push(where ? `Signal is on and sends findings to ${where}.` : "Signal is on but has nowhere to send findings. Choose where they go in Setup › Notifications.");
   } else {
-    lines.push(destinationChosen ? `New findings will go to ${findingsDestinationText(settings)}.` : "Choose where findings go before turning Signal on.");
+    lines.push(!destinationChosen ? "Choose where findings go before turning Signal on."
+      : where ? `Signal will send findings to ${where}.` : "Signal will send findings where you chose.");
   }
   if (lines.length === 0) return null;
   return <p className="signalNote">{lines.join(" ")}</p>;

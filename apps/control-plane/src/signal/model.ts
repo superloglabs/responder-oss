@@ -172,8 +172,7 @@ export interface SignalSettings {
   // and to the Slack channel when one is chosen too. The URL itself is
   // never sent back.
   discord: { connected: boolean };
-  // Whether every posted finding is emailed to the workspace's members, for
-  // a workspace without Slack or Discord.
+  // Whether every posted finding is emailed to the workspace's members.
   email: boolean;
   // Why Slack or Discord refuses Signal's posts, or null while posts go
   // through. Findings waiting to be posted expire a day after they were made.
