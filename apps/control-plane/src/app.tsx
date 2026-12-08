@@ -84,6 +84,7 @@ const AutomationTestChatPage = lazyNamed(() => import("./pages/automation-run"),
 const BillingPage = lazyNamed(() => import("./pages/billing"), "BillingPage");
 const OAuthAuthorizePage = lazyNamed(() => import("./pages/oauth-authorize"), "OAuthAuthorizePage");
 const ResetPasswordPage = lazyNamed(() => import("./pages/reset-password"), "ResetPasswordPage");
+const SignInLinkPage = lazyNamed(() => import("./pages/sign-in-link"), "SignInLinkPage");
 const OnboardingPage = lazyNamed(() => import("./pages/onboarding"), "OnboardingPage");
 const AlertPage = lazyNamed(() => import("./pages/alert"), "AlertPage");
 const AlertDetailPage = lazyNamed(() => import("./pages/alert-detail"), "AlertDetailPage");
@@ -220,6 +221,7 @@ export function App() {
       <Route element={<OAuthAuthorizePage />} path="/oauth/authorize" />
       <Route element={<TelemetryStartPage />} path="/telemetry/start" />
       <Route element={<ResetPasswordPage />} path="/reset-password" />
+      <Route element={<SignInLinkPage />} path="/sign-in/link" />
       <Route
         element={<BlogArticlePage />}
         path={blogArticlePath}

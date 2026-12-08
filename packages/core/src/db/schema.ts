@@ -106,7 +106,8 @@ export const userSignupSources = pgTable("user_signup_sources", {
   userId: uuid("user_id")
     .primaryKey()
     .references(() => user.id, { onDelete: "cascade" }),
-  // mcp (an MCP client's sign-in page), invitation, web, or unknown.
+  // mcp (an MCP client's sign-in page), invitation, web, freebuff (Freebuff
+  // instant setup), or unknown.
   entry: text("entry").notNull(),
   // The sign-up page's path, without its query string.
   entryPath: text("entry_path"),
@@ -1066,6 +1067,43 @@ export const agentSetupSessions = pgTable(
     ),
   ],
 );
+
+// Freebuff instant setup: Freebuff vouches for a developer's verified email
+// and Superlog answers with a workspace API key for their coding run. Each
+// Freebuff developer (`subject`, the assertion's `sub`, stable per
+// advertiser) gets one workspace, which later setups reuse.
+export const freebuffInstantSetups = pgTable("freebuff_instant_setups", {
+  subject: text("subject").primaryKey(),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => user.id, { onDelete: "cascade" }),
+  organizationId: uuid("organization_id")
+    .notNull()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// Ids of Freebuff assertions already used, kept until the assertion expires,
+// so a replayed assertion is refused.
+export const freebuffAssertionIds = pgTable(
+  "freebuff_assertion_ids",
+  {
+    jti: text("jti").primaryKey(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [index("freebuff_assertion_ids_expires_at_idx").on(table.expiresAt)],
+);
+
+// A workspace billed per GB whose telemetry ingest accepts before a card is
+// added, until `ends_at`. After that, the trial that needs a card applies.
+export const telemetryCardlessTrials = pgTable("telemetry_cardless_trials", {
+  organizationId: uuid("organization_id")
+    .primaryKey()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 // Telemetry a workspace billed per GB sent, by hour and signal: the
 // uncompressed OTLP bytes Superlog accepted. Ingest adds to `bytes`; the

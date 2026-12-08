@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   attach: vi.fn(),
   capability: vi.fn(),
+  cardlessEnd: vi.fn(),
   get: vi.fn(),
   getOrCreate: vi.fn(),
   track: vi.fn(),
@@ -11,6 +12,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../db/organization-capabilities.js", () => ({
   organizationHasCapability: mocks.capability,
+}));
+vi.mock("../db/telemetry-cardless-trials.js", () => ({
+  telemetryCardlessTrialEnd: mocks.cardlessEnd,
 }));
 vi.mock("../db/telemetry-usage.js", () => ({
   claimUnreportedTelemetryUsage: vi.fn(),
@@ -56,6 +60,7 @@ describe("telemetry billing", () => {
     forgetTelemetryBilling();
     mocks.capability.mockResolvedValue(true);
     mocks.getOrCreate.mockResolvedValue(customer([]));
+    mocks.cardlessEnd.mockResolvedValue(null);
   });
 
   afterEach(() => {
@@ -67,7 +72,7 @@ describe("telemetry billing", () => {
 
   it("requires nothing of workspaces without the per-GB capability or with billing off", async () => {
     mocks.capability.mockResolvedValue(false);
-    expect(await telemetryBillingStatus(organizationId)).toEqual({ active: false, required: false, trialEndsAt: null });
+    expect(await telemetryBillingStatus(organizationId)).toEqual({ active: false, cardlessUntil: null, required: false, trialEndsAt: null });
     expect(await telemetryIngestAllowed(organizationId)).toBe(true);
     expect(await telemetryIsMetered(organizationId)).toBe(false);
 
@@ -87,6 +92,37 @@ describe("telemetry billing", () => {
 
     expect(await telemetryBillingStatus(organizationId)).toEqual({
       active: true,
+      cardlessUntil: null,
+      required: true,
+      trialEndsAt: "2026-12-11T12:00:00.000Z",
+    });
+  });
+
+  it("accepts telemetry during a cardless trial and refuses it after", async () => {
+    const endsAt = new Date("2026-12-15T12:00:00.000Z");
+    mocks.cardlessEnd.mockResolvedValue(endsAt);
+
+    expect(await telemetryBillingStatus(organizationId, Date.parse("2026-12-08T12:00:00.000Z"))).toEqual({
+      active: true,
+      cardlessUntil: "2026-12-15T12:00:00.000Z",
+      required: true,
+      trialEndsAt: null,
+    });
+    expect(await telemetryBillingStatus(organizationId, endsAt.getTime())).toEqual({
+      active: false,
+      cardlessUntil: null,
+      required: true,
+      trialEndsAt: null,
+    });
+  });
+
+  it("reports the plan rather than the cardless trial once a card is added", async () => {
+    mocks.cardlessEnd.mockResolvedValue(new Date("2026-12-15T12:00:00.000Z"));
+    mocks.getOrCreate.mockResolvedValue(customer([{ planId: "telemetry_payg", status: "active", trialEndsAt }]));
+
+    expect(await telemetryBillingStatus(organizationId, Date.parse("2026-12-08T12:00:00.000Z"))).toEqual({
+      active: true,
+      cardlessUntil: null,
       required: true,
       trialEndsAt: "2026-12-11T12:00:00.000Z",
     });

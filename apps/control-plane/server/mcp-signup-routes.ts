@@ -222,11 +222,17 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
       }
       const canStart = isWorkspaceAdmin(tenant.role);
       if (!dependencies.billingEnabled()) {
-        return context.json({ active: true, billingEnabled: false, canStart, trialEndsAt: null });
+        return context.json({ active: true, billingEnabled: false, canStart, cardlessUntil: null, trialEndsAt: null });
       }
       try {
         const status = await dependencies.status(tenant.organizationId);
-        return context.json({ active: status.active, billingEnabled: true, canStart, trialEndsAt: status.trialEndsAt });
+        return context.json({
+          active: status.active,
+          billingEnabled: true,
+          canStart,
+          cardlessUntil: status.cardlessUntil,
+          trialEndsAt: status.trialEndsAt,
+        });
       } catch (error) {
         console.error("Unable to load telemetry billing", error);
         return context.json({ error: "Unable to load billing" }, 502);

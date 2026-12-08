@@ -73,6 +73,7 @@ export function SignIn({
   );
   const [showPassword, setShowPassword] = useState(false);
   const [isRequestingReset, setIsRequestingReset] = useState(false);
+  const [isRequestingLink, setIsRequestingLink] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [socialProvider, setSocialProvider] = useState<
     "github" | "google" | null
@@ -249,6 +250,17 @@ export function SignIn({
     );
   }
 
+  if (isRequestingLink) {
+    return (
+      <SignInLinkRequest
+        onBack={() => {
+          setError(null);
+          setIsRequestingLink(false);
+        }}
+      />
+    );
+  }
+
   return (
     <>
       <div className="authIntro">
@@ -409,6 +421,19 @@ export function SignIn({
           </span>
         </button>
       </form>
+      {isCreatingAccount ? null : (
+        <button
+          className="authSwitch authBack"
+          disabled={isSubmitting || socialProvider !== null}
+          onClick={() => {
+            setError(null);
+            setIsRequestingLink(true);
+          }}
+          type="button"
+        >
+          Email me a sign-in link
+        </button>
+      )}
       <div className="authFeedback" aria-live="polite" aria-atomic="true">
         {error ? <p className="authError">{error}</p> : null}
       </div>
@@ -416,6 +441,111 @@ export function SignIn({
         By {isCreatingAccount ? "creating an account" : "signing in"}, you agree to the <a href="/tos">Terms of Service</a> and{" "}
         <a href="/privacy">Privacy Policy</a>.
       </p>
+    </>
+  );
+}
+
+// Where a sign-in link returns: the page the person was on, so a flow such
+// as an MCP client's authorization continues after sign-in.
+function signInLinkCallbackPath(location: Location): string {
+  return location.pathname === "/sign-in/link" ? "/" : `${location.pathname}${location.search}`;
+}
+
+export function SignInLinkRequest({
+  description = "Enter your account email and we’ll send you a link that signs you in.",
+  heading = "Sign in with an email link",
+  onBack,
+}: {
+  description?: string;
+  heading?: string;
+  onBack?: () => void;
+}) {
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    setIsSubmitting(true);
+    const email = String(new FormData(event.currentTarget).get("email") ?? "");
+    const result = await authClient.signIn
+      .magicLink({
+        callbackURL: signInLinkCallbackPath(window.location),
+        email,
+        errorCallbackURL: "/sign-in/link",
+      })
+      .catch(() => ({ error: { code: "network_error", message: undefined } }));
+    setIsSubmitting(false);
+    if (result.error) {
+      console.error(JSON.stringify({ event: "sign_in_link_request_failed", errorCode: authErrorCode(result.error) }));
+      setError(result.error.message ?? "Could not send the sign-in link");
+      return;
+    }
+    console.info(JSON.stringify({ event: "sign_in_link_request_success" }));
+    setSentTo(email);
+  }
+
+  if (sentTo) {
+    return (
+      <>
+        <div className="authIntro">
+          <h1>Check your email</h1>
+          <p>
+            If {sentTo} has a Superlog account, we sent it a sign-in link. The
+            link works once and expires in 15 minutes.
+          </p>
+        </div>
+        {onBack ? (
+          <button className="authSwitch authBack" onClick={onBack} type="button">
+            Back to sign in
+          </button>
+        ) : null}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <div className="authIntro">
+        <h1>{heading}</h1>
+        <p>{description}</p>
+      </div>
+      <form className="authForm" onSubmit={submit}>
+        <label className="authField">
+          <span>Email</span>
+          <input
+            autoComplete="email"
+            autoFocus
+            name="email"
+            placeholder="you@company.com"
+            required
+            type="email"
+          />
+        </label>
+        {error ? (
+          <p className="authError" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <button
+          className="button button--primary authSubmit"
+          disabled={isSubmitting}
+          type="submit"
+        >
+          {isSubmitting ? "Please wait…" : "Send sign-in link"}
+        </button>
+      </form>
+      {onBack ? (
+        <button
+          className="authSwitch authBack"
+          disabled={isSubmitting}
+          onClick={onBack}
+          type="button"
+        >
+          Back to sign in
+        </button>
+      ) : null}
     </>
   );
 }

@@ -1,5 +1,6 @@
 import type { Autumn, Customer } from "autumn-js";
 import { organizationHasCapability } from "../db/organization-capabilities.js";
+import { telemetryCardlessTrialEnd } from "../db/telemetry-cardless-trials.js";
 import {
   claimUnreportedTelemetryUsage,
   completeTelemetryUsageReport,
@@ -12,7 +13,9 @@ import { businessCheckoutSessionParams } from "./checkout.js";
 // Telemetry billed per GB: workspaces made through an MCP client's sign-in
 // have the `telemetry_payg` capability. They start a 7-day trial with a card,
 // then pay for the uncompressed OTLP bytes Superlog accepts, of any signal.
-// Ingest refuses their telemetry until the trial has started. Other
+// Ingest refuses their telemetry until the trial has started, except during
+// a cardless trial: a window, such as the one Freebuff instant setup opens,
+// in which the workspace sends telemetry before a card is added. Other
 // workspaces, including Signal's, are neither metered nor refused.
 
 export const TELEMETRY_PAYG_PLAN_ID = "telemetry_payg";
@@ -26,7 +29,12 @@ export const TELEMETRY_TRIAL_PATH = "/telemetry/trial";
 const BYTES_PER_GB = 1_000_000_000;
 
 export type TelemetryBillingStatus = {
+  // Whether the workspace may send telemetry now: its plan is active or
+  // trialing, or its cardless trial is open.
   active: boolean;
+  // When the cardless trial ends, while it is open and no plan is active.
+  // Adding a card before then keeps telemetry flowing.
+  cardlessUntil: string | null;
   required: boolean;
   trialEndsAt: string | null;
 };
@@ -101,12 +109,21 @@ async function getCustomer(client: Autumn, organizationId: string, data: Billing
   });
 }
 
-export async function telemetryBillingStatus(organizationId: string): Promise<TelemetryBillingStatus> {
+export async function telemetryBillingStatus(
+  organizationId: string,
+  now = Date.now(),
+): Promise<TelemetryBillingStatus> {
   const required = billingIsEnabled() && await organizationHasCapability(organizationId, "telemetry_payg");
-  if (!required) return { active: false, required: false, trialEndsAt: null };
-  const subscription = payAsYouGoSubscription(await getCustomer(requireClient(), organizationId));
+  if (!required) return { active: false, cardlessUntil: null, required: false, trialEndsAt: null };
+  const [customer, cardlessEnd] = await Promise.all([
+    getCustomer(requireClient(), organizationId),
+    telemetryCardlessTrialEnd(organizationId),
+  ]);
+  const subscription = payAsYouGoSubscription(customer);
+  const cardless = subscription === null && cardlessEnd !== null && cardlessEnd.getTime() > now;
   return {
-    active: subscription !== null,
+    active: subscription !== null || cardless,
+    cardlessUntil: cardless ? cardlessEnd.toISOString() : null,
     required: true,
     trialEndsAt: subscription?.trialEndsAt ? new Date(subscription.trialEndsAt).toISOString() : null,
   };

@@ -1,6 +1,6 @@
 import { oauthProviderClient } from "@better-auth/oauth-provider/client";
 import { createAuthClient } from "better-auth/react";
-import { adminClient, organizationClient } from "better-auth/client/plugins";
+import { adminClient, magicLinkClient, organizationClient } from "better-auth/client/plugins";
 import {
   adminAc as superuserAc,
   userAc,
@@ -27,5 +27,7 @@ export const authClient = createAuthClient({
     // On the MCP OAuth page, sends the signed authorization request with
     // sign-in so the server can continue the flow afterwards.
     oauthProviderClient(),
+    // Sign-in by emailed link, for existing accounts.
+    magicLinkClient(),
   ],
 });

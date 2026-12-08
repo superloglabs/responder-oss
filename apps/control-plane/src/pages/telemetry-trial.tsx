@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { AppShell } from "../components/app-shell";
 import { CardContentSkeleton } from "../components/screen-skeletons";
 import { TelemetryTrialPrice, telemetryTrialDays } from "../components/telemetry-trial";
-import { telemetryTrialState, trialEndsLabel, type TelemetryTrialState } from "../telemetry-trial-state";
+import { cardlessUntilLabel, telemetryTrialState, trialEndsLabel, type TelemetryTrialState } from "../telemetry-trial-state";
 import { useDocumentTitle } from "../use-document-title";
 import "../components/telemetry.css";
 
@@ -76,16 +76,27 @@ export function TelemetryTrialPage() {
           </section>
         ) : (
           <>
-            <section className="telemetryTrial__intro">
-              <h1>Start your {telemetryTrialDays}-day free trial</h1>
-              <p>
-                This workspace receives telemetry once the trial starts. Then pay only for what you send. Add a
-                card now; you won't be charged until the trial ends.
-              </p>
-            </section>
+            {state.kind === "cardless" ? (
+              <section className="telemetryTrial__intro">
+                <h1>Add a card to keep your telemetry</h1>
+                <p>
+                  This workspace receives telemetry without a card {cardlessUntilLabel(state.cardlessUntil)}. Add a
+                  card to keep it after that. Your {telemetryTrialDays}-day free trial starts then, and you won't be
+                  charged until it ends.
+                </p>
+              </section>
+            ) : (
+              <section className="telemetryTrial__intro">
+                <h1>Start your {telemetryTrialDays}-day free trial</h1>
+                <p>
+                  This workspace receives telemetry once the trial starts. Then pay only for what you send. Add a
+                  card now; you won't be charged until the trial ends.
+                </p>
+              </section>
+            )}
             <TelemetryTrialPrice />
             {error ? <p className="authError" role="alert">{error}</p> : null}
-            {state.kind === "needs-trial" && !state.canStart ? (
+            {(state.kind === "needs-trial" || state.kind === "cardless") && !state.canStart ? (
               <p>Ask a workspace owner or admin to start the trial.</p>
             ) : (
               <button
