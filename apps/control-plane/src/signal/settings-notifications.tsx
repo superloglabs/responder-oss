@@ -55,8 +55,8 @@ export function SettingsNotifications({ data, save, saved, setSettings, status }
       <div className="signalSettingsCard signalSettingsCard--rows">
         <SettingsRow label="Email every finding"
           description={settings.email
-            ? "Every finding is emailed to this workspace's owners and admins."
-            : "Owners and admins get SEV-1 and SEV-2 findings by email. Turn this on to email every finding."}>
+            ? "Every finding is emailed to this workspace's members."
+            : "Owners and admins get SEV-1 and SEV-2 findings by email. Turn this on to email every finding to every member."}>
           <Switch className="signalSwitch" aria-label="Email every finding" checked={settings.email}
             label={settings.email ? "On" : "Off"} onCheckedChange={(email) => save({ email })} />
         </SettingsRow>

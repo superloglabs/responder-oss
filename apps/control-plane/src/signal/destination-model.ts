@@ -21,7 +21,7 @@ export function destinationBlocker(
     return settings.slack ? null : "Choose a findings channel to continue.";
   }
   if (choice === "discord") return settings.discord.connected ? null : "Connect Discord to continue.";
-  // Email needs nothing set up: owners and admins already have addresses.
+  // Email needs nothing set up: members already have addresses.
   if (choice === "email") return null;
   return "Choose Slack, Discord, or email to continue.";
 }

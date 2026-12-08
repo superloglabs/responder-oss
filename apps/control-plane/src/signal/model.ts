@@ -172,8 +172,8 @@ export interface SignalSettings {
   // and to the Slack channel when one is chosen too. The URL itself is
   // never sent back.
   discord: { connected: boolean };
-  // Whether every posted finding is emailed to the workspace's owners and
-  // admins, for a workspace without Slack or Discord.
+  // Whether every posted finding is emailed to the workspace's members, for
+  // a workspace without Slack or Discord.
   email: boolean;
   // Why Slack or Discord refuses Signal's posts, or null while posts go
   // through. Findings waiting to be posted expire a day after they were made.
@@ -400,12 +400,12 @@ export function findingsDestinationChosen(settings: Pick<SignalSettings, "slack"
   return Boolean(settings.slack) || settings.discord.connected || settings.email;
 }
 
-// Where findings go, in words: "Slack", "Slack and Discord", or "owners and
-// admins by email". Empty when nothing is chosen.
+// Where findings go, in words: "Slack", "Slack and Discord", or "workspace
+// members by email". Empty when nothing is chosen.
 export function findingsDestinationText(settings: Pick<SignalSettings, "slack" | "discord" | "email">) {
   const channels = [settings.slack ? "Slack" : null, settings.discord.connected ? "Discord" : null].filter(Boolean).join(" and ");
-  const email = settings.email ? "owners and admins by email" : "";
-  return [channels, email].filter(Boolean).join(", and to ");
+  const email = settings.email ? "workspace members by email" : "";
+  return [channels, email].filter(Boolean).join(" and to ");
 }
 
 export function fetchSignalBilling() {
