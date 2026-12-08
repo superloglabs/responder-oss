@@ -24,10 +24,10 @@ const headings: Record<Step, string> = {
   plan: "Choose your plan",
 };
 const descriptions: Record<Step, string> = {
-  telemetry: "Signal investigates your telemetry and sends issues with real impact to Slack or Discord.",
+  telemetry: "Signal investigates your telemetry and sends issues with real impact to Slack, Discord, or email.",
   code: "Connect GitHub to choose the repositories Signal can read.",
   repositories: "Signal reads these repositories to find the cause of a problem. It never changes them.",
-  slack: "Pick one. You can add the other later in Setup › Notifications.",
+  slack: "Pick one. You can add more later in Setup › Notifications.",
   context: "Signal skips problems already tracked in tickets, alerts, or Slack.",
   plan: "Start a monthly subscription to receive investigated findings.",
 };
