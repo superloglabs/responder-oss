@@ -14,8 +14,9 @@ export const FREEBUFF_INSTANT_SETUP_PATH = "/api/freebuff/instant-setup";
 // try instant setup in production Superlog signs with a key of its own. The
 // key is accepted only when FREEBUFF_TEST_PUBLIC_KEY and
 // FREEBUFF_TEST_EMAIL_DOMAINS are set, and only for emails at those domains.
-// Test assertions carry their own issuer and a subject with this prefix, so
-// they never match a Freebuff developer's workspace.
+// Test assertions carry their own issuer and a subject with this prefix, and
+// a Freebuff assertion with this prefix is refused, so a test workspace and a
+// Freebuff developer's workspace never share a subject.
 export const FREEBUFF_TEST_ISSUER = "https://superlog.sh/freebuff-instant-setup-test";
 export const FREEBUFF_TEST_SUBJECT_PREFIX = "superlog-test:";
 
@@ -224,6 +225,8 @@ export async function verifyFreebuffAssertion(
       throw new FreebuffAssertionError("test_email_not_allowed");
     }
     if (!subject.startsWith(FREEBUFF_TEST_SUBJECT_PREFIX)) throw new FreebuffAssertionError("test_subject_invalid");
+  } else if (subject.startsWith(FREEBUFF_TEST_SUBJECT_PREFIX)) {
+    throw new FreebuffAssertionError("reserved_subject");
   }
 
   return {

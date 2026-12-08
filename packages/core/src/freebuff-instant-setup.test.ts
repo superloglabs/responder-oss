@@ -93,6 +93,7 @@ describe("verifyFreebuffAssertion", () => {
     ["invalid_email", token({ email: "not-an-email" })],
     ["missing_jti", token({ jti: undefined })],
     ["missing_subject", token({ sub: "" })],
+    ["reserved_subject", token({ sub: "superlog-test:run-1" })],
     ["issued_in_future", token({ iat: nowSeconds + 600, exp: nowSeconds + 300 })],
     ["wrong_type", token({}, { header: { typ: "JWT" } })],
     ["unsupported_algorithm", token({}, { header: { alg: "none" } })],

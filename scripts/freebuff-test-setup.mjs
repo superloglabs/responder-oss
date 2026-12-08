@@ -84,16 +84,23 @@ async function send(values) {
   console.log(`POST ${url}\n  email ${email}\n  subject ${subject}`);
   const first = await post(url, { assertion: token });
   console.log(`-> ${first.status} in ${first.ms} ms`, first.body);
+  if (first.status !== 200) process.exitCode = 1;
 
   if (values.replay) {
     const again = await post(url, { assertion: token });
     console.log(`replay -> ${again.status}`, again.body, again.status === 409 ? "(refused, as expected)" : "(expected 409)");
+    if (again.status !== 409) process.exitCode = 1;
   }
 
-  if (values["ingest-key"] && first.status === 200) {
+  if (values["ingest-key"]) {
+    if (first.status !== 200) {
+      console.log("Skipped the ingest key: setup did not return an API key.");
+      return;
+    }
     const ingestUrl = new URL("/api/v1/ingest-keys", url).toString();
     const created = await post(ingestUrl, { name: "freebuff test" }, { authorization: `Bearer ${first.body.api_key}` });
     console.log(`POST ${ingestUrl}\n-> ${created.status}`, JSON.stringify(created.body, null, 2));
+    if (created.status < 200 || created.status >= 300) process.exitCode = 1;
   }
 }
 

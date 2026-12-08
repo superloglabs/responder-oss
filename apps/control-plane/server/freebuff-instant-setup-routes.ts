@@ -348,7 +348,7 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
         user: { email: user.email, id: user.id, name: user.name },
       }));
     } catch (error) {
-      logError("freebuff_instant_setup_key_failed", error, { organizationId });
+      logError("freebuff_instant_setup_key_failed", error, { organizationId, test });
       return context.json({ error: "setup_failed" }, 500);
     }
 
