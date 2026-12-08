@@ -183,6 +183,10 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
   async function workspaceFor(assertion: FreebuffAssertion, clickId: string | null): Promise<Outcome> {
     let user = await dependencies.findAccount(assertion.email);
     let accountCreated = false;
+    // The account is new to Superlog: made by this setup, or by another setup
+    // for the same address a moment ago. Its workspace opens on first sign-in
+    // and its welcome email says the account was made.
+    let newAccount = false;
     if (user?.banned) return { code: "account_unavailable", httpStatus: 403, status: "refused" };
     // An account Superlog has not verified may belong to someone who
     // registered this address without owning it.
@@ -197,6 +201,7 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
         if (!made || made.banned || !made.emailVerified) throw error;
         user = made;
       }
+      newAccount = true;
     }
     if (accountCreated) {
       // Recorded now, so a failure later in setup still counts the sign-up.
@@ -215,7 +220,7 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
     // guessing which account is theirs; the run falls back to sign-up.
     if (existing && existing.userId !== user.id) return { code: "account_mismatch", httpStatus: 409, status: "refused" };
     if (existing) {
-      return { accountCreated, organizationId: existing.organizationId, status: "ready", user, workspaceCreated: false };
+      return { accountCreated: newAccount, organizationId: existing.organizationId, status: "ready", user, workspaceCreated: false };
     }
 
     const workspaceName = `${nameFromEmail(assertion.email)}'s workspace`.slice(0, 100);
@@ -249,9 +254,9 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
     if (claimed.organizationId !== organizationId) {
       await removeWorkspace(organizationId);
       if (claimed.userId !== user.id) return { code: "account_mismatch", httpStatus: 409, status: "refused" };
-      return { accountCreated, organizationId: claimed.organizationId, status: "ready", user, workspaceCreated: false };
+      return { accountCreated: newAccount, organizationId: claimed.organizationId, status: "ready", user, workspaceCreated: false };
     }
-    if (accountCreated) {
+    if (newAccount) {
       // The person's first sign-in opens this workspace.
       await dependencies.rememberOrganization(user.id, organizationId).catch((error: unknown) => {
         logError("freebuff_instant_setup_remember_failed", error, { organizationId });
@@ -261,12 +266,12 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
     // doesn't lose it. It doesn't hold up the answer, which Freebuff waits at
     // most 15 seconds for.
     void dependencies
-      .sendWelcome({ email: user.email, newAccount: accountCreated, workspaceName })
+      .sendWelcome({ email: user.email, newAccount, workspaceName })
       .then(
         () => log("freebuff_welcome_email_sent", { organizationId, userId: user.id }),
         (error: unknown) => logError("freebuff_welcome_email_failed", error, { organizationId, userId: user.id }),
       );
-    return { accountCreated, organizationId, status: "ready", user, workspaceCreated: true };
+    return { accountCreated: newAccount, organizationId, status: "ready", user, workspaceCreated: true };
   }
 
   async function removeWorkspace(organizationId: string) {

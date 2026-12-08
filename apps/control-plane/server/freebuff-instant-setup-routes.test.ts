@@ -248,8 +248,13 @@ describe("Freebuff instant setup", () => {
     const response = await post(deps, { assertion: assertion() });
 
     expect(response.status).toBe(200);
-    expect((await response.json() as { account: string }).account).toBe("existing");
+    // The account is new, though the other setup made it: its workspace
+    // opens on first sign-in and the welcome says the account was made.
+    expect((await response.json() as { account: string }).account).toBe("created");
     expect(deps.createOrganization).toHaveBeenCalledWith(expect.objectContaining({ userId: "user-other-task" }));
+    expect(deps.rememberOrganization).toHaveBeenCalledWith("user-other-task", "org-new");
+    expect(deps.sendWelcome).toHaveBeenCalledWith(expect.objectContaining({ newAccount: true }));
+    // The other setup records the sign-up.
     expect(deps.recordSignup).not.toHaveBeenCalled();
   });
 
