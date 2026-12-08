@@ -96,9 +96,13 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
 async function sendEmailLink(email: string, newAccount: boolean): Promise<void> {
   const urls = socialAuthUrls(window.location.href);
   if (newAccount) {
+    // On an invitation page the account is made in this region, where the
+    // invitation is, even when the address has one in another region.
+    const invitationId = window.location.pathname.match(/^\/invite\/([0-9a-f-]+)$/iu)?.[1];
     await postJson("/api/auth/sign-up/email-link", {
       callbackURL: urls.callbackURL,
       email,
+      ...(invitationId ? { invitationId } : {}),
       newUserCallbackURL: urls.newUserCallbackURL,
     });
     return;

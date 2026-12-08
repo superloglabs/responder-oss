@@ -35,7 +35,7 @@ describe("signInLinkState", () => {
   });
 
   it("returns home instead of to another site", () => {
-    for (const callbackURL of ["https://evil.example/", "//evil.example/", "/\\evil.example"]) {
+    for (const callbackURL of ["https://evil.example/", "//evil.example/", "/\\evil.example", `${origin}//evil.example`]) {
       expect(verifyParameters(`?token=abc&callbackURL=${encodeURIComponent(callbackURL)}`)?.get("callbackURL")).toBe("/");
     }
   });
@@ -44,6 +44,8 @@ describe("signInLinkState", () => {
     expect(signInLinkState("?return=%2Foauth%2Fauthorize%3Fx%3D1&error=INVALID_TOKEN", origin))
       .toEqual({ kind: "invalid", returnTo: "/oauth/authorize?x=1" });
     expect(signInLinkState("?return=https%3A%2F%2Fevil.example%2F&error=INVALID_TOKEN", origin))
+      .toEqual({ kind: "invalid", returnTo: "/" });
+    expect(signInLinkState(`?return=${encodeURIComponent(`${origin}//evil.example`)}&error=INVALID_TOKEN`, origin))
       .toEqual({ kind: "invalid", returnTo: "/" });
     expect(signInLinkState("", origin)).toEqual({ kind: "invalid", returnTo: "/" });
   });

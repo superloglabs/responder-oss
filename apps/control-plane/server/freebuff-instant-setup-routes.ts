@@ -188,8 +188,17 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
     // registered this address without owning it.
     if (user && !user.emailVerified) return { code: "account_unverified", httpStatus: 409, status: "refused" };
     if (!user) {
-      user = await dependencies.createAccount({ email: assertion.email, name: nameFromEmail(assertion.email) });
-      accountCreated = true;
+      try {
+        user = await dependencies.createAccount({ email: assertion.email, name: nameFromEmail(assertion.email) });
+        accountCreated = true;
+      } catch (error) {
+        // Another setup for the same address made the account first.
+        const made = await dependencies.findAccount(assertion.email);
+        if (!made || made.banned || !made.emailVerified) throw error;
+        user = made;
+      }
+    }
+    if (accountCreated) {
       // Recorded now, so a failure later in setup still counts the sign-up.
       // It does not hold up the answer and logs its own failures.
       void dependencies.recordSignup({

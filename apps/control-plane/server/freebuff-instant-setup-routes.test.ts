@@ -237,6 +237,22 @@ describe("Freebuff instant setup", () => {
     expect(retry.createApiKey).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org-new" }));
   });
 
+  it("uses the account another setup for the same address just made", async () => {
+    const findAccount = vi.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ ...existingUser, id: "user-other-task" });
+    const deps = dependencies({
+      createAccount: vi.fn(async () => { throw new Error("duplicate key value violates unique constraint"); }),
+      findAccount,
+    });
+    const response = await post(deps, { assertion: assertion() });
+
+    expect(response.status).toBe(200);
+    expect((await response.json() as { account: string }).account).toBe("existing");
+    expect(deps.createOrganization).toHaveBeenCalledWith(expect.objectContaining({ userId: "user-other-task" }));
+    expect(deps.recordSignup).not.toHaveBeenCalled();
+  });
+
   it("answers even when the welcome email fails", async () => {
     const deps = dependencies({ sendWelcome: vi.fn(async () => { throw new Error("Resend down"); }) });
     expect((await post(deps, { assertion: assertion() })).status).toBe(200);

@@ -5,15 +5,20 @@
 
 export const signInLinkPath = "/sign-in/link";
 
+// A path that stays on this site: one slash, then no second slash or
+// backslash that a browser would read as another host.
+function isLocalPath(path: string): boolean {
+  return path.startsWith("/") && !path.startsWith("//") && !path.includes("\\");
+}
+
 // A return address on this site, as a path or on this origin; otherwise "/".
 function localAddress(value: string | null, origin: string): string {
   if (!value) return "/";
-  if (value.startsWith("/")) {
-    return value.startsWith("//") || value.includes("\\") ? "/" : value;
-  }
+  if (value.startsWith("/")) return isLocalPath(value) ? value : "/";
   try {
     const url = new URL(value);
-    return url.origin === origin ? `${url.pathname}${url.search}${url.hash}` : "/";
+    const path = `${url.pathname}${url.search}${url.hash}`;
+    return url.origin === origin && isLocalPath(path) ? path : "/";
   } catch {
     return "/";
   }

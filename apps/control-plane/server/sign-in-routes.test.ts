@@ -15,6 +15,7 @@ function setup(overrides: Partial<SignInRouteDependencies> = {}) {
   const dependencies: SignInRouteDependencies = {
     directory: () => null,
     findAccount: vi.fn(async () => null),
+    invitedHere: vi.fn(async () => false),
     lookupLimiter: { take: () => ({ allowed: true }) },
     otherCellWorkspaces: vi.fn(async () => []),
     rejectDisposable: vi.fn(async () => undefined),
@@ -125,6 +126,18 @@ describe("POST /sign-up/email-link", () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ cell: usCell, code: "ACCOUNT_IN_OTHER_REGION" });
     expect(dependencies.sendLink).not.toHaveBeenCalled();
+  });
+
+  it("sends a sign-up link for a pending invitation here, even with an account elsewhere", async () => {
+    const invitationId = "11111111-1111-4111-8111-111111111111";
+    const invitedHere = vi.fn(async () => true);
+    const { dependencies, post } = setup({ invitedHere, otherCellWorkspaces: vi.fn(async () => [{ cell: usCell }]) });
+    expect((await post("/sign-up/email-link", { email: "ada@example.com", invitationId })).status).toBe(200);
+    expect(invitedHere).toHaveBeenCalledWith(invitationId, "ada@example.com");
+    expect(dependencies.sendLink).toHaveBeenCalled();
+    // Without a matching invitation the other region still wins.
+    const uninvited = setup({ otherCellWorkspaces: vi.fn(async () => [{ cell: usCell }]) });
+    expect((await uninvited.post("/sign-up/email-link", { email: "ada@example.com", invitationId })).status).toBe(409);
   });
 
   it("limits sign-up links per client address", async () => {

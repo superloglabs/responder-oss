@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { cellDirectory, type Cell, type CellDirectory } from "../../../packages/core/src/cells.js";
+import { isPendingInvitationFor } from "../../../packages/core/src/db/organizations.js";
 import { getAuth, signupLinkToken } from "./auth.js";
 import { workspacesInOtherCells } from "./cells/member-workspaces.js";
 import { createRateLimiter } from "./rate-limit.js";
@@ -41,6 +42,8 @@ type Account = { accounts: Array<{ providerId: string }> };
 export type SignInRouteDependencies = {
   directory: () => CellDirectory | null;
   findAccount: (email: string) => Promise<Account | null>;
+  // Whether an invitation in this cell is pending for the address.
+  invitedHere: (invitationId: string, email: string) => Promise<boolean>;
   lookupLimiter: { take(key: string): { allowed: boolean } };
   otherCellWorkspaces: (email: string, directory: CellDirectory | null) => Promise<Array<{ cell: Cell }>>;
   rejectDisposable: typeof rejectDisposableSignUpEmail;
@@ -60,6 +63,7 @@ const defaultDependencies: SignInRouteDependencies = {
     const context = await getAuth().$context;
     return context.internalAdapter.findUserByEmail(email, { includeAccounts: true });
   },
+  invitedHere: (invitationId, email) => isPendingInvitationFor(invitationId, email),
   // Thirty lookups per client address every ten minutes.
   lookupLimiter: createRateLimiter({ limit: 30, windowMs: 10 * 60_000 }),
   otherCellWorkspaces: (email, directory) =>
@@ -82,6 +86,7 @@ const defaultDependencies: SignInRouteDependencies = {
 };
 
 const emailSchema = z.email().max(320);
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 function clientAddress(headers: Headers): string {
   return headers.get("x-responder-client-ip")?.split(",")[0]?.trim() || "unknown";
@@ -136,7 +141,8 @@ export function createSignInRoutes(
     })
     // Emails a link that creates the account when opened. An address that
     // already has an account here gets a sign-in link instead, and one with
-    // an account in another cell gets no link: the person signs in there.
+    // an account in another cell gets no link: the person signs in there,
+    // unless a pending invitation in this cell is for that address.
     .post("/sign-up/email-link", async (context) => {
       const headers = context.req.raw.headers;
       const address = clientAddress(headers);
@@ -144,7 +150,7 @@ export function createSignInRoutes(
         return context.json({ error: "Too many attempts. Try again in a few minutes." }, 429);
       }
       const body = (await context.req.json().catch(() => null)) as
-        | { callbackURL?: unknown; email?: unknown; newUserCallbackURL?: unknown }
+        | { callbackURL?: unknown; email?: unknown; invitationId?: unknown; newUserCallbackURL?: unknown }
         | null;
       const parsed = emailSchema.safeParse(typeof body?.email === "string" ? body.email.trim().toLowerCase() : null);
       if (!parsed.success) return context.json({ error: "Enter a valid email address" }, 400);
@@ -152,7 +158,11 @@ export function createSignInRoutes(
       const callbackURL = localUrl(body?.callbackURL, origins) ?? "/";
       const newUserCallbackURL = localUrl(body?.newUserCallbackURL, origins) ?? callbackURL;
       if (!(await dependencies.findAccount(email))) {
-        const elsewhere = (await dependencies.otherCellWorkspaces(email, dependencies.directory()).catch(() => []))[0];
+        const invitationId = typeof body?.invitationId === "string" && uuidPattern.test(body.invitationId) ? body.invitationId : null;
+        const invited = invitationId ? await dependencies.invitedHere(invitationId, email).catch(() => false) : false;
+        const elsewhere = invited
+          ? undefined
+          : (await dependencies.otherCellWorkspaces(email, dependencies.directory()).catch(() => []))[0];
         if (elsewhere) {
           const { id, label, url } = elsewhere.cell;
           return context.json({ cell: { id, label, url }, code: "ACCOUNT_IN_OTHER_REGION", error: `Your account is in the ${label} region. Sign in at ${new URL(url).host}.` }, 409);
