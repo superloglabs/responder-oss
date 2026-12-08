@@ -39,7 +39,7 @@ export function FindingsDestinationPicker({ choice, onChoose, actions, options, 
       </div>
     </Option>
     <Option provider="email" name="Email" selected={choice === "email"} onSelect={() => onChoose("email")}
-      description="Send the findings by email to workspace members" />
+      description="Send the findings by email to workspace members." />
   </div>;
 }
 
