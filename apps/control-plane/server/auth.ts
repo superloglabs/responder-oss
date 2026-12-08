@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { captureAnalyticsEvent } from "@responder/core/analytics";
 import { captureFreebuffSignupConversion } from "@responder/core/freebuff-conversions";
@@ -50,6 +50,7 @@ import {
   emailVerificationEmailBody,
   passwordResetEmailBody,
   signInLinkEmailBody,
+  signUpLinkEmailBody,
   workspaceInvitationEmailBody,
 } from "./email.js";
 import {
@@ -59,6 +60,7 @@ import {
   mcpRefreshTokenPrefix,
   mcpResourceUrl,
 } from "./mcp-oauth.js";
+import { createRateLimiter } from "./rate-limit.js";
 import { rejectDisposableSignUpEmail } from "./sign-up-email-check.js";
 
 export const superuserRoles = {
@@ -157,21 +159,31 @@ async function synchronizeSuperuserRole(
 // provider is the route parameter rather than part of the path.
 export function authSignupMethod(
   context: { path?: string; params?: Record<string, unknown> } | null | undefined,
-): "email" | "github" | "google" | "unknown" {
+): "email" | "email_link" | "github" | "google" | "unknown" {
   const path = context?.path ?? "";
   const provider = path.startsWith("/callback/") ? context?.params?.id : undefined;
   if (provider === "google" || provider === "github") return provider;
   if (path === "/sign-up/email") return "email";
+  if (path === "/magic-link/verify") return "email_link";
   return "unknown";
 }
 
 // The page a sign-up started on. A social sign-up returns through the
 // provider's callback, so its page is the return address saved in the OAuth
-// state; an email sign-up posts from the page itself, which the same-origin
-// Referer names.
+// state; a sign-up link carries it as the link's new-user return address;
+// an email sign-up posts from the page itself, which the same-origin Referer
+// names.
 export async function signupPageUrl(
-  context: { getHeader?: (name: string) => string | null | undefined } | null | undefined,
+  context: {
+    getHeader?: (name: string) => string | null | undefined;
+    path?: string;
+    query?: Record<string, unknown>;
+  } | null | undefined,
 ): Promise<string | null> {
+  if (context?.path === "/magic-link/verify") {
+    const page = context.query?.newUserCallbackURL ?? context.query?.callbackURL;
+    return typeof page === "string" && page ? page : null;
+  }
   let state: { callbackURL?: unknown; newUserURL?: unknown } | null = null;
   try {
     state = await getOAuthState();
@@ -374,16 +386,20 @@ export function createResponderAuth() {
       // Sign-in by emailed link, for existing accounts only. Accounts that
       // Freebuff instant setup creates have no password, so this is how
       // their people sign in, besides Google or GitHub with the same email.
+      // Sign-in by emailed link. Opening a link creates the account when
+      // there is none, but a link for an address without an account is only
+      // ever sent through POST /api/auth/sign-up/email-link, which vouches
+      // for it with a signed token (see sign-in-routes.ts).
       magicLink({
-        disableSignUp: true,
         expiresIn: signInLinkLifetimeSeconds,
         storeToken: "hashed",
-        // Not awaited, and sent only to existing accounts, so the response
-        // does not reveal whether the email has one.
-        sendMagicLink: async ({ email, token, url }, context) => {
+        // Not awaited, so the response does not reveal whether the email has
+        // an account.
+        sendMagicLink: async ({ email, metadata, token, url }, context) => {
           void sendSignInLinkEmail({
             email,
             findUser: (address) => context?.context.internalAdapter.findUserByEmail(address) ?? Promise.resolve(null),
+            signup: isSignupLinkToken(email, metadata?.signup),
             token,
             url,
           });
@@ -648,23 +664,54 @@ export function signInLinkPageUrl(verifyUrl: string): string {
   return page.toString();
 }
 
+// A sign-up link request from POST /api/auth/sign-up/email-link carries this
+// token in its metadata. Only the server can make it, so a request straight
+// to Better Auth's endpoint can't get a link for an address with no account.
+export function signupLinkToken(email: string, secret = process.env.BETTER_AUTH_SECRET ?? ""): string {
+  return createHmac("sha256", secret).update(`sign-up-link:${email.trim().toLowerCase()}`).digest("base64url");
+}
+
+export function isSignupLinkToken(
+  email: string,
+  token: unknown,
+  secret = process.env.BETTER_AUTH_SECRET ?? "",
+): boolean {
+  if (typeof token !== "string" || !secret) return false;
+  const expected = Buffer.from(signupLinkToken(email, secret));
+  const given = Buffer.from(token);
+  return expected.length === given.length && timingSafeEqual(expected, given);
+}
+
+// Links emailed to one address, whoever asks for them.
+const linksPerAddress = createRateLimiter({ limit: 5, windowMs: 60 * 60_000 });
+
 async function sendSignInLinkEmail(args: {
   email: string;
   findUser: (email: string) => Promise<{ user: { id: string } } | null>;
+  signup: boolean;
   token: string;
   url: string;
 }): Promise<void> {
   try {
     const found = await args.findUser(args.email);
-    if (!found) return;
+    // Without an account, only a vouched-for sign-up link is sent.
+    if (!found && !args.signup) return;
+    if (!linksPerAddress.take(args.email.trim().toLowerCase()).allowed) {
+      console.warn(JSON.stringify({ event: "sign_in_link_rate_limited", userId: found?.user.id ?? null }));
+      return;
+    }
+    const linkUrl = signInLinkPageUrl(args.url);
     const sent = await sendEmail({
-      ...signInLinkEmailBody({ signInUrl: signInLinkPageUrl(args.url) }),
+      ...(found ? signInLinkEmailBody({ signInUrl: linkUrl }) : signUpLinkEmailBody({ signUpUrl: linkUrl })),
       idempotencyKey: `sign-in-link/${createHash("sha256").update(args.token).digest("hex")}`,
-      subject: "Your Superlog sign-in link",
+      subject: found ? "Your Superlog sign-in link" : "Confirm your email to create your Superlog account",
       to: args.email,
     });
     if (!sent) return;
-    console.info(JSON.stringify({ event: "sign_in_link_delivery_success", userId: found.user.id }));
+    console.info(JSON.stringify({
+      event: found ? "sign_in_link_delivery_success" : "sign_up_link_delivery_success",
+      userId: found?.user.id ?? null,
+    }));
   } catch (error) {
     console.error(
       JSON.stringify({

@@ -1,21 +1,32 @@
-import { useState } from "react";
-import { AuthFrame, SignInLinkRequest } from "../components/auth-gate";
+import { useEffect, useState } from "react";
+import { AuthFrame } from "../components/auth-gate";
 import { signInLinkState } from "../sign-in-link";
 import { useDocumentTitle } from "../use-document-title";
+
+// A link works once, so the page leaves for the verify endpoint once, even
+// when an effect runs twice.
+let leftForVerify = false;
 
 // Where emailed sign-in links land. See sign-in-link.ts.
 export function SignInLinkPage() {
   useDocumentTitle("Sign in");
-  const [state] = useState(() => signInLinkState(window.location.search));
-  const [isOpening, setIsOpening] = useState(false);
+  const [state] = useState(() => signInLinkState(window.location.search, window.location.origin));
 
-  if (state.kind === "invalid") {
+  useEffect(() => {
+    if (state.kind !== "ready" || leftForVerify) return;
+    leftForVerify = true;
+    window.location.replace(state.verifyUrl);
+  }, [state]);
+
+  if (state.kind === "ready") {
     return (
       <AuthFrame>
-        <SignInLinkRequest
-          description="This sign-in link has expired or was already used. Enter your email for a new one."
-          heading="Link expired"
-        />
+        <div className="authIntro">
+          <h1>Signing you in…</h1>
+        </div>
+        <noscript>
+          <a className="button button--primary authSubmit" href={state.verifyUrl}>Continue</a>
+        </noscript>
       </AuthFrame>
     );
   }
@@ -23,17 +34,10 @@ export function SignInLinkPage() {
   return (
     <AuthFrame>
       <div className="authIntro">
-        <h1>Sign in to Superlog</h1>
-        <p>Continue to sign in with the link from your email.</p>
+        <h1>Link expired</h1>
+        <p className="authLead">This link has expired or was already used. Enter your email again for a new one.</p>
       </div>
-      <a
-        aria-busy={isOpening}
-        className="button button--primary authSubmit"
-        href={state.verifyUrl}
-        onClick={() => setIsOpening(true)}
-      >
-        {isOpening ? "Signing in…" : "Continue"}
-      </a>
+      <a className="button button--primary authSubmit" href="/app">Back to sign in</a>
     </AuthFrame>
   );
 }

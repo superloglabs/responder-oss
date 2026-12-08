@@ -222,7 +222,7 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
       }
       const canStart = isWorkspaceAdmin(tenant.role);
       if (!dependencies.billingEnabled()) {
-        return context.json({ active: true, billingEnabled: false, canStart, cardlessUntil: null, trialEndsAt: null });
+        return context.json({ active: true, billingEnabled: false, canStart, cardlessEndsAt: null, trialEndsAt: null });
       }
       try {
         const status = await dependencies.status(tenant.organizationId);
@@ -230,7 +230,7 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
           active: status.active,
           billingEnabled: true,
           canStart,
-          cardlessUntil: status.cardlessUntil,
+          cardlessEndsAt: status.cardlessEndsAt,
           trialEndsAt: status.trialEndsAt,
         });
       } catch (error) {

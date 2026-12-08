@@ -4,6 +4,9 @@ import {
   chartMax,
   formatBytes,
   formatDollars,
+  cardStep,
+  freeWeek,
+  freeWeekPlan,
   monthLabel,
   newErrorDays,
   planSummary,
@@ -138,5 +141,29 @@ describe("planSummary", () => {
 
   it("says the plan is unknown when billing could not be read", () => {
     expect(planSummary("unavailable", 7, now)).toMatchObject({ label: "Plan", progress: null, value: "Unavailable" });
+  });
+});
+
+describe("free week", () => {
+  const now = Date.parse("2026-12-10T12:00:00.000Z");
+
+  it("is absent without a cardless trial", () => {
+    expect(freeWeek(null, now)).toBeNull();
+    expect(freeWeek("not a date", now)).toBeNull();
+  });
+
+  it("asks for a card before and after the week ends", () => {
+    const open = freeWeek("2026-12-15T09:00:00.000Z", now)!;
+    expect(open.ended).toBe(false);
+    expect(cardStep(open, 0.04)).toEqual({
+      detail: "Telemetry is free until Dec 15. Add a card to keep it flowing after that, at $0.04 per GB.",
+      title: "Add a card",
+    });
+    expect(freeWeekPlan(open)).toEqual({ label: "Free until", value: "Dec 15" });
+
+    const ended = freeWeek("2026-12-09T09:00:00.000Z", now)!;
+    expect(ended.ended).toBe(true);
+    expect(cardStep(ended, 0.04).detail).toBe("Add a card to turn telemetry back on. You pay $0.04 per GB from then.");
+    expect(freeWeekPlan(ended)).toEqual({ label: "Free week", value: "Ended" });
   });
 });

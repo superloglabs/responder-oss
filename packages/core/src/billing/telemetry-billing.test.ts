@@ -34,6 +34,7 @@ const {
   TELEMETRY_GB_FEATURE_ID,
   cancelTelemetryPlan,
   resumeTelemetryPlan,
+  cardlessTrialOverride,
   createTelemetryTrialCheckout,
   customerCard,
   forgetTelemetryBilling,
@@ -72,7 +73,7 @@ describe("telemetry billing", () => {
 
   it("requires nothing of workspaces without the per-GB capability or with billing off", async () => {
     mocks.capability.mockResolvedValue(false);
-    expect(await telemetryBillingStatus(organizationId)).toEqual({ active: false, cardlessUntil: null, required: false, trialEndsAt: null });
+    expect(await telemetryBillingStatus(organizationId)).toEqual({ active: false, cardlessEndsAt: null, required: false, trialEndsAt: null });
     expect(await telemetryIngestAllowed(organizationId)).toBe(true);
     expect(await telemetryIsMetered(organizationId)).toBe(false);
 
@@ -92,7 +93,7 @@ describe("telemetry billing", () => {
 
     expect(await telemetryBillingStatus(organizationId)).toEqual({
       active: true,
-      cardlessUntil: null,
+      cardlessEndsAt: null,
       required: true,
       trialEndsAt: "2026-12-11T12:00:00.000Z",
     });
@@ -104,13 +105,13 @@ describe("telemetry billing", () => {
 
     expect(await telemetryBillingStatus(organizationId, Date.parse("2026-12-08T12:00:00.000Z"))).toEqual({
       active: true,
-      cardlessUntil: "2026-12-15T12:00:00.000Z",
+      cardlessEndsAt: "2026-12-15T12:00:00.000Z",
       required: true,
       trialEndsAt: null,
     });
     expect(await telemetryBillingStatus(organizationId, endsAt.getTime())).toEqual({
       active: false,
-      cardlessUntil: null,
+      cardlessEndsAt: "2026-12-15T12:00:00.000Z",
       required: true,
       trialEndsAt: null,
     });
@@ -122,7 +123,7 @@ describe("telemetry billing", () => {
 
     expect(await telemetryBillingStatus(organizationId, Date.parse("2026-12-08T12:00:00.000Z"))).toEqual({
       active: true,
-      cardlessUntil: null,
+      cardlessEndsAt: null,
       required: true,
       trialEndsAt: "2026-12-11T12:00:00.000Z",
     });
@@ -179,6 +180,21 @@ describe("telemetry billing", () => {
     expect(await createTelemetryTrialCheckout(organizationId, "https://superlog.sh/")).toBeNull();
     expect(mocks.attach).not.toHaveBeenCalled();
   });
+
+  it("carries a cardless trial's remaining days into checkout instead of a new trial", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-10T12:00:00.000Z") });
+    mocks.attach.mockResolvedValue({ paymentUrl: "https://checkout.stripe.com/c/pay/abc" });
+    mocks.cardlessEnd.mockResolvedValue(new Date("2026-12-15T12:00:00.000Z"));
+
+    await createTelemetryTrialCheckout(organizationId, "https://superlog.sh/");
+    expect(mocks.attach).toHaveBeenLastCalledWith(expect.objectContaining({
+      customize: { freeTrial: { cardRequired: true, durationLength: 5, durationType: "day" } },
+    }));
+
+    vi.setSystemTime(new Date("2026-12-16T12:00:00.000Z"));
+    await createTelemetryTrialCheckout(organizationId, "https://superlog.sh/");
+    expect(mocks.attach).toHaveBeenLastCalledWith(expect.objectContaining({ customize: { freeTrial: null } }));
+  });
 });
 
 describe("telemetry usage reports", () => {
@@ -207,6 +223,7 @@ describe("telemetry usage reports", () => {
     return {
       claim: vi.fn().mockResolvedValueOnce(reports).mockResolvedValue([]),
       complete: vi.fn(async () => undefined),
+      hasPlan: vi.fn(async () => true),
       now: () => new Date("2026-12-04T12:00:00.000Z"),
       release: vi.fn(async () => undefined),
       track,
@@ -252,6 +269,17 @@ describe("telemetry usage reports", () => {
     );
     mocks.track.mockRejectedValueOnce(Object.assign(new Error("server error"), { statusCode: 500 }));
     await expect(telemetryUsageReportDefaults.track(report("row-1", 0, 1_000), 0.000001)).rejects.toThrow("server error");
+  });
+
+  it("marks usage sent without a plan as reported without billing it", async () => {
+    const deps = dependencies([report("row-1", 0, 1_000), report("row-2", 0, 2_000)]);
+    deps.hasPlan.mockResolvedValue(false);
+
+    expect(await reportTelemetryUsage(deps)).toEqual({ failed: 0, reported: 2 });
+    expect(deps.track).not.toHaveBeenCalled();
+    expect(deps.complete).toHaveBeenCalledWith("row-1", 1_000);
+    // One lookup per workspace per run.
+    expect(deps.hasPlan).toHaveBeenCalledTimes(1);
   });
 
   it("does nothing with billing off", async () => {
@@ -322,5 +350,19 @@ describe("telemetry plan and account", () => {
     expect(await resumeTelemetryPlan(organizationId)).toBe(true);
     expect(mocks.update).toHaveBeenCalledWith({ cancelAction: "uncancel", customerId: organizationId, planId: "telemetry_payg" });
     delete process.env.BILLING_ENABLED;
+  });
+});
+
+describe("cardless trial override", () => {
+  const now = Date.parse("2026-12-10T12:00:00.000Z");
+
+  it("keeps the plan's own trial for workspaces that never had one", () => {
+    expect(cardlessTrialOverride(null, now)).toBeUndefined();
+  });
+
+  it("gives the days left of the cardless trial, and none after it ends", () => {
+    expect(cardlessTrialOverride(new Date("2026-12-15T09:00:00.000Z"), now))
+      .toEqual({ cardRequired: true, durationLength: 5, durationType: "day" });
+    expect(cardlessTrialOverride(new Date("2026-12-10T11:00:00.000Z"), now)).toBeNull();
   });
 });

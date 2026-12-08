@@ -6,8 +6,9 @@ export type TelemetryTrialState =
   | { kind: "error"; message: string }
   | { kind: "not-billed" }
   | { canStart: boolean; kind: "needs-trial" }
-  // Telemetry flows before a card is added, until `cardlessUntil`.
-  | { canStart: boolean; cardlessUntil: string; kind: "cardless" }
+  // A Freebuff workspace's free week without a card: telemetry flows until
+  // `cardlessEndsAt`, and is refused after it until a card is added.
+  | { canStart: boolean; cardlessEndsAt: string; ended: boolean; kind: "cardless" }
   | { kind: "active"; trialEndsAt: string | null };
 
 export function telemetryTrialState(
@@ -20,11 +21,16 @@ export function telemetryTrialState(
     return { kind: "error", message: typeof error === "string" ? error : "Unable to load billing" };
   }
   const body = response.body as
-    | { active?: unknown; canStart?: unknown; cardlessUntil?: unknown; trialEndsAt?: unknown }
+    | { active?: unknown; canStart?: unknown; cardlessEndsAt?: unknown; trialEndsAt?: unknown }
     | null;
   const started = new URLSearchParams(search).get("status") === "started";
-  if (!started && typeof body?.cardlessUntil === "string" && body.cardlessUntil) {
-    return { canStart: body.canStart !== false, cardlessUntil: body.cardlessUntil, kind: "cardless" };
+  if (!started && typeof body?.cardlessEndsAt === "string" && body.cardlessEndsAt) {
+    return {
+      canStart: body.canStart !== false,
+      cardlessEndsAt: body.cardlessEndsAt,
+      ended: body.active !== true,
+      kind: "cardless",
+    };
   }
   // Checkout returns before its webhook may have reached billing.
   if (body?.active === true || started) {
@@ -43,8 +49,8 @@ export function trialEndsLabel(trialEndsAt: string | null): string {
   return `Your trial ends on ${day}. After that, telemetry is billed per GB.`;
 }
 
-export function cardlessUntilLabel(cardlessUntil: string): string {
-  const date = new Date(cardlessUntil);
-  if (Number.isNaN(date.getTime())) return "for a few more days";
-  return `until ${new Intl.DateTimeFormat("en-US", { day: "numeric", month: "short" }).format(date)}`;
+export function cardlessEndsAtLabel(cardlessEndsAt: string): string {
+  const date = new Date(cardlessEndsAt);
+  if (Number.isNaN(date.getTime())) return "the end of the week";
+  return new Intl.DateTimeFormat("en-US", { day: "numeric", month: "short", timeZone: "UTC" }).format(date);
 }

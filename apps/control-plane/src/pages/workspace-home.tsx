@@ -11,19 +11,25 @@ import { useDocumentTitle } from "../use-document-title";
 import {
   dismissSetup,
   fetchTelemetryUsage,
+  startCardCheckout,
   fetchWorkspaceHome,
   type TelemetryUsage,
   type WorkspaceHome,
 } from "../workspace-home-api";
 import {
   cardLabel,
+  cardStep,
   formatBytes,
+  freeWeek as freeWeekFrom,
+  freeWeekEnd,
+  freeWeekPlan,
   formatDollars,
   newErrorDays,
   planSummary,
   setupSteps,
   shortAge,
   timeAgo,
+  type FreeWeek,
   type SetupStepId,
 } from "../workspace-home-presentation";
 import "./workspace-home.css";
@@ -60,6 +66,75 @@ function StepActions({ step }: { step: SetupStepId }) {
   if (step === "alert") return <>{copy("Ask your agent to add them")}<Link className="homeStep__action" to="/alerts/new">Create one</Link></>;
   if (step === "slack") return <Link className="homeStep__action" to="/settings">Connect Slack</Link>;
   return <><Link className="homeStep__action" to="/telemetry/setup/opentelemetry">Copy the settings</Link>{copy("Ask your agent to do it")}</>;
+}
+
+// Opens checkout for a card. Only owners and admins can add one.
+function useCardCheckout() {
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function open() {
+    setError(null);
+    setOpening(true);
+    try {
+      const { url } = await startCardCheckout();
+      if (url) {
+        window.location.assign(url);
+        return;
+      }
+      window.location.reload();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Couldn't open checkout");
+      setOpening(false);
+    }
+  }
+  return { error, open, opening };
+}
+
+type CardPrompt = { canManage: boolean; pricePerGb: number; week: FreeWeek };
+
+// The first step while a Freebuff workspace has no card. It can't be
+// dismissed, since telemetry stops without it.
+function CardSetup({ card, facts }: { card: CardPrompt; facts: WorkspaceHome["setup"]["facts"] }) {
+  const checkout = useCardCheckout();
+  const progress = facts ? setupSteps(facts) : null;
+  const done = progress?.done ?? 0;
+  const total = (progress?.steps.length ?? 0) + 1;
+  const step = cardStep(card.week, card.pricePerGb);
+  return (
+    <section aria-labelledby="home-setup" className="homeRail__section">
+      <div className="homeSection__head">
+        <div><h2 id="home-setup">Set up</h2><p>{done} of {total} done</p></div>
+      </div>
+      <div className="homeStep">
+        <p className="homeStep__title">Step {done + 1} <span>·</span> {step.title}</p>
+        <p className="homeStep__detail">{step.detail}</p>
+        <div className="homeStep__actions">
+          {card.canManage ? (
+            <button className="homeStep__action" disabled={checkout.opening} onClick={() => void checkout.open()} type="button">
+              {checkout.opening ? "Opening checkout…" : "Add card"}
+            </button>
+          ) : <p className="homeStep__note">Ask a workspace owner or admin to add a card.</p>}
+        </div>
+        {checkout.error ? <p className="homeStep__note" role="alert">{checkout.error}</p> : null}
+      </div>
+    </section>
+  );
+}
+
+// The red line along the top of the sheet once the free week has ended.
+function PausedAlert({ card }: { card: CardPrompt }) {
+  const checkout = useCardCheckout();
+  return (
+    <div className="sheetAlert" role="alert">
+      <p><strong>Telemetry is paused.</strong> Your free week ended on {freeWeekEnd(card.week)}, so data from your services is refused.</p>
+      {card.canManage ? (
+        <button className="sheetAlert__action" disabled={checkout.opening} onClick={() => void checkout.open()} type="button">
+          {checkout.opening ? "Opening checkout…" : "Add card"}
+        </button>
+      ) : <p className="sheetAlert__note">Ask a workspace owner or admin to add a card.</p>}
+      {checkout.error ? <p className="sheetAlert__note">{checkout.error}</p> : null}
+    </div>
+  );
 }
 
 function Setup({ home, onDismiss }: { home: WorkspaceHome; onDismiss: () => void }) {
@@ -212,7 +287,12 @@ function SignalCard({ billing: loaded, findings: findingsLoad }: {
   );
 }
 
-function BillingCard({ error, signalPrice, usage }: { error: string | undefined; signalPrice: number | null; usage: TelemetryUsage | undefined }) {
+function BillingCard({ error, signalPrice, usage, week }: {
+  error: string | undefined;
+  signalPrice: number | null;
+  usage: TelemetryUsage | undefined;
+  week: FreeWeek | null;
+}) {
   if (!usage) {
     return (
       <HomeCard subtitle={error ? "Couldn't load" : "Loading…"} title="Billing" to="/settings/usage">
@@ -220,7 +300,9 @@ function BillingCard({ error, signalPrice, usage }: { error: string | undefined;
       </HomeCard>
     );
   }
-  const plan = planSummary(usage.accountUnavailable ? "unavailable" : usage.account?.plan ?? null, usage.trialDays);
+  const plan = week
+    ? freeWeekPlan(week)
+    : planSummary(usage.accountUnavailable ? "unavailable" : usage.account?.plan ?? null, usage.trialDays);
   const rate = signalPrice ? `$${signalPrice}/mo + $${usage.pricePerGb}/GB` : `$${usage.pricePerGb} per GB`;
   const card = cardLabel(usage.account?.card ?? null);
   const billed = usage.metered && usage.billingEnabled;
@@ -231,8 +313,8 @@ function BillingCard({ error, signalPrice, usage }: { error: string | undefined;
           <div className="homeCard__lead"><span>{plan.label}</span><strong>{plan.value}</strong></div>
         ) : null}
         <HomeRows rows={[
-          { label: billed && plan.label === "Free trial" ? "Then" : "Rate", value: rate },
-          ...(card ? [{ label: "Card", value: card }] : []),
+          { label: billed && (plan.label === "Free trial" || week) ? "Then" : "Rate", value: rate },
+          ...(card ? [{ label: "Card", value: card }] : week ? [{ label: "Card", value: "Not added" }] : []),
         ]} />
         <p className="homeCard__note">
           {usage.spendLimitCents ? <>Limit {formatDollars(usage.spendLimitCents / 100)} a month</> : <>No spend limit <span>·</span> <u>Add limit</u></>}
@@ -261,12 +343,16 @@ export function WorkspaceHomePage() {
   const status = home.value?.status;
   const receiving = Boolean(status?.lastSeenAt);
   const trialing = usage.value?.account?.plan.status === "trialing";
+  const week = usage.value?.metered && usage.value.billingEnabled ? freeWeekFrom(usage.value.cardlessEndsAt) : null;
+  const card: CardPrompt | null = week && usage.value
+    ? { canManage: usage.value.canManage, pricePerGb: usage.value.pricePerGb, week }
+    : null;
 
   return (
-    <AppShell active="home" redesigned wide>
+    <AppShell active="home" redesigned sheetAlert={card?.week.ended ? <PausedAlert card={card} /> : null} wide>
       <div className="home">
         <div className="home__main">
-          <Link className="homeStatus" to="/telemetry">
+          {card?.week.ended ? null : <Link className="homeStatus" to="/telemetry">
             <div>
               <p className="homeStatus__title">Telemetry <span>·</span> <em className={receiving ? "isOk" : "isIdle"}>{receiving ? "Receiving" : "Waiting for data"}</em></p>
               <p className="homeStatus__detail">
@@ -276,7 +362,7 @@ export function WorkspaceHomePage() {
               </p>
             </div>
             <svg aria-hidden="true" fill="none" height="16" viewBox="0 0 16 16" width="16"><path d="M8 3v10M3 8h10" stroke="currentColor" strokeLinecap="round" strokeWidth="1.3" /></svg>
-          </Link>
+          </Link>}
 
           <section aria-labelledby="home-spend" className="homeSpend">
             <div className="homeSpend__head">
@@ -305,12 +391,12 @@ export function WorkspaceHomePage() {
               </div>
             </HomeCard>
             <SignalCard billing={signal ? signalBilling : { value: null }} findings={findings} />
-            <BillingCard error={usage.error} signalPrice={signalPrice} usage={usage.value} />
+            <BillingCard error={usage.error} signalPrice={signalPrice} usage={usage.value} week={week} />
           </div>
         </div>
 
         <aside aria-label="Setup and activity" className="home__rail">
-          {home.value && !dismissed ? (
+          {card ? <CardSetup card={card} facts={home.value?.setup.facts ?? null} /> : home.value && !dismissed ? (
             <Setup home={home.value} onDismiss={() => { setDismissed(true); void dismissSetup(); }} />
           ) : null}
           <NewErrors loaded={errors} />

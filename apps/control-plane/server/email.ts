@@ -63,6 +63,20 @@ export function signInLinkEmailBody(args: { signInUrl: string }): {
   };
 }
 
+export function signUpLinkEmailBody(args: { signUpUrl: string }): {
+  html: string;
+  text: string;
+} {
+  const safeUrl = escapeHtml(args.signUpUrl);
+
+  return {
+    text: `Confirm this email to create your Superlog account.\n\nCreate account: ${args.signUpUrl}\n\nThis link expires in 15 minutes and works once. If you didn't ask for it, you can ignore this email.`,
+    html: `<p>Confirm this email to create your Superlog account.</p>
+<p><a href="${safeUrl}">Create account</a></p>
+<p style="color:#888">This link expires in 15 minutes and works once. If you didn't ask for it, you can ignore this email.</p>`,
+  };
+}
+
 // Sent when Freebuff instant setup makes a Superlog workspace for someone,
 // either with a new account or in the account their email already has.
 export function freebuffWelcomeEmailBody(args: {

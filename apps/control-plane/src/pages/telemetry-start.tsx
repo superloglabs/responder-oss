@@ -552,7 +552,7 @@ export function TelemetryStartPage() {
       </>
     );
   } else if (!session.data) {
-    content = <SignIn allowLegacyHandoff={false} />;
+    content = <SignIn />;
   } else {
     const sessionId = agentSetupSessionId(window.location.search);
     content = sessionId ? (

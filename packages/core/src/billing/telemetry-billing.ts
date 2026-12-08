@@ -32,9 +32,9 @@ export type TelemetryBillingStatus = {
   // Whether the workspace may send telemetry now: its plan is active or
   // trialing, or its cardless trial is open.
   active: boolean;
-  // When the cardless trial ends, while it is open and no plan is active.
-  // Adding a card before then keeps telemetry flowing.
-  cardlessUntil: string | null;
+  // When the workspace's cardless trial ends or ended, while no plan is
+  // active. It is in the future while telemetry still flows without a card.
+  cardlessEndsAt: string | null;
   required: boolean;
   trialEndsAt: string | null;
 };
@@ -114,16 +114,16 @@ export async function telemetryBillingStatus(
   now = Date.now(),
 ): Promise<TelemetryBillingStatus> {
   const required = billingIsEnabled() && await organizationHasCapability(organizationId, "telemetry_payg");
-  if (!required) return { active: false, cardlessUntil: null, required: false, trialEndsAt: null };
+  if (!required) return { active: false, cardlessEndsAt: null, required: false, trialEndsAt: null };
   const [customer, cardlessEnd] = await Promise.all([
     getCustomer(requireClient(), organizationId),
     telemetryCardlessTrialEnd(organizationId),
   ]);
   const subscription = payAsYouGoSubscription(customer);
-  const cardless = subscription === null && cardlessEnd !== null && cardlessEnd.getTime() > now;
+  const cardlessEndsAt = subscription === null ? cardlessEnd : null;
   return {
-    active: subscription !== null || cardless,
-    cardlessUntil: cardless ? cardlessEnd.toISOString() : null,
+    active: subscription !== null || (cardlessEndsAt !== null && cardlessEndsAt.getTime() > now),
+    cardlessEndsAt: cardlessEndsAt?.toISOString() ?? null,
     required: true,
     trialEndsAt: subscription?.trialEndsAt ? new Date(subscription.trialEndsAt).toISOString() : null,
   };
@@ -155,8 +155,21 @@ export function forgetTelemetryBilling(organizationId?: string): void {
   allowedCache.clear(organizationId);
 }
 
-// The Stripe checkout that starts the trial. Null when the plan is already
-// active or trialing.
+// The plan's free trial for a workspace that had a cardless trial: the days
+// left of it, so adding a card doesn't start a second free period, or none
+// once it has ended. Undefined keeps the plan's own trial.
+export function cardlessTrialOverride(
+  cardlessEnd: Date | null,
+  now = Date.now(),
+): { cardRequired: true; durationLength: number; durationType: "day" } | null | undefined {
+  if (!cardlessEnd) return undefined;
+  const days = Math.ceil((cardlessEnd.getTime() - now) / (24 * 60 * 60 * 1000));
+  return days > 0 ? { cardRequired: true, durationLength: days, durationType: "day" } : null;
+}
+
+// The Stripe checkout that starts the plan. Null when the plan is already
+// active or trialing. A workspace that had a cardless trial gets what is left
+// of it as the plan's trial, and none once it has ended.
 export async function createTelemetryTrialCheckout(
   organizationId: string,
   successUrl: string,
@@ -164,10 +177,16 @@ export async function createTelemetryTrialCheckout(
 ): Promise<string | null> {
   if (!billingIsEnabled()) throw new Error("Billing is disabled");
   const client = requireClient();
-  if (payAsYouGoSubscription(await getCustomer(client, organizationId, data))) return null;
+  const [customer, cardlessEnd] = await Promise.all([
+    getCustomer(client, organizationId, data),
+    telemetryCardlessTrialEnd(organizationId),
+  ]);
+  if (payAsYouGoSubscription(customer)) return null;
+  const freeTrial = cardlessTrialOverride(cardlessEnd);
   const result = await client.billing.attach({
     checkoutSessionParams: businessCheckoutSessionParams,
     customerId: organizationId,
+    ...(freeTrial === undefined ? {} : { customize: { freeTrial } }),
     planId: TELEMETRY_PAYG_PLAN_ID,
     redirectMode: "always",
     successUrl,
@@ -283,6 +302,9 @@ function hasStatus(error: unknown, status: number): boolean {
 export type TelemetryUsageReportDependencies = {
   claim: typeof claimUnreportedTelemetryUsage;
   complete: typeof completeTelemetryUsageReport;
+  // Whether the workspace has the per-GB plan, trialing or paid. Usage sent
+  // without it, as during a cardless trial, is not billed.
+  hasPlan: (organizationId: string) => Promise<boolean>;
   now: () => Date;
   release: typeof releaseTelemetryUsageReport;
   track: (report: TelemetryUsageReport, gb: number) => Promise<void>;
@@ -291,6 +313,8 @@ export type TelemetryUsageReportDependencies = {
 export const telemetryUsageReportDefaults: TelemetryUsageReportDependencies = {
   claim: claimUnreportedTelemetryUsage,
   complete: completeTelemetryUsageReport,
+  hasPlan: async (organizationId) =>
+    payAsYouGoSubscription(await getCustomer(requireClient(), organizationId)) !== null,
   now: () => new Date(),
   release: releaseTelemetryUsageReport,
   track: async (report, gb) => {
@@ -333,12 +357,22 @@ export async function reportTelemetryUsage(
   const notBefore = new Date(settledBefore.getTime() - retryWindowMs);
   let failed = 0;
   let reported = 0;
+  // Each workspace's plan is looked up once per run.
+  const plans = new Map<string, Promise<boolean>>();
+  const hasPlan = (organizationId: string) => {
+    let plan = plans.get(organizationId);
+    if (!plan) {
+      plan = dependencies.hasPlan(organizationId);
+      plans.set(organizationId, plan);
+    }
+    return plan;
+  };
   for (;;) {
     const reports = await dependencies.claim({ limit: reportBatch, notBefore, settledBefore, staleMs: staleClaimMs });
     for (const report of reports) {
       const bytes = report.reportingBytes - report.reportedBytes;
       try {
-        if (bytes > 0) await dependencies.track(report, telemetryUsageGb(bytes));
+        if (bytes > 0 && await hasPlan(report.organizationId)) await dependencies.track(report, telemetryUsageGb(bytes));
         await dependencies.complete(report.id, report.reportingBytes);
         reported += 1;
       } catch (error) {

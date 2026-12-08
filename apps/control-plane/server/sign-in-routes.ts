@@ -1,0 +1,171 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import { cellDirectory, type Cell, type CellDirectory } from "../../../packages/core/src/cells.js";
+import { getAuth, signupLinkToken } from "./auth.js";
+import { workspacesInOtherCells } from "./cells/member-workspaces.js";
+import { createRateLimiter } from "./rate-limit.js";
+import { rejectDisposableSignUpEmail } from "./sign-up-email-check.js";
+
+// Email-first sign-in. The page asks for an email, then this lookup says
+// what comes next:
+//
+// - password: the account has a password. The page asks for it, and offers
+//   an emailed sign-in link instead.
+// - social: the account signs in only with Google or GitHub. The page goes
+//   straight to that provider.
+// - link: the account has neither. The page emails a sign-in link at once.
+// - new: no account here or in another cell. The page emails a sign-up
+//   link, and the account is made when the link is opened.
+// - elsewhere: the account is in another regional cell.
+//
+// The answer tells anyone whether an address has an account and how it signs
+// in, as every email-first sign-in does. Lookups are limited per client
+// address here and at the edge, and the answer names no workspaces.
+//
+// Sign-up links go through POST /api/auth/sign-up/email-link rather than
+// Better Auth's sign-in endpoint, so the edge's sign-up rules (hosting and
+// anonymous addresses, blocked email domains) cover them. Better Auth's own
+// endpoint only ever emails accounts that already exist.
+
+export type SignInMethod =
+  | { method: "password"; providers: SocialProvider[] }
+  | { method: "social"; provider: SocialProvider }
+  | { method: "link" }
+  | { method: "new" }
+  | { cell: Pick<Cell, "id" | "label" | "url">; method: "elsewhere" };
+
+export type SocialProvider = "github" | "google";
+
+type Account = { accounts: Array<{ providerId: string }> };
+
+export type SignInRouteDependencies = {
+  directory: () => CellDirectory | null;
+  findAccount: (email: string) => Promise<Account | null>;
+  lookupLimiter: { take(key: string): { allowed: boolean } };
+  otherCellWorkspaces: (email: string, directory: CellDirectory | null) => Promise<Array<{ cell: Cell }>>;
+  rejectDisposable: typeof rejectDisposableSignUpEmail;
+  sendLink: (input: {
+    callbackURL: string;
+    email: string;
+    headers: Headers;
+    newUserCallbackURL: string;
+    signupToken: string;
+  }) => Promise<void>;
+  signupLimiter: { take(key: string): { allowed: boolean } };
+};
+
+const defaultDependencies: SignInRouteDependencies = {
+  directory: cellDirectory,
+  async findAccount(email) {
+    const context = await getAuth().$context;
+    return context.internalAdapter.findUserByEmail(email, { includeAccounts: true });
+  },
+  // Thirty lookups per client address every ten minutes.
+  lookupLimiter: createRateLimiter({ limit: 30, windowMs: 10 * 60_000 }),
+  otherCellWorkspaces: (email, directory) =>
+    workspacesInOtherCells({ directory, email, token: process.env.RESPONDER_CELL_TOKEN?.trim() || undefined }),
+  rejectDisposable: rejectDisposableSignUpEmail,
+  async sendLink({ callbackURL, email, headers, newUserCallbackURL, signupToken }) {
+    await getAuth().api.signInMagicLink({
+      body: {
+        callbackURL,
+        email,
+        errorCallbackURL: "/sign-in/link",
+        metadata: { signup: signupToken },
+        newUserCallbackURL,
+      },
+      headers,
+    });
+  },
+  // Ten sign-up links per client address every ten minutes.
+  signupLimiter: createRateLimiter({ limit: 10, windowMs: 10 * 60_000 }),
+};
+
+const emailSchema = z.email().max(320);
+
+function clientAddress(headers: Headers): string {
+  return headers.get("x-responder-client-ip")?.split(",")[0]?.trim() || "unknown";
+}
+
+export function signInMethodFor(account: Account): SignInMethod {
+  const providers = (["google", "github"] as const).filter((provider) =>
+    account.accounts.some((entry) => entry.providerId === provider),
+  );
+  if (account.accounts.some((entry) => entry.providerId === "credential")) return { method: "password", providers };
+  if (providers[0]) return { method: "social", provider: providers[0] };
+  return { method: "link" };
+}
+
+// Return addresses on this site only, as a path or on one of its origins.
+function localUrl(value: unknown, origins: string[]): string | null {
+  if (typeof value !== "string" || !value) return null;
+  if (value.startsWith("/") && !value.startsWith("//") && !value.includes("\\")) return value;
+  try {
+    const url = new URL(value);
+    return origins.includes(url.origin) ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function createSignInRoutes(
+  options: { origins: string[] },
+  overrides: Partial<SignInRouteDependencies> = {},
+) {
+  const dependencies = { ...defaultDependencies, ...overrides };
+  const origins = options.origins.map((origin) => new URL(origin).origin);
+
+  return new Hono()
+    .post("/sign-in/lookup", async (context) => {
+      if (!dependencies.lookupLimiter.take(clientAddress(context.req.raw.headers)).allowed) {
+        return context.json({ error: "Too many attempts. Try again in a few minutes." }, 429);
+      }
+      const body = (await context.req.json().catch(() => null)) as { email?: unknown } | null;
+      const parsed = emailSchema.safeParse(typeof body?.email === "string" ? body.email.trim().toLowerCase() : null);
+      if (!parsed.success) return context.json({ error: "Enter a valid email address" }, 400);
+      const email = parsed.data;
+      const account = await dependencies.findAccount(email);
+      if (account) return context.json(signInMethodFor(account));
+      const directory = dependencies.directory();
+      const elsewhere = (await dependencies.otherCellWorkspaces(email, directory).catch(() => []))[0];
+      if (elsewhere) {
+        const { id, label, url } = elsewhere.cell;
+        return context.json({ cell: { id, label, url }, method: "elsewhere" } satisfies SignInMethod);
+      }
+      return context.json({ method: "new" } satisfies SignInMethod);
+    })
+    // Emails a link that creates the account when opened. An address that
+    // already has an account gets a sign-in link instead.
+    .post("/sign-up/email-link", async (context) => {
+      const headers = context.req.raw.headers;
+      const address = clientAddress(headers);
+      if (!dependencies.signupLimiter.take(address).allowed) {
+        return context.json({ error: "Too many attempts. Try again in a few minutes." }, 429);
+      }
+      const body = (await context.req.json().catch(() => null)) as
+        | { callbackURL?: unknown; email?: unknown; newUserCallbackURL?: unknown }
+        | null;
+      const parsed = emailSchema.safeParse(typeof body?.email === "string" ? body.email.trim().toLowerCase() : null);
+      if (!parsed.success) return context.json({ error: "Enter a valid email address" }, 400);
+      const email = parsed.data;
+      const callbackURL = localUrl(body?.callbackURL, origins) ?? "/";
+      const newUserCallbackURL = localUrl(body?.newUserCallbackURL, origins) ?? callbackURL;
+      try {
+        await dependencies.rejectDisposable(email, { clientKey: address });
+      } catch (error) {
+        const apiError = error as { body?: { code?: unknown; message?: unknown } };
+        const message = typeof apiError.body?.message === "string" ? apiError.body.message : "This email can't be used";
+        return context.json({ code: apiError.body?.code ?? null, error: message }, 400);
+      }
+      try {
+        await dependencies.sendLink({ callbackURL, email, headers, newUserCallbackURL, signupToken: signupLinkToken(email) });
+      } catch (error) {
+        console.error(JSON.stringify({
+          errorCode: error instanceof Error ? error.constructor.name : "unknown",
+          event: "sign_up_link_request_failed",
+        }));
+        return context.json({ error: "Could not send the link. Try again." }, 502);
+      }
+      return context.json({ status: true });
+    });
+}

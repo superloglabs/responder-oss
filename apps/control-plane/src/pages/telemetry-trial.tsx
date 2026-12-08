@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { AppShell } from "../components/app-shell";
 import { CardContentSkeleton } from "../components/screen-skeletons";
 import { TelemetryTrialPrice, telemetryTrialDays } from "../components/telemetry-trial";
-import { cardlessUntilLabel, telemetryTrialState, trialEndsLabel, type TelemetryTrialState } from "../telemetry-trial-state";
+import { cardlessEndsAtLabel, telemetryTrialState, trialEndsLabel, type TelemetryTrialState } from "../telemetry-trial-state";
 import { useDocumentTitle } from "../use-document-title";
 import "../components/telemetry.css";
 
@@ -76,13 +76,20 @@ export function TelemetryTrialPage() {
           </section>
         ) : (
           <>
-            {state.kind === "cardless" ? (
+            {state.kind === "cardless" && state.ended ? (
+              <section className="telemetryTrial__intro">
+                <h1>Add a card to turn telemetry back on</h1>
+                <p>
+                  Your free week ended on {cardlessEndsAtLabel(state.cardlessEndsAt)}, so data from your services is
+                  refused. Add a card and it's accepted again right away. Then pay only for what you send.
+                </p>
+              </section>
+            ) : state.kind === "cardless" ? (
               <section className="telemetryTrial__intro">
                 <h1>Add a card to keep your telemetry</h1>
                 <p>
-                  This workspace receives telemetry without a card {cardlessUntilLabel(state.cardlessUntil)}. Add a
-                  card to keep it after that. Your {telemetryTrialDays}-day free trial starts then, and you won't be
-                  charged until it ends.
+                  Telemetry is free until {cardlessEndsAtLabel(state.cardlessEndsAt)}. Add a card to keep it flowing
+                  after that. You won't be charged before then.
                 </p>
               </section>
             ) : (
@@ -97,7 +104,7 @@ export function TelemetryTrialPage() {
             <TelemetryTrialPrice />
             {error ? <p className="authError" role="alert">{error}</p> : null}
             {(state.kind === "needs-trial" || state.kind === "cardless") && !state.canStart ? (
-              <p>Ask a workspace owner or admin to start the trial.</p>
+              <p>Ask a workspace owner or admin to {state.kind === "cardless" ? "add a card" : "start the trial"}.</p>
             ) : (
               <button
                 className="button button--primary telemetryTrial__start"
@@ -105,7 +112,7 @@ export function TelemetryTrialPage() {
                 onClick={() => void startTrial()}
                 type="button"
               >
-                {isSubmitting ? "Opening checkout…" : "Add card and start trial"}
+                {isSubmitting ? "Opening checkout…" : state.kind === "cardless" ? "Add card" : "Add card and start trial"}
               </button>
             )}
           </>

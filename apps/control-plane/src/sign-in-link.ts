@@ -1,26 +1,37 @@
 // The sign-in link page. Emailed sign-in links open it rather than Better
-// Auth's verify endpoint, so a mail scanner that opens links does not spend
-// the link: the person clicks once more to sign in.
+// Auth's verify endpoint. It continues to the verify endpoint from a script
+// as it loads, so a mail scanner that only fetches the link doesn't spend it,
+// and the person sees no extra step.
 
 export const signInLinkPath = "/sign-in/link";
 
-// A return path on this site, or "/".
-function localPath(value: string | null): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return "/";
-  return value;
+// A return address on this site, as a path or on this origin; otherwise "/".
+function localAddress(value: string | null, origin: string): string {
+  if (!value) return "/";
+  if (value.startsWith("/")) {
+    return value.startsWith("//") || value.includes("\\") ? "/" : value;
+  }
+  try {
+    const url = new URL(value);
+    return url.origin === origin ? `${url.pathname}${url.search}` : "/";
+  } catch {
+    return "/";
+  }
 }
 
 export type SignInLinkState =
   | { kind: "ready"; verifyUrl: string }
   | { kind: "invalid" };
 
-export function signInLinkState(search: string): SignInLinkState {
+export function signInLinkState(search: string, origin: string): SignInLinkState {
   const parameters = new URLSearchParams(search);
   const token = parameters.get("token");
   if (parameters.has("error") || !token) return { kind: "invalid" };
+  const callbackURL = localAddress(parameters.get("callbackURL"), origin);
   const verify = new URLSearchParams({
-    callbackURL: localPath(parameters.get("callbackURL")),
+    callbackURL,
     errorCallbackURL: signInLinkPath,
+    newUserCallbackURL: localAddress(parameters.get("newUserCallbackURL") ?? callbackURL, origin),
     token,
   });
   return { kind: "ready", verifyUrl: `/api/auth/magic-link/verify?${verify.toString()}` };

@@ -93,7 +93,7 @@ describe("ingest key operations", () => {
     mocks.collectorUrl.mockReturnValue("http://collector.telemetry.internal:4318");
     mocks.list.mockResolvedValue([key]);
     mocks.create.mockResolvedValue({ key, token: ingestToken });
-    mocks.billing.mockResolvedValue({ active: false, cardlessUntil: null, required: false, trialEndsAt: null });
+    mocks.billing.mockResolvedValue({ active: false, cardlessEndsAt: null, required: false, trialEndsAt: null });
   });
 
   afterEach(() => {
@@ -184,7 +184,7 @@ describe("ingest key operations", () => {
   });
 
   it("refuses keys to a workspace billed per GB until its trial starts", async () => {
-    mocks.billing.mockResolvedValue({ active: false, cardlessUntil: null, required: true, trialEndsAt: null });
+    mocks.billing.mockResolvedValue({ active: false, cardlessEndsAt: null, required: true, trialEndsAt: null });
 
     const result = await callTool("create_ingest_key", { name: "web" });
 
@@ -192,7 +192,7 @@ describe("ingest key operations", () => {
     expect(String(result.body.error)).toContain("http://localhost:3000/telemetry/trial");
     expect(mocks.create).not.toHaveBeenCalled();
 
-    mocks.billing.mockResolvedValue({ active: true, cardlessUntil: null, required: true, trialEndsAt: "2026-12-11T12:00:00.000Z" });
+    mocks.billing.mockResolvedValue({ active: true, cardlessEndsAt: null, required: true, trialEndsAt: "2026-12-11T12:00:00.000Z" });
     expect((await callTool("create_ingest_key", { name: "web" })).body).toMatchObject({ token: ingestToken });
   });
 });

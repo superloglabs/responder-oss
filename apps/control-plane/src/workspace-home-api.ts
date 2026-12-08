@@ -46,6 +46,9 @@ export type TelemetryUsage = {
   accountUnavailable: boolean;
   billingEnabled: boolean;
   canManage: boolean;
+  // When the free week without a card ends or ended, while the workspace has
+  // no plan. Only Freebuff instant-setup workspaces have one.
+  cardlessEndsAt: string | null;
   metered: boolean;
   pricePerGb: number;
   spendLimitCents: number | null;
@@ -92,4 +95,10 @@ export function resumeTelemetryPlan(): Promise<{ resumed: boolean }> {
 
 export function openTelemetryBillingPortal(): Promise<{ url: string }> {
   return json("/api/telemetry/usage/portal", send("POST"));
+}
+
+// Opens checkout to add a card to a workspace billed per GB. Null when the
+// plan is already active or billing is off.
+export function startCardCheckout(): Promise<{ url: string | null }> {
+  return json("/api/mcp-signup/trial", send("POST", {}));
 }

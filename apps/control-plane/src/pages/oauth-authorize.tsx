@@ -403,7 +403,7 @@ export function OAuthAuthorizePage() {
       </>
     );
   } else if (!session.data) {
-    content = <SignIn allowLegacyHandoff={false} allowRegionChoice={false} />;
+    content = <SignIn allowRegionChoice={false} />;
   } else {
     content = (
       <Consent

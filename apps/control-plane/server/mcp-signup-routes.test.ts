@@ -25,7 +25,7 @@ function setup(overrides: Partial<McpSignupRouteDependencies> = {}) {
     grantCapability: vi.fn(async () => undefined),
     hasCapability: vi.fn(async () => true),
     paygWorkspaces: vi.fn(async () => []),
-    status: vi.fn(async () => ({ active: false, cardlessUntil: null, required: true, trialEndsAt: null })),
+    status: vi.fn(async () => ({ active: false, cardlessEndsAt: null, required: true, trialEndsAt: null })),
     verifyQuery: vi.fn(async (query: string) => query === oauthQuery),
     withPersonLock: vi.fn(async (_userId: string, run: () => Promise<unknown>) => run()) as McpSignupRouteDependencies["withPersonLock"],
     ...overrides,
@@ -151,7 +151,7 @@ describe("MCP sign-up routes", () => {
   it("refuses another per-GB workspace while one of the person's has not started its trial", async () => {
     const { dependencies, post } = setup({
       paygWorkspaces: vi.fn(async () => [{ id: "81818181-8181-4818-8818-818181818181", name: "Acme" }]),
-      status: vi.fn(async () => ({ active: false, cardlessUntil: null, required: true, trialEndsAt: null })),
+      status: vi.fn(async () => ({ active: false, cardlessEndsAt: null, required: true, trialEndsAt: null })),
     });
 
     const response = await post("/workspace", { name: "Acme 2", oauthQuery, slug: "acme-2" });
@@ -193,7 +193,7 @@ describe("MCP sign-up routes", () => {
     const other = [{ id: "81818181-8181-4818-8818-818181818181", name: "Acme" }];
     const funded = setup({
       paygWorkspaces: vi.fn(async () => other),
-      status: vi.fn(async () => ({ active: true, cardlessUntil: null, required: true, trialEndsAt: null })),
+      status: vi.fn(async () => ({ active: true, cardlessEndsAt: null, required: true, trialEndsAt: null })),
     });
     expect((await funded.post("/workspace", { name: "Acme 2", oauthQuery, slug: "acme-2" })).status).toBe(201);
 
@@ -266,11 +266,11 @@ describe("MCP sign-up routes", () => {
   });
 
   it("reads whether the trial has started", async () => {
-    const { app } = setup({ status: vi.fn(async () => ({ active: true, cardlessUntil: null, required: true, trialEndsAt: "2026-12-11T00:00:00.000Z" })) });
+    const { app } = setup({ status: vi.fn(async () => ({ active: true, cardlessEndsAt: null, required: true, trialEndsAt: "2026-12-11T00:00:00.000Z" })) });
 
     const response = await app.request("https://superlog.test/api/mcp-signup/trial");
 
-    expect(await response.json()).toEqual({ active: true, billingEnabled: true, canStart: true, cardlessUntil: null, trialEndsAt: "2026-12-11T00:00:00.000Z" });
+    expect(await response.json()).toEqual({ active: true, billingEnabled: true, canStart: true, cardlessEndsAt: null, trialEndsAt: "2026-12-11T00:00:00.000Z" });
   });
 
   it("says whether the viewer can start the trial", async () => {
@@ -288,7 +288,7 @@ describe("MCP sign-up routes", () => {
     const { app, dependencies } = setup({ billingEnabled: vi.fn(() => false) });
 
     expect(await (await app.request("https://superlog.test/api/mcp-signup/trial")).json()).toEqual({
-      active: true, billingEnabled: false, canStart: true, cardlessUntil: null, trialEndsAt: null,
+      active: true, billingEnabled: false, canStart: true, cardlessEndsAt: null, trialEndsAt: null,
     });
     expect(dependencies.status).not.toHaveBeenCalled();
   });

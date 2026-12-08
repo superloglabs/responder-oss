@@ -10,6 +10,7 @@ import {
 } from "../../../../packages/core/src/billing/telemetry-billing.js";
 import { monthKey, monthWindow, telemetrySpendSummary } from "../../../../packages/core/src/billing/telemetry-spend.js";
 import { listOrganizationIntegrationAccounts } from "../../../../packages/core/src/db/integrations.js";
+import { telemetryCardlessTrialEnd } from "../../../../packages/core/src/db/telemetry-cardless-trials.js";
 import { organizationHasCapability } from "../../../../packages/core/src/db/organization-capabilities.js";
 import { listTelemetryAlerts } from "../../../../packages/core/src/db/telemetry-alerts.js";
 import { listTelemetryDashboards } from "../../../../packages/core/src/db/telemetry-dashboards.js";
@@ -34,6 +35,7 @@ type Tenant = { ok: true; organizationId: string; role: string; user: { email: s
 
 export type HomeRouteDependencies = {
   account: typeof telemetryBillingAccount;
+  cardlessEnd: typeof telemetryCardlessTrialEnd;
   billingEnabled: () => boolean;
   cancelPlan: typeof cancelTelemetryPlan;
   dismissSetup: typeof dismissTelemetrySetup;
@@ -173,6 +175,7 @@ async function setupFacts(organizationId: string): Promise<SetupFacts> {
 const defaultDependencies: HomeRouteDependencies = {
   account: telemetryBillingAccount,
   billingEnabled: billingIsEnabled,
+  cardlessEnd: telemetryCardlessTrialEnd,
   cancelPlan: cancelTelemetryPlan,
   dismissSetup: dismissTelemetrySetup,
   hasCapability: organizationHasCapability,
@@ -243,9 +246,12 @@ export function createHomeRoutes(overrides: Partial<HomeRouteDependencies> = {})
       if (!window) return context.json({ error: "Choose a month as YYYY-MM" }, 400);
       const metered = await dependencies.hasCapability(tenant.organizationId, "telemetry_payg");
       const billingEnabled = dependencies.billingEnabled();
-      const [rows, settings, account] = await Promise.all([
+      const [rows, settings, cardlessEnd, account] = await Promise.all([
         dependencies.usage(tenant.organizationId, window.from, window.to),
         dependencies.settings(tenant.organizationId),
+        metered && billingEnabled
+          ? dependencies.cardlessEnd(tenant.organizationId).catch(() => null)
+          : Promise.resolve(null),
         metered && billingEnabled
           ? dependencies.account(tenant.organizationId, { email: tenant.user.email, name: tenant.user.name }).then(
             (value) => ({ unavailable: false, value }),
@@ -267,6 +273,9 @@ export function createHomeRoutes(overrides: Partial<HomeRouteDependencies> = {})
         accountUnavailable: account.unavailable,
         billingEnabled,
         canManage: isAdmin(tenant.role),
+        // When the workspace's free week without a card ends or ended, while
+        // it has no plan. Freebuff instant setup workspaces have one.
+        cardlessEndsAt: cardlessEnd && account.value?.plan.status === "none" ? cardlessEnd.toISOString() : null,
         metered,
         pricePerGb: TELEMETRY_PRICE_PER_GB,
         spendLimitCents: settings.spendLimitCents,
