@@ -50,9 +50,15 @@ function lazyProduct<Module, Name extends keyof Module>(
   })) as unknown as Module[Name];
 }
 
-const AppFrameFallback = lazy(async () => ({
-  default: (await import("./components/app-frame-fallback")).AppFrameFallback,
-}));
+// The frame needs the workspace styles. They load with it here, not in
+// AuthGate, so standalone auth pages that import AuthGate do not get them.
+const AppFrameFallback = lazy(async () => {
+  const [{ AppFrameFallback: Fallback }] = await Promise.all([
+    import("./components/app-frame-fallback"),
+    import("./components/workspace.css"),
+  ]);
+  return { default: Fallback };
+});
 
 // Public pages load as one chunk, so the application does not download them.
 // The build prerenders each public page with its content and preloads this
