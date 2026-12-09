@@ -20,9 +20,8 @@ import { requestCapabilities } from "../organization-capabilities";
 import { newWorkspacePath } from "../primary-navigation";
 import { ProviderGlyph } from "./icons";
 import { ColorThemeToggle } from "./color-theme-toggle";
-import { OnboardingLoading } from "./onboarding-frame";
-import { AppFrameSkeleton, CardContentSkeleton, WorkspaceListSkeleton } from "./screen-skeletons";
-import { onboardingStepAtPath } from "../pages/onboarding-presentation";
+import { AppFrameFallback } from "./app-frame-fallback";
+import { CardContentSkeleton, WorkspaceListSkeleton } from "./screen-skeletons";
 import {
   cellSwitchUrl,
   fetchWorkspacesInOtherCells,
@@ -1159,12 +1158,7 @@ export function AuthGate({ children }: AuthGateProps) {
 
   // Guided setup keeps its card on screen while the session and the
   // workspace load.
-  const onboardingStep = onboardingStepAtPath(window.location.pathname);
-  const loading = onboardingStep ? (
-    <OnboardingLoading step={onboardingStep} />
-  ) : (
-    <AppFrameSkeleton />
-  );
+  const loading = <AppFrameFallback />;
 
   if (screen === "loading") return loading;
 
