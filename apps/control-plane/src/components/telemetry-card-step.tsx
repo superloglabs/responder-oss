@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Button } from "../design-system";
-import type { TelemetryTrialState } from "../telemetry-trial-state";
+import { cardlessEndsAtLabel, type TelemetryTrialState } from "../telemetry-trial-state";
 import { telemetryPricePerGb, telemetryTrialDays } from "./telemetry-trial";
 
 // The card step of Add telemetry. A workspace billed per GB has its telemetry
@@ -43,27 +43,27 @@ export function TelemetryCardStep({
     }
   }
 
+  const price = `Then ${telemetryPricePerGb} per GB of logs, traces, and metrics.`;
+  const description = ended
+    ? `Your free week ended on ${cardlessEndsAtLabel(state.cardlessEndsAt)}, so data from your services is refused. Add a card and it's accepted again right away. ${price}`
+    : `This workspace accepts telemetry once the trial starts. ${price} You won't be charged until the trial ends.`;
+
+  // Laid out like a product panel on Home: the decision on the left and its
+  // action in the trailing lane, with a black primary button.
   return (
-    <section aria-labelledby="telemetry-card-title" className="telemetrySetup__section telemetrySetup__card">
-      <h2 id="telemetry-card-title">
-        {ended ? "Add a card to turn telemetry back on" : `Add a card to start your ${telemetryTrialDays}-day free trial`}
-      </h2>
-      <p>
-        {ended
-          ? "Your free week has ended, so this workspace refuses telemetry until a card is added."
-          : `This workspace accepts telemetry once the trial starts. You won't be charged during the ${telemetryTrialDays} days.`}{" "}
-        After that, {telemetryPricePerGb} per GB of logs, traces and metrics, measured uncompressed.
-      </p>
+    <section aria-labelledby="telemetry-card-title" className="telemetryCard">
+      <div className="telemetryCard__body">
+        <h2 id="telemetry-card-title">{ended ? "Telemetry is paused" : `Start your ${telemetryTrialDays}-day free trial`}</h2>
+        <p>{description}</p>
+        {error ? <p className="formError" role="alert">{error}</p> : null}
+      </div>
       {state.canStart ? (
-        <div className="telemetrySetup__actions">
-          <Button loading={opening} onClick={() => void open()} variant="primary">
-            {ended ? "Add card" : "Add card and start trial"}
-          </Button>
-        </div>
+        <Button className="telemetryCard__action" loading={opening} onClick={() => void open()} variant="primary">
+          {ended ? "Add card" : "Add card and start trial"}
+        </Button>
       ) : (
-        <p className="telemetrySetup__note">Ask a workspace owner or admin to add a card.</p>
+        <p className="telemetryCard__note">Ask a workspace owner or admin to add a card.</p>
       )}
-      {error ? <p className="formError" role="alert">{error}</p> : null}
     </section>
   );
 }

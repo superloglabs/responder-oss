@@ -138,5 +138,13 @@ button.traceWaterfall__track { cursor: pointer; background-image: linear-gradien
 .telemetrySetup__keyControls input { flex: 1 1 auto; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid #e6e8ec; border-radius: 6px; outline: none; background: #fff; color: #1a1a1a; font: inherit; font-size: 13px; }
 .telemetrySetup__keyControls input:focus { border-color: #4e58f9; }
 .appShell--workspace .telemetrySetup__keyControls .dsButton { flex-shrink: 0; min-width: 76px; height: 32px; min-height: 32px; padding: 3px 10px; white-space: nowrap; }
-.telemetrySetup__card { align-items: flex-start; padding: 16px; border-radius: 12px; background: var(--ds-surface-base); outline: .5px solid var(--ds-border-default); }
-.telemetrySetup__card > p { max-width: 560px; }
+/* The card step of Add telemetry, styled as the telemetry status panel on
+   Home in the Paper page "Home + billing (console style)": shell panel,
+   15px medium title, 13px muted detail, black primary in the trailing lane. */
+.telemetryCard { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 16px 18px; border-radius: 8px; background: #fafafa; box-shadow: 0 0 0 .5px #00000017; }
+.telemetryCard__body { display: flex; flex: 1 1 360px; flex-direction: column; gap: 3px; min-width: 0; }
+.telemetrySetup .telemetryCard h2 { color: #121212; font-size: 15px; font-weight: 500; line-height: 22px; }
+.telemetryCard__body > p { max-width: 640px; margin: 0; color: #666; font-size: 13px; line-height: 20px; }
+.telemetryCard__note { flex-shrink: 0; margin: 0; color: #666; font-size: 13px; line-height: 20px; }
+.appShell--workspace .telemetryCard .telemetryCard__action { flex-shrink: 0; height: 28px; min-height: 28px; padding: 0 9px; border: 0; border-radius: 4px; color: #fff; font-weight: 600; line-height: 20px; text-shadow: 0 .5px .5px #0000004d; background: linear-gradient(#fff3, #fff0), #242424; box-shadow: inset 0 1px 2px #ffffff24, inset 0 -1px 2px #0000000f, 0 1px 1.5px #0003, 0 0 0 .5px #3a3a3a; }
+.appShell--workspace .telemetryCard .telemetryCard__action:hover:not(:disabled) { background: #3a3a3a; }
