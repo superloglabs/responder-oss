@@ -104,6 +104,8 @@ function appUrl(requestUrl: string, path: string): string {
 }
 
 const sessionIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+// An Add telemetry source page, such as /telemetry/setup/opentelemetry.
+const sourcePattern = /^[a-z]{1,32}$/u;
 const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 // A slug is the name's letters and digits plus a 37-character unique suffix.
 const maximumSlugLength = 140;
@@ -240,19 +242,24 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
     })
     // Starts checkout for the trial. From the OAuth page, checkout returns to
     // the same signed authorization request, so the flow resumes; from the
-    // web agent sign-up, to its prompt; from the app, to the trial page.
+    // web agent sign-up, to its prompt; from Add telemetry, to the page it
+    // was started on; from elsewhere in the app, to the trial page.
     .post("/trial", async (context) => {
       const access = await adminTenant(context.req.raw.headers);
       if (access.ok === false) return context.json({ error: access.error }, access.status);
       const { tenant } = access;
       if (!dependencies.billingEnabled()) return context.json({ url: null });
       const body = (await context.req.json().catch(() => null)) as
-        | { flow?: unknown; oauthQuery?: unknown; session?: unknown }
+        | { flow?: unknown; oauthQuery?: unknown; session?: unknown; source?: unknown }
         | null;
       // The prompt resumes only for the workspace the checkout was for.
       let returnPath = body?.flow === "web"
         ? `/telemetry/start?trial=started&workspace=${encodeURIComponent(tenant.organizationId)}`
         : "/telemetry/trial?status=started";
+      if (body?.flow === "setup") {
+        const source = typeof body.source === "string" && sourcePattern.test(body.source) ? `/${body.source}` : "";
+        returnPath = `/telemetry/setup${source}?status=started`;
+      }
       // A coding agent's setup session continues on the same page.
       if (body?.flow === "web" && typeof body.session === "string" && sessionIdPattern.test(body.session)) {
         returnPath = `/telemetry/start?session=${body.session}&trial=started`;

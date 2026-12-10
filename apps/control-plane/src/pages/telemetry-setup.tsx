@@ -3,10 +3,13 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { AppShell } from "../components/app-shell";
 import { TelemetrySetupSkeleton } from "../components/screen-skeletons";
+import { TelemetryCardStep } from "../components/telemetry-card-step";
 import { ProviderGlyph } from "../components/icons";
 import { Badge } from "../design-system";
 import { fetchTelemetrySources, type TelemetrySourceOverview } from "../telemetry-sources-api";
 import { telemetrySourceOptions } from "../telemetry-source-options";
+import { telemetryNeedsCard } from "../telemetry-trial-state";
+import { useTelemetryTrial } from "../use-telemetry-trial";
 import { useDocumentTitle } from "../use-document-title";
 import "../components/automation-run-history.css";
 import "../components/telemetry.css";
@@ -17,6 +20,7 @@ export function TelemetrySetupPage() {
   // Undefined while loading; null when the cell does not accept telemetry.
   const [overview, setOverview] = useState<TelemetrySourceOverview | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
+  const trial = useTelemetryTrial();
 
   const load = useCallback(async () => {
     try {
@@ -35,8 +39,8 @@ export function TelemetrySetupPage() {
       <header className="workspaceHeading">
         <h1><PlusCircleIcon aria-hidden="true" size={16} weight="bold" />Add telemetry</h1>
       </header>
-      {overview === undefined ? (
-        error ? (
+      {overview === undefined || trial.kind === "loading" ? (
+        error && overview === undefined ? (
           <div className="automationRuns__message" role="alert">
             <p>{error}</p>
             <button onClick={() => { setError(null); void load(); }} type="button">Retry</button>
@@ -56,6 +60,7 @@ export function TelemetrySetupPage() {
             Send logs, traces and metrics to this workspace. They appear in <Link to="/logs">Logs</Link>,{" "}
             <Link to="/traces">Traces</Link> and <Link to="/metrics">Metrics</Link>.
           </p>
+          {telemetryNeedsCard(trial) ? <TelemetryCardStep state={trial} /> : null}
           <ul aria-label="Telemetry sources" className="telemetrySources">
             {telemetrySourceOptions.map((option) => {
               const connected = overview.sources.filter((source) => source.provider === option.id).length;

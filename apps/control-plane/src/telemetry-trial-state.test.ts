@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardlessEndsAtLabel, telemetryTrialState, trialEndsLabel } from "./telemetry-trial-state";
+import { cardlessEndsAtLabel, telemetryNeedsCard, telemetryTrialState, trialEndsLabel } from "./telemetry-trial-state";
 
 describe("telemetry trial page", () => {
   it("asks a per-GB workspace to start its trial", () => {
@@ -57,5 +57,15 @@ describe("telemetry trial page", () => {
     // Local noon, so the day is Dec 11 in every time zone.
     expect(trialEndsLabel(new Date(2026, 11, 11, 12).toISOString())).toBe("Your trial ends on Dec 11. After that, telemetry is billed per GB.");
     expect(trialEndsLabel(null)).toBe("Telemetry from this workspace is being received.");
+  });
+
+  it("asks for a card in Add telemetry only while ingest refuses the workspace", () => {
+    expect(telemetryNeedsCard({ canStart: true, kind: "needs-trial" })).toBe(true);
+    expect(telemetryNeedsCard({ canStart: false, kind: "needs-trial" })).toBe(true);
+    expect(telemetryNeedsCard({ canStart: true, cardlessEndsAt: "2026-12-15T12:00:00.000Z", ended: true, kind: "cardless" })).toBe(true);
+    expect(telemetryNeedsCard({ canStart: true, cardlessEndsAt: "2026-12-15T12:00:00.000Z", ended: false, kind: "cardless" })).toBe(false);
+    expect(telemetryNeedsCard({ kind: "active", trialEndsAt: null })).toBe(false);
+    expect(telemetryNeedsCard({ kind: "not-billed" })).toBe(false);
+    expect(telemetryNeedsCard({ kind: "error", message: "Unable to load billing" })).toBe(false);
   });
 });

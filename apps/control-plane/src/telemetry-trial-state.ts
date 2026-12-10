@@ -54,3 +54,12 @@ export function cardlessEndsAtLabel(cardlessEndsAt: string): string {
   if (Number.isNaN(date.getTime())) return "the end of the week";
   return new Intl.DateTimeFormat("en-US", { day: "numeric", month: "short", timeZone: "UTC" }).format(date);
 }
+
+// Whether ingest refuses the workspace's telemetry until a card is added:
+// its trial has not started, or its cardless week has ended. Add telemetry
+// asks for the card before any source is set up.
+export function telemetryNeedsCard(
+  state: TelemetryTrialState,
+): state is Extract<TelemetryTrialState, { kind: "needs-trial" | "cardless" }> {
+  return state.kind === "needs-trial" || (state.kind === "cardless" && state.ended);
+}

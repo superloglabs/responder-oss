@@ -4,6 +4,7 @@ import { Link, Navigate, useParams } from "react-router-dom";
 import { relativeTime } from "../agents-api";
 import { AppShell } from "../components/app-shell";
 import { TelemetrySourceSkeleton } from "../components/screen-skeletons";
+import { TelemetryCardStep } from "../components/telemetry-card-step";
 import { ProviderGlyph } from "../components/icons";
 import { RailwayConnectionDialog } from "../components/railway-connection-dialog";
 import { RailwayLogReading } from "../components/railway-log-reading";
@@ -31,6 +32,8 @@ import {
   type TelemetrySourceSummary,
 } from "../telemetry-sources-api";
 import { telemetrySourceOption } from "../telemetry-source-options";
+import { telemetryNeedsCard } from "../telemetry-trial-state";
+import { useTelemetryTrial } from "../use-telemetry-trial";
 import { useDocumentTitle } from "../use-document-title";
 import { useScrambledText } from "../use-scrambled-text";
 import "../components/automation-run-history.css";
@@ -44,6 +47,7 @@ function errorText(cause: unknown, fallback: string): string {
 export function TelemetrySourcePage() {
   const { source } = useParams();
   const option = telemetrySourceOption(source);
+  const trial = useTelemetryTrial();
   useDocumentTitle(option ? `Add telemetry · ${option.title}` : "Add telemetry");
   if (!option) return <Navigate replace to="/telemetry/setup" />;
   return (
@@ -60,7 +64,17 @@ export function TelemetrySourcePage() {
       </header>
       <div className={`telemetrySetup${option.id === "aws" ? " telemetrySetup--aws" : ""}`}>
         <Link className="telemetrySetup__back" to="/telemetry/setup">← Add telemetry</Link>
-        {option.id === "opentelemetry" ? <OpenTelemetrySetup /> : <CloudSourceSetup provider={option.id} />}
+        {trial.kind === "loading" ? (
+          <TelemetrySourceSkeleton />
+        ) : telemetryNeedsCard(trial) ? (
+          // Ingest refuses the workspace's telemetry until a card is added,
+          // so the source's own steps wait for it.
+          <TelemetryCardStep source={option.id} state={trial} />
+        ) : option.id === "opentelemetry" ? (
+          <OpenTelemetrySetup />
+        ) : (
+          <CloudSourceSetup provider={option.id} />
+        )}
       </div>
     </AppShell>
   );
