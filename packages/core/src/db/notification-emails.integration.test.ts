@@ -140,6 +140,10 @@ describe.skipIf(!testUrl)("notification email outbox (PostgreSQL)", () => {
     expect(await reserveNotificationEmailQuota(seven, 2, now)).toBe(false);
     // A retry of an email that already has its place isn't refused.
     expect(await reserveNotificationEmailQuota(six, 2, now)).toBe(true);
+    // A reserved email waiting for its retry still holds its place.
+    await getDatabase().update(notificationEmails).set({ status: "pending" }).where(eq(notificationEmails.id, six.id));
+    expect(await reserveNotificationEmailQuota(seven, 2, now)).toBe(false);
+    await getDatabase().update(notificationEmails).set({ status: "sending" }).where(eq(notificationEmails.id, six.id));
     // Workers reserving at once can't pass the limit together.
     const results = await Promise.all([six, seven].map((email) => reserveNotificationEmailQuota(email, 3, now)));
     expect(results.filter(Boolean)).toHaveLength(2);
@@ -151,11 +155,15 @@ describe.skipIf(!testUrl)("notification email outbox (PostgreSQL)", () => {
       .where(eq(notificationEmails.eventKey, "episode-1:recovered"));
   });
 
-  it("keeps a sent alert email past 30 days while its recovery may still follow", async () => {
+  it("keeps an alert email past 30 days while its recovery may still follow", async () => {
     expect(await queue("episode-8:firing", "episode-8", true)).toBe(true);
+    expect(await queue("episode-9:firing", "episode-9", true)).toBe(true);
     const old = new Date(Date.now() - 40 * 86_400_000);
     await getDatabase().update(notificationEmails).set({ createdAt: old, sentAt: old, status: "sent" })
       .where(eq(notificationEmails.eventKey, "episode-8:firing"));
+    // A firing email that wasn't sent is kept as well.
+    await getDatabase().update(notificationEmails).set({ createdAt: old, status: "cancelled" })
+      .where(eq(notificationEmails.eventKey, "episode-9:firing"));
     await getDatabase().update(notificationEmails).set({ createdAt: old })
       .where(eq(notificationEmails.eventKey, "episode-1:firing"));
     await processPendingNotificationEmails(async () => ({ status: "cancelled" }));
@@ -164,6 +172,7 @@ describe.skipIf(!testUrl)("notification email outbox (PostgreSQL)", () => {
       .where(eq(notificationEmails.organizationId, organizationId))).map((row) => row.eventKey);
     // episode-8 may still recover; episode-1 recovered already.
     expect(keys).toContain("episode-8:firing");
+    expect(keys).toContain("episode-9:firing");
     expect(keys).not.toContain("episode-1:firing");
   });
 

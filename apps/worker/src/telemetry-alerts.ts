@@ -14,7 +14,7 @@ import {
   type OpenTelemetryAlertEpisode,
 } from "@responder/core/db/telemetry-alerts";
 import { getDatabase } from "@responder/core/db/client";
-import { enqueueNotificationEmail } from "@responder/core/db/notification-emails";
+import { enqueueNotificationEmail, getEmailNotificationSettings } from "@responder/core/db/notification-emails";
 import { alertFiringEmail, alertRecoveredEmail } from "@responder/core/notification-emails";
 import { responderAlertUrl } from "@responder/core/responder-urls";
 import { alertValues } from "@responder/core/telemetry/alert-values";
@@ -42,6 +42,9 @@ export interface TelemetryAlertDependencies {
   claim: typeof claimDueTelemetryAlerts;
   client: () => TelemetryClient | null;
   continueEpisode: typeof continueTelemetryAlertEpisode;
+  // Whether the workspace emails its members about alerts. Read once per
+  // check, so open episodes of a workspace without the emails cost nothing.
+  emailsOn?: (organizationId: string) => Promise<boolean>;
   markRecoveryNotified: typeof markTelemetryAlertRecoveryNotified;
   now: () => Date;
   openEpisode: typeof openTelemetryAlertEpisode;
@@ -65,6 +68,7 @@ export const defaultTelemetryAlertDependencies: TelemetryAlertDependencies = {
   claim: claimDueTelemetryAlerts,
   client: getTelemetryClient,
   continueEpisode: continueTelemetryAlertEpisode,
+  emailsOn: async (organizationId) => (await getEmailNotificationSettings(organizationId)).alerts,
   markRecoveryNotified: markTelemetryAlertRecoveryNotified,
   now: () => new Date(),
   openEpisode: openTelemetryAlertEpisode,
@@ -158,12 +162,15 @@ export async function checkTelemetryAlert(
 
   // Emails don't depend on Slack. A failure to queue one is logged and
   // doesn't stop the check.
+  let emailsOn: Promise<boolean> | null = null;
   async function queueEmail(
     episode: Pick<OpenTelemetryAlertEpisode, "groupKey" | "id" | "startedAt">,
     value: number,
     recovered: { endedAt: Date } | null,
   ) {
     if (!dependencies.queueEmail) return;
+    emailsOn ??= dependencies.emailsOn ? dependencies.emailsOn(alert.organizationId) : Promise.resolve(true);
+    if (!(await emailsOn.catch(() => true))) return;
     const content = recovered
       ? alertRecoveredEmail({ ...message(episode.groupKey, value), firingForMs: recovered.endedAt.getTime() - episode.startedAt.getTime() })
       : alertFiringEmail(message(episode.groupKey, value));

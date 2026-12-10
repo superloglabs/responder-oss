@@ -169,6 +169,18 @@ describe("deliverNotificationEmail", () => {
     ]);
   });
 
+  it("still sends to the other members when one member's copy fails", async () => {
+    const deps = dependencies({
+      send: vi.fn(async (message) => {
+        if (message.to === "ana@example.com") throw new Error("Resend could not send the email: invalid address");
+        return true;
+      }),
+    });
+
+    await expect(deliverNotificationEmail(email(), deps)).rejects.toThrow("1 of 2 copies failed: Resend could not send the email: invalid address");
+    expect(vi.mocked(deps.send).mock.calls.map(([message]) => message.to)).toEqual(["ana@example.com", "bo@example.com"]);
+  });
+
   it("does nothing for a workspace with no one to email", async () => {
     const deps = dependencies({ recipients: vi.fn(async () => []) });
 

@@ -88,21 +88,33 @@ export async function deliverNotificationEmail(
   const origin = appOrigin(dependencies.origin);
   const settingsUrl = origin ? new URL("/settings/workspace", origin).toString() : null;
   let delivered = 0;
+  const failures: unknown[] = [];
   for (const [index, recipient] of recipients.entries()) {
     if (index > 0 && dependencies.gapMs > 0) await new Promise((resolve) => setTimeout(resolve, dependencies.gapMs));
     const unsubscribeUrl = origin
       ? dependencies.unsubscribeUrl(origin, { organizationId: email.organizationId, userId: recipient.userId })
       : null;
     const message = renderNotificationEmail(email.content, { settingsUrl, unsubscribeUrl, workspaceName });
-    const sent = await dependencies.send({
-      ...message,
-      headers: unsubscribeUrl
-        ? { "List-Unsubscribe": `<${unsubscribeUrl}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" }
-        : undefined,
-      idempotencyKey: `notification-email/${email.id}/${recipient.userId}`,
-      to: recipient.email,
-    });
-    if (sent) delivered += 1;
+    // One member's failure doesn't hold up the others. The retry sends
+    // every copy again with the same keys, and Resend drops the ones it
+    // already sent.
+    try {
+      const sent = await dependencies.send({
+        ...message,
+        headers: unsubscribeUrl
+          ? { "List-Unsubscribe": `<${unsubscribeUrl}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" }
+          : undefined,
+        idempotencyKey: `notification-email/${email.id}/${recipient.userId}`,
+        to: recipient.email,
+      });
+      if (sent) delivered += 1;
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 0) {
+    throw new Error(`${failures.length} of ${recipients.length} copies failed: ${
+      failures[0] instanceof Error ? failures[0].message : String(failures[0])}`);
   }
   // Email isn't configured outside production, so nothing was sent.
   if (delivered === 0) return { status: "cancelled" };

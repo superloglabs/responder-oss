@@ -91,6 +91,13 @@ export async function enqueueNotificationEmail(executor: Executor, input: {
   opensThread: boolean;
   content: NotificationEmailContent;
 }): Promise<boolean> {
+  // Alert and check emails are queued again on every check while open, so
+  // the indexed lookup comes first.
+  const [existing] = await executor.select({ id: notificationEmails.id }).from(notificationEmails).where(and(
+    eq(notificationEmails.organizationId, input.organizationId),
+    eq(notificationEmails.eventKey, input.eventKey),
+  )).limit(1);
+  if (existing) return false;
   const settings = await getEmailNotificationSettings(input.organizationId, executor);
   if (!settings[input.category]) return false;
   if (await notificationsPaused(input.organizationId, executor)) return false;
@@ -148,9 +155,9 @@ export async function notificationEmailRecipients(
 
 // Counts an opening email against the workspace's hourly limit before it is
 // sent, under a lock per workspace so workers sending at once can't pass the
-// limit together. An email reserved on an earlier attempt keeps its place,
-// so a retry after a partial send isn't skipped. Returns whether the email
-// may be sent.
+// limit together. An email reserved in the last hour keeps its place, so a
+// retry after a partial send isn't skipped; retries waiting to be sent still
+// count. Returns whether the email may be sent.
 export async function reserveNotificationEmailQuota(
   email: Pick<NotificationEmail, "id" | "organizationId">,
   limit: number,
@@ -158,14 +165,15 @@ export async function reserveNotificationEmailQuota(
 ): Promise<boolean> {
   return getDatabase().transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`notification-email-quota:${email.organizationId}`}, 0))`);
+    const since = new Date(now.getTime() - 3_600_000);
     const [row] = await tx.select({ sentAt: notificationEmails.sentAt }).from(notificationEmails)
       .where(eq(notificationEmails.id, email.id));
-    if (row?.sentAt) return true;
+    if (row?.sentAt && row.sentAt >= since) return true;
     const [used] = await tx.select({ value: count() }).from(notificationEmails).where(and(
       eq(notificationEmails.organizationId, email.organizationId),
       eq(notificationEmails.opensThread, true),
-      inArray(notificationEmails.status, ["sending", "sent", "failed"]),
-      gte(notificationEmails.sentAt, new Date(now.getTime() - 3_600_000)),
+      inArray(notificationEmails.status, ["pending", "sending", "sent", "failed"]),
+      gte(notificationEmails.sentAt, since),
     ));
     if ((used?.value ?? 0) >= limit) return false;
     await tx.update(notificationEmails).set({ sentAt: now }).where(eq(notificationEmails.id, email.id));
@@ -268,16 +276,16 @@ export async function processPendingNotificationEmails(
       }));
     }
   }
-  // Keep the outbox bounded without deleting emails still to send. A sent
-  // alert or check email stays while a recovery may still follow it, for up
-  // to a year.
+  // Keep the outbox bounded without deleting emails still to send. An alert
+  // or check email stays until its recovery is queued, for up to a year: a
+  // recovery follows only a kept email, and a kept one isn't queued again
+  // while its episode stays open. Error issues have no recovery.
   await getDatabase().delete(notificationEmails).where(and(
     inArray(notificationEmails.status, ["sent", "failed", "cancelled", "skipped"]),
     sql`${notificationEmails.createdAt} < now() - interval '30 days'`,
     or(
       eq(notificationEmails.opensThread, false),
       eq(notificationEmails.category, "errorIssues"),
-      sql`${notificationEmails.status} <> 'sent'`,
       sql`${notificationEmails.createdAt} < now() - interval '365 days'`,
       sql`exists (select 1 from ${notificationEmails} as recovery where recovery.organization_id = ${notificationEmails.organizationId}
         and recovery.thread_key = ${notificationEmails.threadKey} and recovery.opens_thread = false)`,

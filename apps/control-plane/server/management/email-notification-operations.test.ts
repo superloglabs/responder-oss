@@ -86,6 +86,18 @@ describe("email notification operations", () => {
     expect(mocks.save).toHaveBeenCalledWith(organizationId, { alerts: true });
   });
 
+  it("changes the error issue switch over the REST API", async () => {
+    const response = await app.request("/api/v1/email-notifications", {
+      body: JSON.stringify({ errorIssues: true }),
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      method: "PATCH",
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ notifications: { alerts: false, errorIssues: true } });
+    expect(mocks.save).toHaveBeenCalledWith(organizationId, { errorIssues: true });
+  });
+
   it("refuses a member", async () => {
     authenticateAs("member");
 

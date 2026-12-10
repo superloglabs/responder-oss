@@ -340,7 +340,13 @@ describe("notification emails", () => {
   });
 
   it("queues the firing email again while the alert keeps firing, so a failed queue is retried", async () => {
-    const queueEmail = vi.fn(async () => false);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    // The queue failed when the episode opened.
+    const failed = vi.fn(async () => { throw new Error("database down"); });
+    await checkTelemetryAlert(alert, {} as never, dependencies({ queueEmail: failed }));
+    expect(failed).toHaveBeenCalledTimes(1);
+
+    const queueEmail = vi.fn(async () => true);
     await checkTelemetryAlert(alert, {} as never, dependencies({ openEpisodes: vi.fn(async () => [episode()]), queueEmail }));
     expect(queueEmail).toHaveBeenCalledWith(expect.objectContaining({
       eventKey: "telemetry-alert-episode:episode-1:firing",
@@ -352,6 +358,20 @@ describe("notification emails", () => {
       openEpisodes: vi.fn(async () => [episode({ notificationsPaused: true })]),
       queueEmail,
     }));
+    expect(queueEmail).not.toHaveBeenCalled();
+  });
+
+  it("reads the workspace's email switch once per check and queues nothing when it is off", async () => {
+    const emailsOn = vi.fn(async () => false);
+    const queueEmail = vi.fn(async () => true);
+    await checkTelemetryAlert({ ...alert, groupBy: "service.name", groupMode: "per_group" }, {} as never, dependencies({
+      emailsOn,
+      openEpisodes: vi.fn(async () => [episode({ groupKey: "a", id: "episode-a" }), episode({ groupKey: "b", id: "episode-b" })]),
+      queueEmail,
+      values: vi.fn(async () => [{ group: "a", value: 25 }, { group: "b", value: 25 }]),
+    }));
+
+    expect(emailsOn).toHaveBeenCalledTimes(1);
     expect(queueEmail).not.toHaveBeenCalled();
   });
 
