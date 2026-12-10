@@ -223,7 +223,9 @@ export async function processSyntheticCheck(
     const reason = syntheticFailureReason(result) ?? "The run failed";
     if (episode) {
       await dependencies.continueEpisode(episode.id);
-      // An announcement that failed before is retried.
+      // An announcement that failed before is retried. Queueing the email
+      // again does nothing once it is queued.
+      await queueEmail(episode, { failedRuns: episode.failedRuns + 1, reason });
       await announce(episode, reason, episode.failedRuns + 1);
     } else if (failures >= check.failuresToAlert) {
       const opened = await dependencies.startEpisode({
@@ -247,7 +249,7 @@ export async function processSyntheticCheck(
     void notifySyntheticCheckChanged({
       checkId: check.id, episodeId: episode.id, name: check.name, reason: null, state: "resolved",
     });
-    // Sent only if the failing email was.
+    // Queued only if the failing email was, and not while paused.
     await queueEmail(episode, null);
     await announceRecovery({ ...episode, endedAt: now });
   }

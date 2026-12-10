@@ -49,6 +49,21 @@ describe("sendEmail", () => {
     );
   });
 
+  it("passes headers such as one-click unsubscribe to Resend", async () => {
+    const deliver = vi.fn(async () => ({ data: { id: "email-id" }, error: null, headers: null }));
+    const headers = {
+      "List-Unsubscribe": "<https://superlog.sh/api/email-notifications/unsubscribe?token=t>",
+      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+    };
+
+    await sendEmail({ ...message, headers }, {
+      deliver,
+      environment: { RESEND_API_KEY: "test-key" } as NodeJS.ProcessEnv,
+    });
+
+    expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ headers }), { idempotencyKey: message.idempotencyKey });
+  });
+
   it("uses the default sender without a reply-to address", async () => {
     const deliver = vi.fn(async () => ({
       data: { id: "email-id" },

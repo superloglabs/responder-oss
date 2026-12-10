@@ -4,6 +4,7 @@ import {
   alertValueUnit,
   describeAlertCondition,
   describeAlertRule,
+  durationLabel,
   formatAlertValue,
   type AlertMessageInput,
 } from "./telemetry/alert-text.js";
@@ -26,22 +27,18 @@ export interface NotificationEmailContent {
   link: { label: string; url: string } | null;
 }
 
+// Cut by code point, so an emoji or other pair isn't split in half.
+function cut(text: string, limit: number): string {
+  const characters = Array.from(text);
+  return characters.length > limit ? `${characters.slice(0, limit - 1).join("")}…` : text;
+}
+
 function oneLine(value: string, limit: number): string {
-  const line = value.replace(/\s+/gu, " ").trim();
-  return line.length > limit ? `${line.slice(0, limit - 1)}…` : line;
+  return cut(value.replace(/\s+/gu, " ").trim(), limit);
 }
 
 function truncated(value: string, limit: number): string {
-  const text = value.trim();
-  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
-}
-
-function durationLabel(milliseconds: number): string {
-  const minutes = Math.max(1, Math.round(milliseconds / 60_000));
-  if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"}`;
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return `${hours} hour${hours === 1 ? "" : "s"}${rest ? ` ${rest} minute${rest === 1 ? "" : "s"}` : ""}`;
+  return cut(value.trim(), limit);
 }
 
 // " for service.name checkout" for a rule grouped by an attribute.

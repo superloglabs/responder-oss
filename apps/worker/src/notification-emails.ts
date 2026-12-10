@@ -1,10 +1,11 @@
 import {
   getEmailNotificationSettings,
   notificationEmailRecipients,
-  notificationEmailsSentSince,
   notificationEmailThreadStatus,
+  notificationsPaused,
   organizationName,
   processPendingNotificationEmails,
+  reserveNotificationEmailQuota,
   type NotificationEmail,
   type NotificationEmailOutcome,
 } from "@responder/core/db/notification-emails";
@@ -14,7 +15,7 @@ import { renderNotificationEmail } from "@responder/core/notification-emails";
 
 // Opening emails (alerts firing, checks failing, error issues) a workspace
 // sends per hour. Past it they are skipped; recoveries of emails already sent
-// still go out.
+// still go out, and don't count.
 export const notificationEmailsPerHour = 30;
 
 export interface NotificationEmailDependencies {
@@ -24,9 +25,10 @@ export interface NotificationEmailDependencies {
   now: () => Date;
   organizationName: typeof organizationName;
   origin: string | null;
+  paused: typeof notificationsPaused;
   recipients: typeof notificationEmailRecipients;
+  reserve: typeof reserveNotificationEmailQuota;
   send: typeof sendEmail;
-  sentSince: typeof notificationEmailsSentSince;
   settings: typeof getEmailNotificationSettings;
   threadStatus: typeof notificationEmailThreadStatus;
   unsubscribeUrl: typeof notificationEmailUnsubscribeUrl;
@@ -37,18 +39,22 @@ export const defaultNotificationEmailDependencies: NotificationEmailDependencies
   now: () => new Date(),
   organizationName,
   origin: process.env.RESPONDER_APP_URL ?? process.env.BETTER_AUTH_URL ?? null,
+  paused: (organizationId) => notificationsPaused(organizationId),
   recipients: notificationEmailRecipients,
+  reserve: reserveNotificationEmailQuota,
   send: sendEmail,
-  sentSince: notificationEmailsSentSince,
   settings: getEmailNotificationSettings,
   threadStatus: notificationEmailThreadStatus,
   unsubscribeUrl: notificationEmailUnsubscribeUrl,
 };
 
-function settingsUrl(origin: string | null): string | null {
-  if (!origin) return null;
+// The app's origin, or null when it isn't a usable HTTP URL, so a bad value
+// leaves the links out instead of failing every send.
+function appOrigin(value: string | null): string | null {
+  if (!value) return null;
   try {
-    return new URL("/settings/workspace", origin).toString();
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.origin : null;
   } catch {
     return null;
   }
@@ -63,33 +69,32 @@ export async function deliverNotificationEmail(
 ): Promise<NotificationEmailOutcome> {
   const settings = await dependencies.settings(email.organizationId);
   if (!settings[email.category]) return { status: "cancelled" };
+  // A pause silences emails already queued too.
+  if (await dependencies.paused(email.organizationId)) return { status: "cancelled" };
   if (!email.opensThread) {
     const opener = await dependencies.threadStatus(email.organizationId, email.threadKey);
     if (opener === "pending" || opener === "sending") return { status: "wait" };
     if (opener !== "sent") return { status: "cancelled" };
-  } else {
-    const since = new Date(dependencies.now().getTime() - 3_600_000);
-    if (await dependencies.sentSince(email.organizationId, since) >= notificationEmailsPerHour) {
-      console.warn(JSON.stringify({
-        emailId: email.id, event: "notification_email_skipped", organizationId: email.organizationId, reason: "hourly_limit",
-      }));
-      return { status: "skipped" };
-    }
   }
   const recipients = await dependencies.recipients(email.organizationId);
   if (recipients.length === 0) return { status: "cancelled" };
+  if (email.opensThread && !(await dependencies.reserve(email, notificationEmailsPerHour, dependencies.now()))) {
+    console.warn(JSON.stringify({
+      emailId: email.id, event: "notification_email_skipped", organizationId: email.organizationId, reason: "hourly_limit",
+    }));
+    return { status: "skipped" };
+  }
   const workspaceName = (await dependencies.organizationName(email.organizationId)) ?? "your workspace";
+  const origin = appOrigin(dependencies.origin);
+  const settingsUrl = origin ? new URL("/settings/workspace", origin).toString() : null;
+  let delivered = 0;
   for (const [index, recipient] of recipients.entries()) {
     if (index > 0 && dependencies.gapMs > 0) await new Promise((resolve) => setTimeout(resolve, dependencies.gapMs));
-    const unsubscribeUrl = dependencies.origin
-      ? dependencies.unsubscribeUrl(dependencies.origin, { organizationId: email.organizationId, userId: recipient.userId })
+    const unsubscribeUrl = origin
+      ? dependencies.unsubscribeUrl(origin, { organizationId: email.organizationId, userId: recipient.userId })
       : null;
-    const message = renderNotificationEmail(email.content, {
-      settingsUrl: settingsUrl(dependencies.origin),
-      unsubscribeUrl,
-      workspaceName,
-    });
-    await dependencies.send({
+    const message = renderNotificationEmail(email.content, { settingsUrl, unsubscribeUrl, workspaceName });
+    const sent = await dependencies.send({
       ...message,
       headers: unsubscribeUrl
         ? { "List-Unsubscribe": `<${unsubscribeUrl}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" }
@@ -97,12 +102,15 @@ export async function deliverNotificationEmail(
       idempotencyKey: `notification-email/${email.id}/${recipient.userId}`,
       to: recipient.email,
     });
+    if (sent) delivered += 1;
   }
+  // Email isn't configured outside production, so nothing was sent.
+  if (delivered === 0) return { status: "cancelled" };
   console.info(JSON.stringify({
     category: email.category, emailId: email.id, event: "notification_email_sent",
-    organizationId: email.organizationId, recipients: recipients.length,
+    organizationId: email.organizationId, recipients: delivered,
   }));
-  return { recipients: recipients.length, status: "sent" };
+  return { recipients: delivered, status: "sent" };
 }
 
 export async function processNotificationEmails(): Promise<void> {

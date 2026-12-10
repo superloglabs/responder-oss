@@ -41,7 +41,7 @@ export const emailNotificationOperations = [
     name: "update_email_notifications",
     summary: "Turn notification emails on or off",
     description:
-      "Turns emails to every workspace member on or off, for alerts and synthetic checks, and for error issues. Emails work without Slack and alongside it. A workspace sends at most 30 alert and error emails an hour. Workspace owners and admins only.",
+      "Turns emails to every workspace member on or off, for alerts and synthetic checks, and for error issues. Emails work without Slack and alongside it. A workspace sends at most 30 emails an hour about alerts firing, checks failing and error issues; recovery emails don't count. Workspace owners and admins only.",
     method: "PATCH",
     path: "/email-notifications",
     tag: "Alerts",

@@ -79,9 +79,10 @@ export async function setEmailNotificationsOptedOut(
   ));
 }
 
-// Queues an email unless the workspace has it off or its notifications are
-// paused. A recovery is queued only when the email it follows was queued and
-// has not been dropped. Returns whether a new email was queued.
+// Queues an email unless the workspace has its kind off or its
+// notifications are paused. A recovery is queued only when the email it
+// follows was queued and has not been dropped. Returns whether a new email
+// was queued.
 export async function enqueueNotificationEmail(executor: Executor, input: {
   organizationId: string;
   category: NotificationEmailCategory;
@@ -90,15 +91,10 @@ export async function enqueueNotificationEmail(executor: Executor, input: {
   opensThread: boolean;
   content: NotificationEmailContent;
 }): Promise<boolean> {
-  if (input.opensThread) {
-    const settings = await getEmailNotificationSettings(input.organizationId, executor);
-    if (!settings[input.category]) return false;
-    const [pause] = await executor.select({ organizationId: telemetryNotificationPauses.organizationId })
-      .from(telemetryNotificationPauses)
-      .where(eq(telemetryNotificationPauses.organizationId, input.organizationId))
-      .limit(1);
-    if (pause) return false;
-  } else {
+  const settings = await getEmailNotificationSettings(input.organizationId, executor);
+  if (!settings[input.category]) return false;
+  if (await notificationsPaused(input.organizationId, executor)) return false;
+  if (!input.opensThread) {
     const [opener] = await executor.select({ id: notificationEmails.id }).from(notificationEmails).where(and(
       eq(notificationEmails.organizationId, input.organizationId),
       eq(notificationEmails.threadKey, input.threadKey),
@@ -110,6 +106,17 @@ export async function enqueueNotificationEmail(executor: Executor, input: {
   const inserted = await executor.insert(notificationEmails).values(input).onConflictDoNothing()
     .returning({ id: notificationEmails.id });
   return inserted.length > 0;
+}
+
+export async function notificationsPaused(
+  organizationId: string,
+  executor: Pick<Executor, "select"> = getDatabase(),
+): Promise<boolean> {
+  const [pause] = await executor.select({ organizationId: telemetryNotificationPauses.organizationId })
+    .from(telemetryNotificationPauses)
+    .where(eq(telemetryNotificationPauses.organizationId, organizationId))
+    .limit(1);
+  return Boolean(pause);
 }
 
 // The members an email goes to: everyone in the workspace who has not
@@ -139,15 +146,31 @@ export async function notificationEmailRecipients(
   });
 }
 
-// Opening emails sent since a time, for the hourly limit.
-export async function notificationEmailsSentSince(organizationId: string, since: Date): Promise<number> {
-  const [row] = await getDatabase().select({ value: count() }).from(notificationEmails).where(and(
-    eq(notificationEmails.organizationId, organizationId),
-    eq(notificationEmails.opensThread, true),
-    eq(notificationEmails.status, "sent"),
-    gte(notificationEmails.sentAt, since),
-  ));
-  return row?.value ?? 0;
+// Counts an opening email against the workspace's hourly limit before it is
+// sent, under a lock per workspace so workers sending at once can't pass the
+// limit together. An email reserved on an earlier attempt keeps its place,
+// so a retry after a partial send isn't skipped. Returns whether the email
+// may be sent.
+export async function reserveNotificationEmailQuota(
+  email: Pick<NotificationEmail, "id" | "organizationId">,
+  limit: number,
+  now: Date,
+): Promise<boolean> {
+  return getDatabase().transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`notification-email-quota:${email.organizationId}`}, 0))`);
+    const [row] = await tx.select({ sentAt: notificationEmails.sentAt }).from(notificationEmails)
+      .where(eq(notificationEmails.id, email.id));
+    if (row?.sentAt) return true;
+    const [used] = await tx.select({ value: count() }).from(notificationEmails).where(and(
+      eq(notificationEmails.organizationId, email.organizationId),
+      eq(notificationEmails.opensThread, true),
+      inArray(notificationEmails.status, ["sending", "sent", "failed"]),
+      gte(notificationEmails.sentAt, new Date(now.getTime() - 3_600_000)),
+    ));
+    if ((used?.value ?? 0) >= limit) return false;
+    await tx.update(notificationEmails).set({ sentAt: now }).where(eq(notificationEmails.id, email.id));
+    return true;
+  });
 }
 
 // The status of the email a recovery follows.
@@ -224,8 +247,9 @@ export async function processPendingNotificationEmails(
           status: "pending", attempts: email.attempts - 1, nextAttemptAt: new Date(Date.now() + 60_000),
         }).where(claim);
       } else if (outcome.status === "sent") {
+        // An opening email keeps the time it was counted against the limit.
         await getDatabase().update(notificationEmails).set({
-          status: "sent", sentAt: new Date(), recipients: outcome.recipients,
+          status: "sent", sentAt: sql`coalesce(${notificationEmails.sentAt}, now())`, recipients: outcome.recipients,
         }).where(claim);
       } else {
         await getDatabase().update(notificationEmails).set({ status: outcome.status }).where(claim);
@@ -244,9 +268,19 @@ export async function processPendingNotificationEmails(
       }));
     }
   }
-  // Keep the outbox bounded without deleting emails still to send.
+  // Keep the outbox bounded without deleting emails still to send. A sent
+  // alert or check email stays while a recovery may still follow it, for up
+  // to a year.
   await getDatabase().delete(notificationEmails).where(and(
     inArray(notificationEmails.status, ["sent", "failed", "cancelled", "skipped"]),
     sql`${notificationEmails.createdAt} < now() - interval '30 days'`,
+    or(
+      eq(notificationEmails.opensThread, false),
+      eq(notificationEmails.category, "errorIssues"),
+      sql`${notificationEmails.status} <> 'sent'`,
+      sql`${notificationEmails.createdAt} < now() - interval '365 days'`,
+      sql`exists (select 1 from ${notificationEmails} as recovery where recovery.organization_id = ${notificationEmails.organizationId}
+        and recovery.thread_key = ${notificationEmails.threadKey} and recovery.opens_thread = false)`,
+    ),
   ));
 }

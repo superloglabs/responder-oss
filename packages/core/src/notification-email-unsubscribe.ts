@@ -8,7 +8,9 @@ const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 
 function signature(organizationId: string, userId: string, encodedKey: string | undefined): Buffer {
   if (!encodedKey) throw new Error("CREDENTIAL_ENCRYPTION_KEY is required");
-  const key = createHmac("sha256", Buffer.from(encodedKey, "base64")).update("notification-email-unsubscribe/v1").digest();
+  const secret = Buffer.from(encodedKey, "base64");
+  if (secret.length !== 32) throw new Error("CREDENTIAL_ENCRYPTION_KEY must be a base64-encoded 32-byte key");
+  const key = createHmac("sha256", secret).update("notification-email-unsubscribe/v1").digest();
   return createHmac("sha256", key).update(`${organizationId}.${userId}`).digest();
 }
 

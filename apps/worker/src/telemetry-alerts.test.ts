@@ -339,6 +339,22 @@ describe("notification emails", () => {
     expect(queueEmail).not.toHaveBeenCalled();
   });
 
+  it("queues the firing email again while the alert keeps firing, so a failed queue is retried", async () => {
+    const queueEmail = vi.fn(async () => false);
+    await checkTelemetryAlert(alert, {} as never, dependencies({ openEpisodes: vi.fn(async () => [episode()]), queueEmail }));
+    expect(queueEmail).toHaveBeenCalledWith(expect.objectContaining({
+      eventKey: "telemetry-alert-episode:episode-1:firing",
+      opensThread: true,
+    }));
+
+    queueEmail.mockClear();
+    await checkTelemetryAlert(alert, {} as never, dependencies({
+      openEpisodes: vi.fn(async () => [episode({ notificationsPaused: true })]),
+      queueEmail,
+    }));
+    expect(queueEmail).not.toHaveBeenCalled();
+  });
+
   it("still posts to Slack when queueing an email fails", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const deps = dependencies({ queueEmail: vi.fn(async () => { throw new Error("database down"); }) });

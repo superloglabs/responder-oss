@@ -236,7 +236,9 @@ export async function checkTelemetryAlert(
         }
       } else if (transition === "continued" && episode) {
         await dependencies.continueEpisode(episode, alert.comparator, evaluation.value);
-        // An announcement that failed before is retried.
+        // An announcement that failed before is retried. Queueing the email
+        // again does nothing once it is queued.
+        if (!alert.notificationsPaused && !episode.notificationsPaused) await queueEmail(episode, evaluation.value, null);
         await announce(episode, evaluation.value);
       } else if (transition === "recovered" && episode) {
         if (await dependencies.resolveEpisode(episode.id, evaluation.value)) {
@@ -247,7 +249,7 @@ export async function checkTelemetryAlert(
               state: "resolved", value: evaluation.value,
             });
           }
-          // Sent only if the firing email was, and not while paused.
+          // Queued only if the firing email was, and not while paused.
           if (!alert.notificationsPaused) await queueEmail(episode, evaluation.value, { endedAt: now });
           await announceRecovery({ ...episode, endedAt: now }, evaluation.value);
         }

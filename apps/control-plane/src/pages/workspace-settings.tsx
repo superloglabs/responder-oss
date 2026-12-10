@@ -711,7 +711,7 @@ const emailNotificationRows: Array<{ description: string; key: EmailNotification
     label: "Alerts and checks",
   },
   {
-    description: "When an error issue is new, or was resolved and happens again. At most 30 alert and error emails an hour.",
+    description: "When an error issue is new, or was resolved and happens again. The workspace sends at most 30 emails an hour about new alerts, failing checks and errors; recoveries don't count.",
     key: "errorIssues",
     label: "Error issues",
   },

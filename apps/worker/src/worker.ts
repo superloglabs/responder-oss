@@ -841,6 +841,7 @@ async function shutdown(signal: string): Promise<void> {
   if (pollers.logWatches) clearInterval(pollers.logWatches);
   if (pollers.logWatchPurge) clearInterval(pollers.logWatchPurge);
   if (pollers.errorIssues) clearInterval(pollers.errorIssues);
+  if (pollers.notificationEmails) clearInterval(pollers.notificationEmails);
   if (pollers.automationSuggestions) clearInterval(pollers.automationSuggestions);
   if (pollers.gcpTelemetry) clearInterval(pollers.gcpTelemetry);
   if (pollers.railwayTelemetry) clearInterval(pollers.railwayTelemetry);
@@ -857,6 +858,8 @@ async function shutdown(signal: string): Promise<void> {
   await telemetryAlertPass;
   await logWatchPass;
   await errorIssuePass;
+  // An email being sent finishes, so it isn't sent again after a restart.
+  await notificationEmailPass;
   // A pass that sent data saves its cursors before the worker exits.
   await gcpTelemetryPass;
   await railwayTelemetryPass;

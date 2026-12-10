@@ -76,6 +76,17 @@ describe("notification email content", () => {
   });
 });
 
+describe("long names", () => {
+  it("cuts at a whole character, not inside an emoji", () => {
+    const content = checkFailingEmail({
+      checkName: "😀".repeat(200), checkUrl: null, failures: 1, location: "local", method: "GET", reason: "Timeout", url: "https://shop.example.com",
+    });
+
+    expect(content.heading).toBe(`${"😀".repeat(149)}… is failing`);
+    expect(content.heading.isWellFormed()).toBe(true);
+  });
+});
+
 describe("renderNotificationEmail", () => {
   it("escapes text from telemetry in the HTML", () => {
     const content = errorIssueEmail({
@@ -109,6 +120,12 @@ describe("unsubscribe tokens", () => {
 
   it("verifies a token it made", () => {
     expect(verifyNotificationEmailUnsubscribeToken(notificationEmailUnsubscribeToken(member, key), key)).toEqual(member);
+  });
+
+  it("refuses to sign or verify with a key that isn't 32 bytes", () => {
+    const short = Buffer.alloc(4, 1).toString("base64");
+    expect(() => notificationEmailUnsubscribeToken(member, short)).toThrow("32-byte");
+    expect(() => verifyNotificationEmailUnsubscribeToken(notificationEmailUnsubscribeToken(member, key), short)).toThrow("32-byte");
   });
 
   it("refuses a token for another member or signed with another key", () => {

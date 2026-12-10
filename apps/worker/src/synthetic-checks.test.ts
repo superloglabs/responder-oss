@@ -220,14 +220,17 @@ describe("synthetic check notification emails", () => {
     }));
   });
 
-  it("does not queue another email while the check keeps failing", async () => {
-    const queueEmail = vi.fn(async () => true);
+  it("queues the same email again while the check keeps failing, so a failed queue is retried", async () => {
+    const queueEmail = vi.fn(async () => false);
     await processSyntheticCheck(check, dependencies({
       openEpisode: vi.fn(async () => episode()),
       queueEmail,
       run: vi.fn(async () => result("failed")),
     }));
-    expect(queueEmail).not.toHaveBeenCalled();
+    expect(queueEmail).toHaveBeenCalledWith(expect.objectContaining({
+      eventKey: "synthetic-check-episode:episode-1:failing",
+      opensThread: true,
+    }));
   });
 });
 

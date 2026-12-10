@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { createEmailNotificationRoutes } from "./email-notification-routes.js";
+import type { ActiveTenantResult } from "./tenant.js";
 
 function dependencies(role = "owner") {
   return {
-    tenant: vi.fn(async () => ({ ok: true as const, organizationId: "org-1", role, user: { id: "user-1" } })) as never,
+    tenant: vi.fn(async (): Promise<ActiveTenantResult> => ({
+      ok: true, organizationId: "org-1", role, user: { email: "ash@example.com", id: "user-1", name: "Ash" },
+    })),
     settings: vi.fn(async () => ({ alerts: true, errorIssues: false })),
     save: vi.fn(async () => ({ alerts: true, errorIssues: true })),
     optedOut: vi.fn(async () => false),

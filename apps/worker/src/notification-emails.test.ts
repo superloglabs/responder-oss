@@ -39,12 +39,13 @@ function dependencies(overrides: Partial<NotificationEmailDependencies> = {}): N
     now: () => now,
     organizationName: vi.fn(async () => "Acme"),
     origin: "https://superlog.sh",
+    paused: vi.fn(async () => false),
     recipients: vi.fn(async () => [
       { email: "ana@example.com", userId: "user-1" },
       { email: "bo@example.com", userId: "user-2" },
     ]),
+    reserve: vi.fn(async () => true),
     send: vi.fn(async () => true),
-    sentSince: vi.fn(async () => 0),
     settings: vi.fn(async () => ({ alerts: true, errorIssues: true })),
     threadStatus: vi.fn(async () => "sent" as const),
     unsubscribeUrl: vi.fn((origin: string, input: { userId: string }) => `${origin}/api/email-notifications/unsubscribe?token=${input.userId}`),
@@ -92,21 +93,44 @@ describe("deliverNotificationEmail", () => {
 
   it("skips opening emails past the hourly limit", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const deps = dependencies({ sentSince: vi.fn(async () => notificationEmailsPerHour) });
+    const deps = dependencies({ reserve: vi.fn(async () => false) });
 
     expect(await deliverNotificationEmail(email(), deps)).toEqual({ status: "skipped" });
-    expect(deps.sentSince).toHaveBeenCalledWith("org-1", new Date(now.getTime() - 3_600_000));
+    expect(deps.reserve).toHaveBeenCalledWith(expect.objectContaining({ id: "email-1" }), notificationEmailsPerHour, now);
     expect(deps.send).not.toHaveBeenCalled();
   });
 
-  it("sends a recovery past the hourly limit once its firing email was sent", async () => {
+  it("sends a recovery without counting it against the limit once its firing email was sent", async () => {
     vi.spyOn(console, "info").mockImplementation(() => undefined);
-    const deps = dependencies({ sentSince: vi.fn(async () => notificationEmailsPerHour) });
+    const deps = dependencies({ reserve: vi.fn(async () => false) });
     const recovery = email({ eventKey: "telemetry-alert-episode:episode-1:recovered", id: "email-2", opensThread: false });
 
     expect(await deliverNotificationEmail(recovery, deps)).toEqual({ recipients: 2, status: "sent" });
     expect(deps.threadStatus).toHaveBeenCalledWith("org-1", "telemetry-alert-episode:episode-1");
-    expect(deps.sentSince).not.toHaveBeenCalled();
+    expect(deps.reserve).not.toHaveBeenCalled();
+  });
+
+  it("drops queued emails while the workspace's notifications are paused", async () => {
+    const deps = dependencies({ paused: vi.fn(async () => true) });
+
+    expect(await deliverNotificationEmail(email(), deps)).toEqual({ status: "cancelled" });
+    expect(await deliverNotificationEmail(email({ opensThread: false }), deps)).toEqual({ status: "cancelled" });
+    expect(deps.send).not.toHaveBeenCalled();
+  });
+
+  it("records nothing as sent when email isn't configured", async () => {
+    const deps = dependencies({ send: vi.fn(async () => false) });
+
+    expect(await deliverNotificationEmail(email(), deps)).toEqual({ status: "cancelled" });
+  });
+
+  it("leaves out links when the app origin isn't a URL", async () => {
+    vi.spyOn(console, "info").mockImplementation(() => undefined);
+    const deps = dependencies({ origin: "not a url" });
+
+    expect(await deliverNotificationEmail(email(), deps)).toEqual({ recipients: 2, status: "sent" });
+    expect(deps.unsubscribeUrl).not.toHaveBeenCalled();
+    expect(vi.mocked(deps.send).mock.calls[0]![0].headers).toBeUndefined();
   });
 
   it("holds a recovery until its firing email is sent, and drops it if that never will be", async () => {
@@ -122,14 +146,27 @@ describe("deliverNotificationEmail", () => {
   });
 
   it("lets a failed send throw so the email is retried with the same keys", async () => {
+    vi.spyOn(console, "info").mockImplementation(() => undefined);
+    let failing = true;
     const deps = dependencies({
       send: vi.fn(async (message) => {
-        if (message.to === "bo@example.com") throw new Error("Resend could not send the email: rate limited");
+        if (failing && message.to === "bo@example.com") throw new Error("Resend could not send the email: rate limited");
         return true;
       }),
     });
 
     await expect(deliverNotificationEmail(email(), deps)).rejects.toThrow("rate limited");
+    failing = false;
+    expect(await deliverNotificationEmail(email({ attempts: 2 }), deps)).toEqual({ recipients: 2, status: "sent" });
+
+    // The retry sends each member's copy with the key it had before, so
+    // Resend doesn't deliver the first member's copy twice.
+    expect(vi.mocked(deps.send).mock.calls.map(([message]) => message.idempotencyKey)).toEqual([
+      "notification-email/email-1/user-1",
+      "notification-email/email-1/user-2",
+      "notification-email/email-1/user-1",
+      "notification-email/email-1/user-2",
+    ]);
   });
 
   it("does nothing for a workspace with no one to email", async () => {

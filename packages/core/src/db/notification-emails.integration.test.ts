@@ -9,9 +9,9 @@ import {
   enqueueNotificationEmail,
   getEmailNotificationSettings,
   notificationEmailRecipients,
-  notificationEmailsSentSince,
   notificationEmailThreadStatus,
   processPendingNotificationEmails,
+  reserveNotificationEmailQuota,
   saveEmailNotificationSettings,
   setEmailNotificationsOptedOut,
   type NotificationEmail,
@@ -71,10 +71,13 @@ describe.skipIf(!testUrl)("notification email outbox (PostgreSQL)", () => {
     expect(await queue("episode-1:recovered", "episode-1", false)).toBe(true);
   });
 
-  it("queues nothing new while the workspace's notifications are paused", async () => {
+  it("queues nothing, recoveries included, while the workspace's notifications are paused", async () => {
+    expect(await queue("episode-5:firing", "episode-5", true)).toBe(true);
     await getDatabase().insert(telemetryNotificationPauses).values({ organizationId });
     expect(await queue("episode-3:firing", "episode-3", true)).toBe(false);
+    expect(await queue("episode-5:recovered", "episode-5", false)).toBe(false);
     await getDatabase().delete(telemetryNotificationPauses).where(eq(telemetryNotificationPauses.organizationId, organizationId));
+    await getDatabase().update(notificationEmails).set({ status: "cancelled" }).where(eq(notificationEmails.eventKey, "episode-5:firing"));
   });
 
   it("emails every member who hasn't stopped them", async () => {
@@ -120,7 +123,48 @@ describe.skipIf(!testUrl)("notification email outbox (PostgreSQL)", () => {
       return { recipients: 2, status: "sent" };
     });
     expect(sent).toEqual(["episode-1:firing", "episode-1:recovered"]);
-    expect(await notificationEmailsSentSince(organizationId, new Date(Date.now() - 60_000))).toBe(1);
+  });
+
+  it("counts opening emails against the hourly limit once, so retries keep their place", async () => {
+    const now = new Date();
+    // episode-1's firing email was sent, so one place is used.
+    expect(await queue("episode-6:firing", "episode-6", true)).toBe(true);
+    expect(await queue("episode-7:firing", "episode-7", true)).toBe(true);
+    const rows = await getDatabase().select().from(notificationEmails).where(eq(notificationEmails.organizationId, organizationId));
+    const six = rows.find((row) => row.eventKey === "episode-6:firing")!;
+    const seven = rows.find((row) => row.eventKey === "episode-7:firing")!;
+    await getDatabase().update(notificationEmails).set({ status: "sending" })
+      .where(eq(notificationEmails.organizationId, organizationId));
+
+    expect(await reserveNotificationEmailQuota(six, 2, now)).toBe(true);
+    expect(await reserveNotificationEmailQuota(seven, 2, now)).toBe(false);
+    // A retry of an email that already has its place isn't refused.
+    expect(await reserveNotificationEmailQuota(six, 2, now)).toBe(true);
+    // Workers reserving at once can't pass the limit together.
+    const results = await Promise.all([six, seven].map((email) => reserveNotificationEmailQuota(email, 3, now)));
+    expect(results.filter(Boolean)).toHaveLength(2);
+    await getDatabase().update(notificationEmails).set({ status: "cancelled" })
+      .where(eq(notificationEmails.organizationId, organizationId));
+    await getDatabase().update(notificationEmails).set({ status: "sent" })
+      .where(eq(notificationEmails.eventKey, "episode-1:firing"));
+    await getDatabase().update(notificationEmails).set({ status: "sent" })
+      .where(eq(notificationEmails.eventKey, "episode-1:recovered"));
+  });
+
+  it("keeps a sent alert email past 30 days while its recovery may still follow", async () => {
+    expect(await queue("episode-8:firing", "episode-8", true)).toBe(true);
+    const old = new Date(Date.now() - 40 * 86_400_000);
+    await getDatabase().update(notificationEmails).set({ createdAt: old, sentAt: old, status: "sent" })
+      .where(eq(notificationEmails.eventKey, "episode-8:firing"));
+    await getDatabase().update(notificationEmails).set({ createdAt: old })
+      .where(eq(notificationEmails.eventKey, "episode-1:firing"));
+    await processPendingNotificationEmails(async () => ({ status: "cancelled" }));
+
+    const keys = (await getDatabase().select({ eventKey: notificationEmails.eventKey }).from(notificationEmails)
+      .where(eq(notificationEmails.organizationId, organizationId))).map((row) => row.eventKey);
+    // episode-8 may still recover; episode-1 recovered already.
+    expect(keys).toContain("episode-8:firing");
+    expect(keys).not.toContain("episode-1:firing");
   });
 
   it("drops queued emails of a kind the workspace turns off", async () => {
