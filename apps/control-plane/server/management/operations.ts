@@ -3,6 +3,7 @@ import { alertOperations } from "./alert-operations.js";
 import { dashboardOperations } from "./dashboard-operations.js";
 import { errorIssueOperations } from "./error-issue-operations.js";
 import { errorNotificationOperations } from "./error-notification-operations.js";
+import { emailNotificationOperations } from "./email-notification-operations.js";
 import { ingestKeyOperations } from "./ingest-key-operations.js";
 import { memoryOperations } from "./memory-operations.js";
 import { signalOperations } from "./signal-operations.js";
@@ -1123,6 +1124,7 @@ export const managementOperations: ManagementOperation[] = [
   ...telemetrySetupOperations,
   ...errorIssueOperations,
   ...errorNotificationOperations,
+  ...emailNotificationOperations,
   ...dashboardOperations,
   ...alertOperations,
   ...syntheticOperations,

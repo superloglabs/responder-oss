@@ -3256,6 +3256,45 @@ export const errorNotificationDeliveries = pgTable("error_notification_deliverie
   index("error_notification_pending_idx").on(table.status, table.nextAttemptAt),
   index("error_notification_issue_idx").on(table.issueId),
 ]);
+// Whether the workspace emails its members when an alert or synthetic check
+// fires and recovers, and when an error issue is new or comes back. Off
+// unless the workspace was made with it on or an administrator turned it on.
+export const emailNotificationSettings = pgTable("email_notification_settings", {
+  organizationId: uuid("organization_id").primaryKey().references(() => organization.id, { onDelete: "cascade" }),
+  alerts: boolean("alerts").notNull().default(false),
+  errorIssues: boolean("error_issues").notNull().default(false),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+// Members who stopped a workspace's notification emails for themselves.
+export const emailNotificationOptOuts = pgTable("email_notification_opt_outs", {
+  organizationId: uuid("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [primaryKey({ columns: [table.organizationId, table.userId] })]);
+// One notification email to the workspace's members, queued with the event
+// it reports. A recovery shares its opening email's thread key and is sent
+// only after that email was.
+export const notificationEmails = pgTable("notification_emails", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  organizationId: uuid("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+  category: text("category").$type<import("../notification-emails.js").NotificationEmailCategory>().notNull(),
+  eventKey: text("event_key").notNull(),
+  threadKey: text("thread_key").notNull(),
+  // An alert firing, a check failing, or an error issue; not a recovery.
+  opensThread: boolean("opens_thread").notNull(),
+  content: jsonb("content").$type<import("../notification-emails.js").NotificationEmailContent>().notNull(),
+  status: text("status").$type<"pending" | "sending" | "sent" | "failed" | "cancelled" | "skipped">().default("pending").notNull(),
+  attempts: integer("attempts").default(0).notNull(),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  sentAt: timestamp("sent_at", { withTimezone: true }),
+  recipients: integer("recipients"),
+}, (table) => [
+  unique("notification_emails_event_key").on(table.organizationId, table.eventKey),
+  index("notification_emails_pending_idx").on(table.status, table.nextAttemptAt),
+  index("notification_emails_thread_idx").on(table.organizationId, table.threadKey),
+  index("notification_emails_sent_idx").on(table.organizationId, table.sentAt),
+]);
 // An issue's activity to post in the thread of a notification already sent,
 // queued with the activity. Posting it also updates the notification to the
 // issue's current status and claim.

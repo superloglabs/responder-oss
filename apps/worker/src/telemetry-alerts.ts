@@ -13,6 +13,9 @@ import {
   type DueTelemetryAlert,
   type OpenTelemetryAlertEpisode,
 } from "@responder/core/db/telemetry-alerts";
+import { getDatabase } from "@responder/core/db/client";
+import { enqueueNotificationEmail } from "@responder/core/db/notification-emails";
+import { alertFiringEmail, alertRecoveredEmail } from "@responder/core/notification-emails";
 import { responderAlertUrl } from "@responder/core/responder-urls";
 import { alertValues } from "@responder/core/telemetry/alert-values";
 import {
@@ -45,6 +48,8 @@ export interface TelemetryAlertDependencies {
   openEpisodes: typeof openTelemetryAlertEpisodes;
   origin: string | null;
   post: typeof postAutomationNotification;
+  // Queues an email to the workspace's members, when it has them on.
+  queueEmail?: (input: Parameters<typeof enqueueNotificationEmail>[1]) => Promise<boolean>;
   recordCheck: typeof recordTelemetryAlertCheck;
   renderChart: typeof renderAlertChart;
   resolveEpisode: typeof resolveTelemetryAlertEpisode;
@@ -66,6 +71,7 @@ export const defaultTelemetryAlertDependencies: TelemetryAlertDependencies = {
   openEpisodes: openTelemetryAlertEpisodes,
   origin: process.env.RESPONDER_APP_URL ?? process.env.BETTER_AUTH_URL ?? null,
   post: postAutomationNotification,
+  queueEmail: (input) => enqueueNotificationEmail(getDatabase(), input),
   recordCheck: recordTelemetryAlertCheck,
   renderChart: renderAlertChart,
   resolveEpisode: resolveTelemetryAlertEpisode,
@@ -150,6 +156,29 @@ export async function checkTelemetryAlert(
     }
   }
 
+  // Emails don't depend on Slack. A failure to queue one is logged and
+  // doesn't stop the check.
+  async function queueEmail(
+    episode: Pick<OpenTelemetryAlertEpisode, "groupKey" | "id" | "startedAt">,
+    value: number,
+    recovered: { endedAt: Date } | null,
+  ) {
+    if (!dependencies.queueEmail) return;
+    const content = recovered
+      ? alertRecoveredEmail({ ...message(episode.groupKey, value), firingForMs: recovered.endedAt.getTime() - episode.startedAt.getTime() })
+      : alertFiringEmail(message(episode.groupKey, value));
+    await dependencies.queueEmail({
+      category: "alerts",
+      content,
+      eventKey: `telemetry-alert-episode:${episode.id}:${recovered ? "recovered" : "firing"}`,
+      opensThread: !recovered,
+      organizationId: alert.organizationId,
+      threadKey: `telemetry-alert-episode:${episode.id}`,
+    }).catch((error: unknown) => {
+      console.warn(JSON.stringify({ alertId: alert.id, error: errorText(error), event: "telemetry_alert_email_failed" }));
+    });
+  }
+
   async function announceRecovery(
     episode: OpenTelemetryAlertEpisode & { endedAt: Date },
     value: number,
@@ -201,6 +230,7 @@ export async function checkTelemetryAlert(
               alertId: alert.id, episodeId: opened.id, group: opened.groupKey, name: alert.name,
               state: "firing", value: evaluation.value,
             });
+            await queueEmail(opened, evaluation.value, null);
           }
           await announce(opened, evaluation.value);
         }
@@ -217,6 +247,8 @@ export async function checkTelemetryAlert(
               state: "resolved", value: evaluation.value,
             });
           }
+          // Sent only if the firing email was, and not while paused.
+          if (!alert.notificationsPaused) await queueEmail(episode, evaluation.value, { endedAt: now });
           await announceRecovery({ ...episode, endedAt: now }, evaluation.value);
         }
       }

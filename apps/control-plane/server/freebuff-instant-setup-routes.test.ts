@@ -61,6 +61,7 @@ function dependencies(overrides: Partial<FreebuffInstantSetupDependencies> = {})
     createApiKey: vi.fn(async () => ({ key: {} as never, token: "slk_test" })),
     createOrganization: vi.fn(async () => ({ id: "org-new" })),
     deleteOrganization: vi.fn(async () => undefined),
+    enableEmailNotifications: vi.fn(async () => undefined),
     findAccount: vi.fn(async () => null),
     findSetup: vi.fn(async () => null),
     grantCapability: vi.fn(async () => undefined),
@@ -112,6 +113,7 @@ describe("Freebuff instant setup", () => {
     expect((deps.grantCapability as ReturnType<typeof vi.fn>).mock.calls.map(([input]) => input.capability))
       .toEqual([...mcpSignupCapabilities]);
     expect(deps.startCardlessTrial).toHaveBeenCalledWith("org-new", new Date(now + 7 * 24 * 60 * 60 * 1000));
+    expect(deps.enableEmailNotifications).toHaveBeenCalledWith("org-new");
     expect(deps.claimSetup).toHaveBeenCalledWith({ organizationId: "org-new", subject: "subject-1", userId: "user-new" });
     expect(deps.rememberOrganization).toHaveBeenCalledWith("user-new", "org-new");
     expect(deps.createApiKey).toHaveBeenCalledWith(expect.objectContaining({

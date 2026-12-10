@@ -14,6 +14,9 @@ import {
   type DueSyntheticCheck,
   type OpenSyntheticCheckEpisode,
 } from "@responder/core/db/synthetic-checks";
+import { getDatabase } from "@responder/core/db/client";
+import { enqueueNotificationEmail } from "@responder/core/db/notification-emails";
+import { checkFailingEmail, checkRecoveredEmail } from "@responder/core/notification-emails";
 import { responderSyntheticCheckUrl } from "@responder/core/responder-urls";
 import { syntheticFailureReason } from "@responder/core/synthetics/assertions";
 import { syntheticRunMetrics } from "@responder/core/synthetics/otlp";
@@ -43,6 +46,8 @@ export interface SyntheticCheckDependencies {
   openEpisode: typeof openSyntheticCheckEpisode;
   origin: string | null;
   post: typeof postAutomationNotification;
+  // Queues an email to the workspace's members, when it has them on.
+  queueEmail?: (input: Parameters<typeof enqueueNotificationEmail>[1]) => Promise<boolean>;
   recordRun: typeof recordSyntheticRun;
   resolveEpisode: typeof resolveSyntheticCheckEpisode;
   run: (check: DueSyntheticCheck) => Promise<SyntheticRunResult>;
@@ -83,6 +88,7 @@ export const defaultSyntheticCheckDependencies: SyntheticCheckDependencies = {
   openEpisode: openSyntheticCheckEpisode,
   origin: process.env.RESPONDER_APP_URL ?? process.env.BETTER_AUTH_URL ?? null,
   post: postAutomationNotification,
+  queueEmail: (input) => enqueueNotificationEmail(getDatabase(), input),
   recordRun: recordSyntheticRun,
   resolveEpisode: resolveSyntheticCheckEpisode,
   run: (check) =>
@@ -163,6 +169,31 @@ export async function processSyntheticCheck(
     }
   }
 
+  // Emails don't depend on Slack. A failure to queue one is logged and
+  // doesn't stop the run.
+  async function queueEmail(
+    episode: Pick<OpenSyntheticCheckEpisode, "id" | "startedAt">,
+    failing: { reason: string; failedRuns: number } | null,
+  ) {
+    if (!dependencies.queueEmail) return;
+    const content = failing
+      ? checkFailingEmail({ ...message, failures: failing.failedRuns, location: dependencies.location, reason: failing.reason })
+      : checkRecoveredEmail({
+        ...message,
+        durationMs: result.durationMs,
+        failingForMs: now.getTime() - episode.startedAt.getTime(),
+        statusCode: result.response?.statusCode ?? null,
+      });
+    await dependencies.queueEmail({
+      category: "alerts",
+      content,
+      eventKey: `synthetic-check-episode:${episode.id}:${failing ? "failing" : "recovered"}`,
+      opensThread: Boolean(failing),
+      organizationId: check.organizationId,
+      threadKey: `synthetic-check-episode:${episode.id}`,
+    }).catch((error: unknown) => warn("synthetic_check_email_failed", check.id, error));
+  }
+
   async function announceRecovery(episode: OpenSyntheticCheckEpisode & { endedAt: Date }) {
     const target = slackTarget(episode);
     if (!target || !episode.slackMessageTs) {
@@ -206,6 +237,7 @@ export async function processSyntheticCheck(
         void notifySyntheticCheckChanged({
           checkId: check.id, episodeId: opened.id, name: check.name, reason, state: "failing",
         });
+        await queueEmail(opened, { failedRuns: failures, reason });
         await announce(opened, reason, failures);
       }
     }
@@ -215,6 +247,8 @@ export async function processSyntheticCheck(
     void notifySyntheticCheckChanged({
       checkId: check.id, episodeId: episode.id, name: check.name, reason: null, state: "resolved",
     });
+    // Sent only if the failing email was.
+    await queueEmail(episode, null);
     await announceRecovery({ ...episode, endedAt: now });
   }
   for (const recovery of await dependencies.unannouncedRecoveries(check.id)) {

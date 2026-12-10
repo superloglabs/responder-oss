@@ -188,6 +188,49 @@ describe("processSyntheticCheck", () => {
   });
 });
 
+describe("synthetic check notification emails", () => {
+  it("queues an email when a check starts failing and when it recovers", async () => {
+    const queueEmail = vi.fn(async () => true);
+    await processSyntheticCheck(check, dependencies({
+      queueEmail,
+      recordRun: vi.fn(async () => 2),
+      run: vi.fn(async () => result("failed")),
+    }));
+    expect(queueEmail).toHaveBeenCalledWith({
+      category: "alerts",
+      content: expect.objectContaining({
+        link: { label: "View check", url: "https://superlog.sh/synthetics/check-1" },
+        subject: "Check failing: Shop health",
+      }),
+      eventKey: "synthetic-check-episode:episode-1:failing",
+      opensThread: true,
+      organizationId: "org-1",
+      threadKey: "synthetic-check-episode:episode-1",
+    });
+
+    queueEmail.mockClear();
+    await processSyntheticCheck(check, dependencies({ openEpisode: vi.fn(async () => episode()), queueEmail }));
+    expect(queueEmail).toHaveBeenCalledWith(expect.objectContaining({
+      content: expect.objectContaining({
+        paragraphs: ["It passed again after failing for 30 minutes. It answered 200 in 120 ms."],
+        subject: "Check recovered: Shop health",
+      }),
+      eventKey: "synthetic-check-episode:episode-1:recovered",
+      opensThread: false,
+    }));
+  });
+
+  it("does not queue another email while the check keeps failing", async () => {
+    const queueEmail = vi.fn(async () => true);
+    await processSyntheticCheck(check, dependencies({
+      openEpisode: vi.fn(async () => episode()),
+      queueEmail,
+      run: vi.fn(async () => result("failed")),
+    }));
+    expect(queueEmail).not.toHaveBeenCalled();
+  });
+});
+
 describe("createSyntheticCheckScheduler", () => {
   it("claims only into free slots while checks run", async () => {
     let finish!: () => void;
