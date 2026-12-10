@@ -89,6 +89,10 @@ export function ObservabilityPage() {
   return <Navigate replace to="/app" />;
 }
 
+export function FirewallPage() {
+  return <Navigate replace to="/app" />;
+}
+
 export function ResourcesIndexPage() {
   return <Navigate replace to="/app" />;
 }
