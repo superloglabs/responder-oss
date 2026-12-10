@@ -11,6 +11,7 @@ import {
   setOrganizationCapability,
 } from "../../../packages/core/src/db/organization-capabilities.js";
 import { startTelemetryCardlessTrial } from "../../../packages/core/src/db/telemetry-cardless-trials.js";
+import { saveEmailNotificationSettings } from "../../../packages/core/src/db/notification-emails.js";
 import { rememberOrganization } from "../../../packages/core/src/db/workspace-preferences.js";
 import { sendEmail } from "@responder/core/email";
 import {
@@ -71,6 +72,9 @@ export type FreebuffInstantSetupDependencies = {
   createApiKey: typeof createIssuedApiKey;
   createOrganization: (input: { name: string; slug: string; userId: string }) => Promise<{ id: string }>;
   deleteOrganization: (organizationId: string) => Promise<void>;
+  // Freebuff runs can't connect Slack for the person, so alerts and errors
+  // reach the workspace's members by email.
+  enableEmailNotifications: (organizationId: string) => Promise<unknown>;
   findAccount: (email: string) => Promise<Account | null>;
   findSetup: typeof findFreebuffInstantSetup;
   grantCapability: typeof setOrganizationCapability;
@@ -126,6 +130,7 @@ const defaultDependencies: FreebuffInstantSetupDependencies = {
     return { id: created.id };
   },
   deleteOrganization: deleteNewOrganization,
+  enableEmailNotifications: (organizationId) => saveEmailNotificationSettings(organizationId, { alerts: true, errorIssues: true }),
   async findAccount(email) {
     const context = await getAuth().$context;
     const found = await context.internalAdapter.findUserByEmail(email);
@@ -252,6 +257,7 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
         organizationId,
         new Date(dependencies.now() + freebuffCardlessTrialDays * dayMs),
       );
+      await dependencies.enableEmailNotifications(organizationId);
     } catch (error) {
       await removeWorkspace(organizationId);
       throw error;

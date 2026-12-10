@@ -28,6 +28,7 @@ export interface WorkerErrorContext {
     | "render_telemetry_pull"
     | "investigation"
     | "linear_ticket"
+    | "notification_emails"
     | "remediation"
     | "sandbox_cleanup"
     | "sandbox_image"

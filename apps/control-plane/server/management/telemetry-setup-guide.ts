@@ -55,6 +55,7 @@ const calls = {
     createAlert: "`POST $apiBase/alerts`",
     createDashboard: "`POST $apiBase/dashboards`",
     createKey: "`POST $apiBase/ingest-keys`",
+    emailNotifications: "`GET $apiBase/email-notifications`",
     errorNotifications: "`PATCH $apiBase/error-notifications` with `enabled: true` and the same `slack`",
     listSources: "`GET $apiBase/telemetry/sources`",
     setupCheck: "`GET $apiBase/telemetry/setup-check?range=15m`",
@@ -71,6 +72,7 @@ const calls = {
     createAlert: "create_alert",
     createDashboard: "create_dashboard",
     createKey: "create_ingest_key",
+    emailNotifications: "get_email_notifications",
     errorNotifications: "update_error_notifications with the same channel",
     listSources: "list_telemetry_sources",
     setupCheck: "check_telemetry_setup with range 15m",
@@ -141,6 +143,8 @@ An alert for a service that stops sending fires on one that has never sent: crea
 
 Slack: ${call.connect("slack")}. Then pick the channel meant for alerts from ${call.slackChannels}, add it to each alert as \`"slack": {"channelId": ..., "integrationAccountId": ...}\`, and turn on error notifications for new and returning error issues with ${call.errorNotifications}. Say which channel you picked. Without Slack, the alerts still record when they fire and show in Superlog.
 
+Email: ${call.emailNotifications} says whether every workspace member gets an email when an alert or synthetic check fires and when it recovers, and when an error issue is new or comes back. It works with or without Slack. Leave the setting as it is unless the person asks to change it.
+
 ## 5. Connect the platforms
 
 For each platform the project deploys to that Superlog reads (Vercel, Railway, Render, AWS, Google Cloud, PostHog), add a source: ${call.listSources}, connect the platform first if it isn't (${call.connect("<provider>")}), read ${call.sourceChoices} and add every environment, service, or project of this project, ${call.addSource}. Vercel drains need a Pro or Enterprise team. For AWS this returns a CloudFormation stack and the command to deploy it with the person's AWS credentials, once per region. A region holds one account-level CloudWatch Logs subscription policy: first run \`aws logs describe-account-policies --policy-type SUBSCRIPTION_FILTER_POLICY --region <region>\`, and if another stack's policy is there, leave it alone and add \`EnableLogs=false\` to the deploy command's parameter overrides, so the stack streams metrics only.
@@ -155,7 +159,7 @@ For each platform the project deploys to that Superlog reads (Vercel, Railway, R
 
 End with one message the person can read on its own, in plain words, with these parts in this order:
 
-1. **How Superlog catches problems now.** Walk through what happens when something breaks: an error a service records becomes an error issue in Superlog, grouped with every repeat of the same error: an exception on a span or in a log, a log at ERROR level, or a request log line with a server error status. The issue shows the stack trace and the request's trace when the service sent them. With Slack connected, its first occurrence posts to the channel with the error, the service, and a link to the issue, and an issue that comes back after it was resolved posts again; without Slack, issues show in Superlog only. Then each alert as one line: what it watches and when it fires; with Slack, it posts to the channel once and the recovery in the same thread, and without Slack it records in Superlog only.
+1. **How Superlog catches problems now.** Walk through what happens when something breaks: an error a service records becomes an error issue in Superlog, grouped with every repeat of the same error: an exception on a span or in a log, a log at ERROR level, or a request log line with a server error status. The issue shows the stack trace and the request's trace when the service sent them. With Slack connected, its first occurrence posts to the channel with the error, the service, and a link to the issue, and an issue that comes back after it was resolved posts again. With notification emails on, every member gets the same as an email, up to 30 new alert and error emails an hour per workspace. With neither, issues show in Superlog only. Then each alert as one line: what it watches and when it fires; with Slack, it posts to the channel once and the recovery in the same thread; with notification emails on, every member gets an email when it fires and when it recovers; with neither, it records in Superlog only.
 2. **Where to look.** The dashboard to open first, with its URL, and what it shows. List the other dashboards with their URLs.
 3. **What you changed.** One line per service: what sends telemetry now and where the setup code is.
 4. **When something breaks.** They can ask you, or any coding agent connected to Superlog, to find the cause from their production logs and traces.

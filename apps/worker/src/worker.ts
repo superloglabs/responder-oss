@@ -119,6 +119,7 @@ import { BILLING_NOTICE_RETRY_WINDOW_MS } from "@responder/core/billing/notifica
 import { defaultAlertAutomationDependencies, startAlertAutomations } from "./telemetry-alert-automations.js";
 import { checkDueTelemetryAlerts, defaultTelemetryAlertDependencies } from "./telemetry-alerts.js";
 import { processErrorNotifications } from "./error-notifications.js";
+import { processNotificationEmails } from "./notification-emails.js";
 import { ingestErrorIssues } from "./error-issues.js";
 import { purgeEndedLogWatches } from "@responder/core/db/log-watches";
 import { checkDueLogWatches } from "./log-watches.js";
@@ -187,6 +188,7 @@ const pollers: {
   brokerGrantCleanup?: NodeJS.Timeout;
   archivedSandboxCleanup?: NodeJS.Timeout;
   errorIssues?: NodeJS.Timeout;
+  notificationEmails?: NodeJS.Timeout;
   gcpTelemetry?: NodeJS.Timeout;
   posthogTelemetry?: NodeJS.Timeout;
   railwayTelemetry?: NodeJS.Timeout;
@@ -254,6 +256,19 @@ function purgeLogWatches(): void {
   purgeEndedLogWatches(new Date()).catch((error: unknown) => {
     void reportWorkerException(error, { operation: "log_watches" });
   });
+}
+
+// Sends queued notification emails, one pass at a time.
+let notificationEmailPass: Promise<void> | undefined;
+function sendNotificationEmails(): Promise<void> {
+  notificationEmailPass ??= processNotificationEmails()
+    .catch((error: unknown) => {
+      void reportWorkerException(error, { operation: "notification_emails" });
+    })
+    .finally(() => {
+      notificationEmailPass = undefined;
+    });
+  return notificationEmailPass;
 }
 
 // Runs at most one log watch pass at a time; a slow pass delays the next.
@@ -826,6 +841,7 @@ async function shutdown(signal: string): Promise<void> {
   if (pollers.logWatches) clearInterval(pollers.logWatches);
   if (pollers.logWatchPurge) clearInterval(pollers.logWatchPurge);
   if (pollers.errorIssues) clearInterval(pollers.errorIssues);
+  if (pollers.notificationEmails) clearInterval(pollers.notificationEmails);
   if (pollers.automationSuggestions) clearInterval(pollers.automationSuggestions);
   if (pollers.gcpTelemetry) clearInterval(pollers.gcpTelemetry);
   if (pollers.railwayTelemetry) clearInterval(pollers.railwayTelemetry);
@@ -842,6 +858,8 @@ async function shutdown(signal: string): Promise<void> {
   await telemetryAlertPass;
   await logWatchPass;
   await errorIssuePass;
+  // An email being sent finishes, so it isn't sent again after a restart.
+  await notificationEmailPass;
   // A pass that sent data saves its cursors before the worker exits.
   await gcpTelemetryPass;
   await railwayTelemetryPass;
@@ -1497,6 +1515,8 @@ pollers.logWatchPurge = setInterval(purgeLogWatches, 60 * 60 * 1_000);
 pollers.logWatchPurge.unref();
 pollers.errorIssues = setInterval(() => void groupErrorIssues(), 10_000);
 pollers.errorIssues.unref();
+pollers.notificationEmails = setInterval(() => void sendNotificationEmails(), 10_000);
+pollers.notificationEmails.unref();
 pollers.syntheticChecks = setInterval(runSyntheticChecks, 5_000);
 pollers.syntheticChecks.unref();
 pollers.syntheticCheckPurge = setInterval(purgeSyntheticChecks, 10 * 60 * 1_000);

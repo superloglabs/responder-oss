@@ -925,6 +925,13 @@
       "when": 1796720165160,
       "tag": "0131_freebuff_instant_setup",
       "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1796916312168,
+      "tag": "0132_notification_emails",
+      "breakpoints": true
     }
   ]
 }

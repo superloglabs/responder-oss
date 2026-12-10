@@ -287,6 +287,106 @@ describe("checkTelemetryAlert", () => {
   });
 });
 
+describe("notification emails", () => {
+  it("queues an email when the alert fires and when it recovers", async () => {
+    const queueEmail = vi.fn(async () => true);
+    const fired = dependencies({ queueEmail });
+    await checkTelemetryAlert(alert, {} as never, fired);
+    expect(queueEmail).toHaveBeenCalledWith({
+      category: "alerts",
+      content: expect.objectContaining({
+        link: { label: "View alert", url: "https://us.superlog.sh/alerts/alert-1" },
+        subject: "Alert firing: Checkout errors",
+      }),
+      eventKey: "telemetry-alert-episode:episode-1:firing",
+      opensThread: true,
+      organizationId: "org-1",
+      threadKey: "telemetry-alert-episode:episode-1",
+    });
+
+    queueEmail.mockClear();
+    const recovered = dependencies({
+      openEpisodes: vi.fn(async () => [episode()]),
+      queueEmail,
+      values: vi.fn(async () => [{ group: "", value: 4 }]),
+    });
+    await checkTelemetryAlert(alert, {} as never, recovered);
+    expect(queueEmail).toHaveBeenCalledWith(expect.objectContaining({
+      content: expect.objectContaining({ subject: "Alert recovered: Checkout errors" }),
+      eventKey: "telemetry-alert-episode:episode-1:recovered",
+      opensThread: false,
+      threadKey: "telemetry-alert-episode:episode-1",
+    }));
+  });
+
+  it("queues emails without Slack, and none while paused", async () => {
+    const queueEmail = vi.fn(async () => true);
+    const withoutSlack = { ...alert, slack: null };
+    await checkTelemetryAlert(withoutSlack, {} as never, dependencies({
+      openEpisode: vi.fn(async () => episode({ slackChannelId: null, slackIntegrationAccountId: null, slackMessageTs: null })),
+      queueEmail,
+    }));
+    expect(queueEmail).toHaveBeenCalledTimes(1);
+
+    queueEmail.mockClear();
+    const paused = { ...alert, notificationsPaused: true };
+    await checkTelemetryAlert(paused, {} as never, dependencies({ queueEmail }));
+    await checkTelemetryAlert(paused, {} as never, dependencies({
+      openEpisodes: vi.fn(async () => [episode()]),
+      queueEmail,
+      values: vi.fn(async () => [{ group: "", value: 4 }]),
+    }));
+    expect(queueEmail).not.toHaveBeenCalled();
+  });
+
+  it("queues the firing email again while the alert keeps firing, so a failed queue is retried", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    // The queue failed when the episode opened.
+    const failed = vi.fn(async () => { throw new Error("database down"); });
+    await checkTelemetryAlert(alert, {} as never, dependencies({ queueEmail: failed }));
+    expect(failed).toHaveBeenCalledTimes(1);
+
+    const queueEmail = vi.fn(async () => true);
+    await checkTelemetryAlert(alert, {} as never, dependencies({ openEpisodes: vi.fn(async () => [episode()]), queueEmail }));
+    expect(queueEmail).toHaveBeenCalledWith(expect.objectContaining({
+      eventKey: "telemetry-alert-episode:episode-1:firing",
+      opensThread: true,
+    }));
+
+    queueEmail.mockClear();
+    await checkTelemetryAlert(alert, {} as never, dependencies({
+      openEpisodes: vi.fn(async () => [episode({ notificationsPaused: true })]),
+      queueEmail,
+    }));
+    expect(queueEmail).not.toHaveBeenCalled();
+  });
+
+  it("reads the workspace's email switch once per check and queues nothing when it is off", async () => {
+    const emailsOn = vi.fn(async () => false);
+    const queueEmail = vi.fn(async () => true);
+    await checkTelemetryAlert({ ...alert, groupBy: "service.name", groupMode: "per_group" }, {} as never, dependencies({
+      emailsOn,
+      openEpisodes: vi.fn(async () => [episode({ groupKey: "a", id: "episode-a" }), episode({ groupKey: "b", id: "episode-b" })]),
+      queueEmail,
+      values: vi.fn(async () => [{ group: "a", value: 25 }, { group: "b", value: 25 }]),
+    }));
+
+    expect(emailsOn).toHaveBeenCalledTimes(1);
+    expect(queueEmail).not.toHaveBeenCalled();
+  });
+
+  it("still posts to Slack when queueing an email fails", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const deps = dependencies({ queueEmail: vi.fn(async () => { throw new Error("database down"); }) });
+
+    await checkTelemetryAlert(alert, {} as never, deps);
+
+    expect(deps.post).toHaveBeenCalledTimes(1);
+    expect(deps.recordCheck).toHaveBeenCalledWith("alert-1", null);
+    vi.restoreAllMocks();
+  });
+});
+
 describe("checkDueTelemetryAlerts", () => {
   it("does nothing without a telemetry store", async () => {
     const deps = dependencies({ client: () => null });

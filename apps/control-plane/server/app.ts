@@ -1,6 +1,7 @@
 import { ideHandoffRoutes } from "./ide-handoff.js";
 import { createHandoffSettingsRoutes } from "./handoff-settings-routes.js";
 import { createPullRequestApprovalRoutes } from "./pull-request-approval-routes.js";
+import { createEmailNotificationRoutes } from "./email-notification-routes.js";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import * as Sentry from "@sentry/hono/node";
@@ -629,6 +630,7 @@ export const app = instrumentedApp
   .route("/api/synthetic-checks", createSyntheticRoutes())
   .route("/api/terraform", terraformRoutes)
   .route("/api/error-notifications", createErrorNotificationRoutes())
+  .route("/api/email-notifications", createEmailNotificationRoutes())
   .route("/api/handoff-settings", createHandoffSettingsRoutes())
   .route("/api/pull-request-approval", createPullRequestApprovalRoutes())
   .route("/api/sandbox-network", createSandboxNetworkRoutes())

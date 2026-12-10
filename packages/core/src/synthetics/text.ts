@@ -1,4 +1,4 @@
-import { slackText } from "../telemetry/alert-text.js";
+import { durationLabel, slackText } from "../telemetry/alert-text.js";
 
 // How synthetic checks read in Slack.
 
@@ -7,14 +7,6 @@ export interface SyntheticMessageInput {
   checkUrl: string | null;
   method: string;
   url: string;
-}
-
-function durationLabel(milliseconds: number): string {
-  const minutes = Math.max(1, Math.round(milliseconds / 60_000));
-  if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"}`;
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return `${hours} hour${hours === 1 ? "" : "s"}${rest ? ` ${rest} minute${rest === 1 ? "" : "s"}` : ""}`;
 }
 
 // The message posted when a check starts failing.
