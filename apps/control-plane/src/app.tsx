@@ -72,6 +72,7 @@ const ComparisonIndexPage = lazyNamed(loadEditionPages, "ComparisonIndexPage");
 const ComparisonPage = lazyNamed(loadEditionPages, "ComparisonPage");
 const DpaPage = lazyNamed(loadEditionPages, "DpaPage");
 const EnterprisePage = lazyNamed(loadEditionPages, "EnterprisePage");
+const FirewallPage = lazyNamed(loadEditionPages, "FirewallPage");
 const HomePage = lazyNamed(loadEditionPages, "HomePage");
 const IntegrationPage = lazyNamed(loadEditionPages, "IntegrationPage");
 const IntegrationsPage = lazyNamed(loadEditionPages, "IntegrationsPage");
@@ -232,6 +233,7 @@ export function App() {
           <Route element={<ComparisonPage />} path="/compare/:slug" />
           <Route element={<OpenSourcePage />} path="/open-source" />
           <Route element={<ObservabilityPage />} path="/observability" />
+          <Route element={<FirewallPage />} path="/firewall" />
           <Route element={<ResourcesIndexPage />} path="/resources" />
           <Route element={<ResourcePage />} path="/resources/:slug" />
           <Route element={<TeamPage />} path="/team" />
