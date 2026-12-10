@@ -225,6 +225,21 @@ describe("MCP sign-up routes", () => {
     );
   });
 
+  it("returns checkout to the Add telemetry page it started on, ignoring a malformed source", async () => {
+    vi.stubEnv("BETTER_AUTH_URL", "https://superlog.sh");
+    const { dependencies, post } = setup();
+
+    await post("/trial", { flow: "setup", source: "opentelemetry" });
+    await post("/trial", { flow: "setup" });
+    await post("/trial", { flow: "setup", source: "../../evil" });
+
+    expect(vi.mocked(dependencies.createCheckout).mock.calls.map((call) => call[1])).toEqual([
+      "https://superlog.sh/telemetry/setup/opentelemetry?status=started",
+      "https://superlog.sh/telemetry/setup?status=started",
+      "https://superlog.sh/telemetry/setup?status=started",
+    ]);
+  });
+
   it("returns checkout from the app to the trial page", async () => {
     vi.stubEnv("BETTER_AUTH_URL", "https://superlog.sh");
     const { dependencies, post } = setup();

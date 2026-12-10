@@ -138,3 +138,5 @@ button.traceWaterfall__track { cursor: pointer; background-image: linear-gradien
 .telemetrySetup__keyControls input { flex: 1 1 auto; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid #e6e8ec; border-radius: 6px; outline: none; background: #fff; color: #1a1a1a; font: inherit; font-size: 13px; }
 .telemetrySetup__keyControls input:focus { border-color: #4e58f9; }
 .appShell--workspace .telemetrySetup__keyControls .dsButton { flex-shrink: 0; min-width: 76px; height: 32px; min-height: 32px; padding: 3px 10px; white-space: nowrap; }
+.telemetrySetup__card { align-items: flex-start; padding: 16px; border-radius: 12px; background: var(--ds-surface-base); outline: .5px solid var(--ds-border-default); }
+.telemetrySetup__card > p { max-width: 560px; }
