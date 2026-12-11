@@ -57,10 +57,9 @@ function customerData(user: { email: string; name: string }) {
 
 async function loadBillingSummary(tenant: ActiveTenant) {
   const data = customerData(tenant.user);
-  const [usageBased, automationsEnabled, people] = await Promise.all([
+  const [usageBased, automationsEnabled] = await Promise.all([
     organizationUsesUsageBilling(tenant.organizationId),
     organizationHasCapability(tenant.organizationId, "automations"),
-    countWorkspacePeople(tenant.organizationId),
   ]);
   const [summary, automations] = await Promise.all([
     getBillingSummary(tenant.organizationId, data),
@@ -75,14 +74,22 @@ async function loadBillingSummary(tenant: ActiveTenant) {
           })
         : null,
   ]);
-  // The page still shows the allowance if the breakdown cannot load.
-  const breakdown = automations
-    ? await getUsageBreakdown(tenant.organizationId, usagePeriodStart(automations))
-      .catch((error: unknown) => {
-        console.error("Unable to load usage breakdown", error);
-        return null;
-      })
-    : null;
+  // The page still shows the allowance if the breakdown cannot load, and
+  // every plan if people cannot be counted. Changing the plan checks again.
+  const [breakdown, people] = automations
+    ? await Promise.all([
+      getUsageBreakdown(tenant.organizationId, usagePeriodStart(automations))
+        .catch((error: unknown) => {
+          console.error("Unable to load usage breakdown", error);
+          return null;
+        }),
+      countWorkspacePeople(tenant.organizationId)
+        .catch((error: unknown) => {
+          console.error("Unable to count workspace people", error);
+          return 1;
+        }),
+    ])
+    : [null, 1];
   return {
     ...summary,
     automations: automations && {

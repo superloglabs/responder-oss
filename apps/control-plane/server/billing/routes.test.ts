@@ -279,6 +279,21 @@ describe("billing routes", () => {
       expect(await offeredPlans()).toEqual(["automation_pro", "automation_team"]);
     });
 
+    it("does not count people for a workspace without automation plans", async () => {
+      signIn();
+      mocks.getBillingSummary.mockResolvedValue(summary);
+      expect((await app.request("/api/billing")).status).toBe(200);
+      expect(mocks.countWorkspacePeople).not.toHaveBeenCalled();
+    });
+
+    it("offers every plan when people cannot be counted", async () => {
+      signIn();
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      mocks.countWorkspacePeople.mockRejectedValue(new Error("database unavailable"));
+      loadAutomations(false, "automation_free");
+      expect(await offeredPlans()).toEqual(["automation_pro", "automation_team"]);
+    });
+
     it("refuses a one-seat plan for a workspace of two", async () => {
       signIn();
       mocks.organizationHasCapability.mockResolvedValue(true);
