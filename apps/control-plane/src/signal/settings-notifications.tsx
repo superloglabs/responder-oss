@@ -273,7 +273,16 @@ function PagerDutyKey({ value, onSaved }: { value: SignalPagerDuty; onSaved: (se
     label="Page on SEV-1"
     connectedDescription={connectedDescription}
     connectedActions={<Button disabled={test?.state === "sending"} loading={test?.state === "sending"} onClick={() => void sendTest()}>Send test page</Button>}
-    description="Page your on-call team for every SEV-1 finding. In PagerDuty, add an Events API v2 integration to a service, then paste its integration key here."
+    description="Page your on-call team for every SEV-1 finding."
+    instructions={<ol className="signalInstructions" aria-label="Steps to connect PagerDuty">
+      <li>In PagerDuty, open Services › Service Directory and choose the service your on-call team is paged on.</li>
+      <li>
+        <span>On its Integrations tab, click Add another integration, choose Events API V2, then click Add. This needs the
+          Manager, Admin, or Account Owner role. <a href="https://docs.pagerduty.com/incident-management/services/services-and-integrations"
+          target="_blank" rel="noreferrer">PagerDuty's guide</a></span>
+      </li>
+      <li>Copy the Integration Key shown next to the new integration and paste it below.</li>
+    </ol>}
     inputLabel="PagerDuty integration key"
     placeholder="32-character integration key"
     note="Stored encrypted. Anyone with the key can page this service."
@@ -283,8 +292,8 @@ function PagerDutyKey({ value, onSaved }: { value: SignalPagerDuty; onSaved: (se
 // A webhook URL or key. It is a secret, so once saved it can only be
 // removed or replaced, not shown.
 function WebhookRow({
-  connected, onSaved, save, label, connectedDescription, connectedActions, description, inputLabel, placeholder, note, connectLabel,
-  secretName = "URL",
+  connected, onSaved, save, label, connectedDescription, connectedActions, description, instructions, inputLabel, placeholder, note,
+  connectLabel, secretName = "URL",
 }: {
   connected: boolean;
   onSaved: (settings: SignalSettings) => void;
@@ -294,6 +303,8 @@ function WebhookRow({
   // Buttons shown before Replace and Remove while connected.
   connectedActions?: ReactNode;
   description: string;
+  // Steps to get the secret, shown above the field.
+  instructions?: ReactNode;
   inputLabel: string;
   placeholder: string;
   note: string;
@@ -338,6 +349,7 @@ function WebhookRow({
 
   return <SettingsRow stacked label={label} description={description}>
     <form className="signalReplicasForm" onSubmit={connect}>
+      {instructions}
       <div className={`signalInput${error ? " signalInput--error" : ""}`}>
         <div className="signalSecret">
           <input aria-label={inputLabel} type={show ? "text" : "password"} autoComplete="off" spellCheck={false}

@@ -823,6 +823,9 @@ test("connects PagerDuty with an integration key, sends a test page, and removes
   await page.goto("/signal/setup/notifications");
   const key = page.getByLabel("PagerDuty integration key");
   await expect(key).toHaveAttribute("type", "password");
+  const steps = page.getByRole("list", { name: "Steps to connect PagerDuty" });
+  await expect(steps.getByRole("listitem")).toHaveCount(3);
+  await expect(steps).toContainText("choose Events API V2");
   await key.fill("not-a-key");
   await page.getByRole("button", { name: "Connect PagerDuty" }).click();
   await expect(page.getByRole("alert")).toContainText("32-character integration key");
@@ -831,6 +834,7 @@ test("connects PagerDuty with an integration key, sends a test page, and removes
   await key.fill("0123456789abcdef0123456789abcdef");
   await page.getByRole("button", { name: "Connect PagerDuty" }).click();
   await expect(page.getByText("Every SEV-1 finding Signal posts pages your PagerDuty service.")).toBeVisible();
+  await expect(steps).toHaveCount(0);
   expect(signal.writes.at(-1)).toEqual({ method: "PUT", path: "/settings/pagerduty", body: { routingKey: "0123456789abcdef0123456789abcdef" } });
   await expect(key).toHaveCount(0);
 
