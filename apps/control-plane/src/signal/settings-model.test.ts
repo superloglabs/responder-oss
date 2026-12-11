@@ -28,7 +28,7 @@ describe("Signal settings", () => {
     const settings = withSettingsDefaults({ enabled: true, setupComplete: true, slack: null, repositoryIds: ["r"] });
     expect(settings).toMatchObject({
       minimumSeverity: "SEV-3", dailyInvestigationCap: null, dismissalCooldownHours: 24, skippedServices: [], notes: "",
-      slackScan: { enabled: false, channels: [] }, retentionDays: null, replicas: { connected: false }, discord: { connected: false }, email: false, jira: null,
+      slackScan: { enabled: false, channels: [] }, retentionDays: null, replicas: { connected: false }, discord: { connected: false }, pagerduty: { connected: false, error: null }, email: false, jira: null,
       codingAgents: { agents: ["claude", "codex"], claudeSurface: "terminal" },
       limits: { dailyInvestigationCap: 50 },
     });

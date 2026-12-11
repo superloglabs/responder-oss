@@ -172,12 +172,21 @@ export interface SignalSettings {
   // and to the Slack channel when one is chosen too. The URL itself is
   // never sent back.
   discord: { connected: boolean };
+  // Whether a PagerDuty integration key is saved, which SEV-1 findings
+  // page, and why PagerDuty refused the last page. The key itself is never
+  // sent back.
+  pagerduty: SignalPagerDuty;
   // Whether every posted finding is emailed to the workspace's members.
   email: boolean;
   // Why Slack or Discord refuses Signal's posts, or null while posts go
   // through. Findings waiting to be posted expire a day after they were made.
   delivery: SignalDeliveryProblem | null;
   limits: { dailyInvestigationCap: number };
+}
+
+export interface SignalPagerDuty {
+  connected: boolean;
+  error: { message: string; since: string } | null;
 }
 
 export interface SignalDeliveryProblem {
@@ -293,6 +302,7 @@ export function withSettingsDefaults(settings: Partial<SignalSettings> & Pick<Si
     codingAgents: settings.codingAgents ?? { agents: ["claude", "codex"], claudeSurface: "terminal" },
     replicas: settings.replicas ?? { connected: false },
     discord: settings.discord ?? { connected: false },
+    pagerduty: settings.pagerduty ?? { connected: false, error: null },
     email: settings.email ?? false,
     delivery: settings.delivery ?? null,
     limits: settings.limits ?? { dailyInvestigationCap: 50 },
@@ -334,6 +344,17 @@ export async function sendSignalTestMessage() {
 // Saves the webhook URL of a Replicas automation, or removes it with null.
 export async function saveReplicasWebhook(webhookUrl: string | null) {
   return withSettingsDefaults(await signalJson<SignalSettings>("/settings/replicas", jsonBody("PUT", { webhookUrl })));
+}
+
+// Saves the integration key of a PagerDuty Events API v2 integration, or
+// removes it with null. SEV-1 findings posted from then on page it.
+export async function savePagerDutyKey(routingKey: string | null) {
+  return withSettingsDefaults(await signalJson<SignalSettings>("/settings/pagerduty", jsonBody("PUT", { routingKey })));
+}
+
+// Pages the saved PagerDuty service with a test incident.
+export async function sendPagerDutyTestPage() {
+  return signalJson<{ sent: true }>("/settings/pagerduty/test", { method: "POST" });
 }
 
 // Why a Discord webhook was not saved. refused: Discord rejected the test
