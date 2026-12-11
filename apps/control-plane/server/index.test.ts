@@ -5,6 +5,7 @@ import {
   authHandlerErrorMessage,
   logAuthCallback,
   MAX_REQUEST_BODY_BYTES,
+  MAX_SHIELD_EVENTS_BODY_BYTES,
   sessionCookieFingerprint,
 } from "./app.js";
 import {
@@ -252,6 +253,37 @@ describe("control-plane API", () => {
         event: "request_body_too_large",
         maxBytes: MAX_REQUEST_BODY_BYTES,
         pathname: "/api/webhooks/slack",
+      }),
+    );
+  });
+
+  it("accepts Shield event batches up to 5 MiB", async () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const accepted = await app.request("/api/shield/v2/events", {
+      body: "{}",
+      headers: {
+        "content-length": String(MAX_REQUEST_BODY_BYTES + 1),
+        "content-type": "application/json",
+      },
+      method: "POST",
+    });
+    expect(accepted.status).not.toBe(413);
+
+    const rejected = await app.request("/api/shield/v2/events", {
+      body: "{}",
+      headers: {
+        "content-length": String(MAX_SHIELD_EVENTS_BODY_BYTES + 1),
+        "content-type": "application/json",
+      },
+      method: "POST",
+    });
+    expect(rejected.status).toBe(413);
+    expect(warning).toHaveBeenCalledWith(
+      JSON.stringify({
+        contentLength: String(MAX_SHIELD_EVENTS_BODY_BYTES + 1),
+        event: "request_body_too_large",
+        maxBytes: MAX_SHIELD_EVENTS_BODY_BYTES,
+        pathname: "/api/shield/v2/events",
       }),
     );
   });

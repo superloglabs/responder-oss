@@ -1,4 +1,4 @@
-export type ShieldFramework = "hono" | "express" | "nextjs" | "fastapi" | "http";
+export type ShieldFramework = "hono" | "express" | "nextjs" | "fastapi" | "flask";
 
 export interface ShieldSnippetOptions {
   ingestEndpoint: string;
@@ -15,7 +15,13 @@ export interface ShieldSnippet {
   code: string;
 }
 
-const DEFAULT_PUBLIC_ENDPOINT = "https://superlog.sh/api/shield/v1";
+const DEFAULT_PUBLIC_ENDPOINT = "https://superlog.sh/api/shield/v2";
+
+function shieldOptions(endpoint: string, isDefaultEndpoint: boolean): string {
+  return isDefaultEndpoint
+    ? `{ key: process.env.SHIELD_KEY! }`
+    : `{ key: process.env.SHIELD_KEY!, endpoint: ${JSON.stringify(endpoint)} }`;
+}
 
 export function buildShieldSnippet(
   framework: ShieldFramework,
@@ -27,97 +33,98 @@ export function buildShieldSnippet(
     options.secretKey?.trim() ||
     (options.keyPrefix ? `${options.keyPrefix}••••••••••••` : "shk_live_your_key_here");
   const envLine = `SHIELD_KEY=${keySample}`;
+  const nodeOptions = shieldOptions(endpoint, isDefaultEndpoint);
+  const pythonEndpoint = isDefaultEndpoint ? "" : `, endpoint=${JSON.stringify(endpoint)}`;
 
   switch (framework) {
-    case "hono": {
-      const arg = isDefaultEndpoint
-        ? `{ key: process.env.SHIELD_KEY }`
-        : `{ key: process.env.SHIELD_KEY, endpoint: ${JSON.stringify(endpoint)} }`;
+    case "hono":
       return {
         install: "npm install @superlog/shield",
-        runtimeBadge: "Node 18+ · Bun · Deno",
+        runtimeBadge: "Node 20+ · Bun · Deno · Workers",
         fileLabel: "src/server.ts",
         envLine,
         language: "ts",
         code: `import { Hono } from "hono";
-import { shield } from "@superlog/shield/hono";
+import { createShield } from "@superlog/shield/hono";
 
+const shield = createShield(${nodeOptions});
 const app = new Hono();
-app.use("*", shield(${arg}));`,
+
+// Before your routes. Return who is signed in, or null.
+app.use(shield.middleware({
+  actor: (c) => {
+    const user = c.get("user");
+    return user ? { email: user.email, attributes: { id: user.id } } : null;
+  },
+}));`,
       };
-    }
-    case "express": {
-      const arg = isDefaultEndpoint
-        ? `{ key: process.env.SHIELD_KEY }`
-        : `{ key: process.env.SHIELD_KEY, endpoint: ${JSON.stringify(endpoint)} }`;
+    case "express":
       return {
         install: "npm install @superlog/shield",
-        runtimeBadge: "Node 18+",
+        runtimeBadge: "Node 20+",
         fileLabel: "src/server.ts",
         envLine,
         language: "ts",
         code: `import express from "express";
-import { shield } from "@superlog/shield/express";
+import { createShield } from "@superlog/shield/express";
 
+const shield = createShield(${nodeOptions});
 const app = express();
-app.use(shield(${arg}));`,
+
+// After your session and body parsers, before your routes.
+app.use(shield.middleware({
+  actor: (req) => (req.user ? { email: req.user.email, attributes: { id: req.user.id } } : null),
+}));`,
       };
-    }
-    case "nextjs": {
-      const arg = isDefaultEndpoint
-        ? `{ key: process.env.SHIELD_KEY }`
-        : `{ key: process.env.SHIELD_KEY, endpoint: ${JSON.stringify(endpoint)} }`;
+    case "nextjs":
       return {
         install: "npm install @superlog/shield",
-        runtimeBadge: "Next.js 14+ · App Router",
-        fileLabel: "app/api/users/route.ts",
+        runtimeBadge: "Next.js 14+ · Edge middleware",
+        fileLabel: "middleware.ts",
         envLine,
         language: "ts",
-        code: `import { shield } from "@superlog/shield/next";
+        code: `import { createShield } from "@superlog/shield/next";
 
-const protect = shield(${arg});
+const shield = createShield(${nodeOptions});
 
-// Wrap each App Router API route handler export with protect(...)
-export const GET = protect(async (request: Request) => {
-  return Response.json({ ok: true });
-});`,
+export default shield.middleware();`,
       };
-    }
-    case "fastapi": {
-      const endpointArg = isDefaultEndpoint ? "" : `, endpoint=${JSON.stringify(endpoint)}`;
+    case "fastapi":
       return {
         install: "pip install superlog-shield",
-        runtimeBadge: "Python 3.10+ · ASGI",
+        runtimeBadge: "Python 3.9+ · ASGI",
         fileLabel: "main.py",
         envLine,
         language: "python",
         code: `import os
 from fastapi import FastAPI
-from superlog_shield.fastapi import ShieldMiddleware
+from superlog_shield.asgi import ShieldMiddleware
 
 app = FastAPI()
-app.add_middleware(ShieldMiddleware, key=os.environ["SHIELD_KEY"]${endpointArg})`,
+
+
+async def actor(scope):
+    # Return who is signed in, or None.
+    user = await current_user(scope)
+    return {"email": user.email, "attributes": {"id": user.id}} if user else None
+
+
+app.add_middleware(ShieldMiddleware, key=os.environ["SHIELD_KEY"], actor=actor${pythonEndpoint})`,
       };
-    }
-    case "http": {
+    case "flask":
       return {
-        install: null,
-        runtimeBadge: "Any language · HTTPS",
-        fileLabel: "POST /events",
+        install: "pip install superlog-shield",
+        runtimeBadge: "Python 3.9+ · WSGI",
+        fileLabel: "app.py",
         envLine,
-        language: "bash",
-        code: `curl -sS -X POST "${endpoint}/events" \\
-  -H "Content-Type: application/json" \\
-  -H "X-Shield-Key: $SHIELD_KEY" \\
-  -d '{
-    "cursor": 0,
-    "host": "api.example.com",
-    "events": [
-      { "ip": "203.0.113.42", "method": "GET", "uri": "/api/me", "status": 200 }
-    ]
-  }'`,
+        language: "python",
+        code: `import os
+from flask import Flask
+from superlog_shield.wsgi import ShieldMiddleware
+
+app = Flask(__name__)
+app.wsgi_app = ShieldMiddleware(app.wsgi_app, key=os.environ["SHIELD_KEY"]${pythonEndpoint})`,
       };
-    }
   }
 }
 
@@ -127,14 +134,17 @@ export function buildShieldAgentPrompt(options: ShieldSnippetOptions): string {
   const keyText = options.secretKey?.trim() || "<paste SHIELD_KEY from Superlog Shield Setup>";
   const endpointNote = isDefaultEndpoint
     ? ""
-    : `\nPass \`endpoint: "${endpoint}"\` (or \`endpoint="${endpoint}"\` in Python) in the Shield middleware config.`;
+    : `\nPass \`endpoint: "${endpoint}"\` (or \`endpoint="${endpoint}"\` in Python) in the Shield options.`;
 
-  return `Add Superlog Shield middleware to our backend API server so every HTTP request is scored for probing and abuse.
+  return `Add Superlog Shield to our backend so it can block abusive traffic. Shield checks each request in memory and sends request events to Superlog in the background.
 
-1. Detect our backend framework:
-   - Hono: \`npm install @superlog/shield\` and mount \`import { shield } from "@superlog/shield/hono"; app.use("*", shield({ key: process.env.SHIELD_KEY }));\` before routes.
-   - Express: \`npm install @superlog/shield\` and mount \`import { shield } from "@superlog/shield/express"; app.use(shield({ key: process.env.SHIELD_KEY }));\` before routes.
-   - Next.js App Router: \`npm install @superlog/shield\` and wrap API route handlers in \`app/api/.../route.ts\` with \`const protect = shield({ key: process.env.SHIELD_KEY }); export const GET = protect(handler);\`.
-   - FastAPI / Starlette: \`pip install superlog-shield\` and add \`app.add_middleware(ShieldMiddleware, key=os.environ["SHIELD_KEY"])\`.${endpointNote}
-2. Set \`SHIELD_KEY=${keyText}\` in our local environment file (keep it gitignored) and send one request to verify telemetry reaches Shield.`;
+1. Detect our backend framework and add the middleware before our routes:
+   - Hono: \`npm install @superlog/shield\`, then \`const shield = createShield({ key: process.env.SHIELD_KEY! })\` from \`@superlog/shield/hono\` and \`app.use(shield.middleware({ actor }))\`.
+   - Express: \`npm install @superlog/shield\`, then \`createShield\` from \`@superlog/shield/express\` and \`app.use(shield.middleware({ actor }))\` after our session and body parsers.
+   - Next.js: \`npm install @superlog/shield\`, then in \`middleware.ts\`: \`export default createShield({ key: process.env.SHIELD_KEY! }).middleware()\` from \`@superlog/shield/next\`.
+   - FastAPI / Starlette: \`pip install superlog-shield\`, then \`app.add_middleware(ShieldMiddleware, key=os.environ["SHIELD_KEY"], actor=actor)\` from \`superlog_shield.asgi\`.
+   - Flask or other WSGI apps: \`pip install superlog-shield\`, then \`app.wsgi_app = ShieldMiddleware(app.wsgi_app, key=os.environ["SHIELD_KEY"], actor=actor)\` from \`superlog_shield.wsgi\`.
+   - Django: \`pip install superlog-shield\`, add \`superlog_shield.django.ShieldMiddleware\` to MIDDLEWARE and set \`SUPERLOG_SHIELD = {"key": os.environ["SHIELD_KEY"]}\`.${endpointNote}
+2. Write the \`actor\` hook: return \`{ email, attributes: { id } }\` for the signed-in user from our existing session or auth code, or null for anonymous requests. Don't add new auth logic.
+3. Set \`SHIELD_KEY=${keyText}\` in our local environment file (keep it gitignored), start the app, and send one request to check that it still works.`;
 }

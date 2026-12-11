@@ -5,57 +5,65 @@ import { buildShieldAgentPrompt, buildShieldSnippet } from "./snippets";
 describe("buildShieldSnippet", () => {
   it("omits endpoint configuration for the default hosted endpoint", () => {
     const hono = buildShieldSnippet("hono", {
-      ingestEndpoint: "https://superlog.sh/api/shield/v1/",
+      ingestEndpoint: "https://superlog.sh/api/shield/v2/",
       secretKey: "shk_live_demo123",
     });
     expect(hono.install).toBe("npm install @superlog/shield");
     expect(hono.envLine).toBe("SHIELD_KEY=shk_live_demo123");
-    expect(hono.code).toContain('import { shield } from "@superlog/shield/hono";');
-    expect(hono.code).toContain('app.use("*", shield({ key: process.env.SHIELD_KEY }));');
+    expect(hono.code).toContain('import { createShield } from "@superlog/shield/hono";');
+    expect(hono.code).toContain("const shield = createShield({ key: process.env.SHIELD_KEY! });");
+    expect(hono.code).toContain("app.use(shield.middleware({");
     expect(hono.code).not.toContain("endpoint:");
 
     const express = buildShieldSnippet("express", {
-      ingestEndpoint: "https://superlog.sh/api/shield/v1",
+      ingestEndpoint: "https://superlog.sh/api/shield/v2",
       keyPrefix: "shk_live_abc",
     });
-    expect(express.code).toContain('import { shield } from "@superlog/shield/express";');
+    expect(express.code).toContain('import { createShield } from "@superlog/shield/express";');
     expect(express.envLine).toContain("shk_live_abc");
     expect(express.code).not.toContain("endpoint:");
 
     const nextjs = buildShieldSnippet("nextjs", {
-      ingestEndpoint: "https://superlog.sh/api/shield/v1",
+      ingestEndpoint: "https://superlog.sh/api/shield/v2",
     });
-    expect(nextjs.fileLabel).toBe("app/api/users/route.ts");
-    expect(nextjs.code).toContain("const protect = shield({ key: process.env.SHIELD_KEY });");
+    expect(nextjs.fileLabel).toBe("middleware.ts");
+    expect(nextjs.code).toContain("export default shield.middleware();");
 
-    const http = buildShieldSnippet("http", {
-      ingestEndpoint: "https://superlog.sh/api/shield/v1",
+    const flask = buildShieldSnippet("flask", {
+      ingestEndpoint: "https://superlog.sh/api/shield/v2",
     });
-    expect(http.install).toBeNull();
-    expect(http.code).toContain("https://superlog.sh/api/shield/v1/events");
+    expect(flask.code).toContain("from superlog_shield.wsgi import ShieldMiddleware");
+    expect(flask.code).not.toContain("endpoint=");
 
     const defaultPrompt = buildShieldAgentPrompt({
-      ingestEndpoint: "https://superlog.sh/api/shield/v1",
+      ingestEndpoint: "https://superlog.sh/api/shield/v2",
       secretKey: "shk_live_demo123",
     });
     expect(defaultPrompt).toContain("SHIELD_KEY=shk_live_demo123");
+    expect(defaultPrompt).toContain("actor");
     expect(defaultPrompt).not.toContain("Pass `endpoint:");
   });
 
   it("includes explicit endpoint configuration for regional or self-hosted endpoints", () => {
     const fastapi = buildShieldSnippet("fastapi", {
-      ingestEndpoint: "https://us.superlog.sh/api/shield/v1",
+      ingestEndpoint: "https://us.superlog.sh/api/shield/v2",
     });
     expect(fastapi.install).toBe("pip install superlog-shield");
-    expect(fastapi.code).toContain('endpoint="https://us.superlog.sh/api/shield/v1"');
+    expect(fastapi.code).toContain("from superlog_shield.asgi import ShieldMiddleware");
+    expect(fastapi.code).toContain('endpoint="https://us.superlog.sh/api/shield/v2"');
     expect(fastapi.envLine).toBe("SHIELD_KEY=shk_live_your_key_here");
 
+    const hono = buildShieldSnippet("hono", {
+      ingestEndpoint: "https://us.superlog.sh/api/shield/v2",
+    });
+    expect(hono.code).toContain('endpoint: "https://us.superlog.sh/api/shield/v2"');
+
     const prompt = buildShieldAgentPrompt({
-      ingestEndpoint: "https://us.superlog.sh/api/shield/v1",
+      ingestEndpoint: "https://us.superlog.sh/api/shield/v2",
       secretKey: "shk_live_abc",
     });
     expect(prompt).toContain("SHIELD_KEY=shk_live_abc");
-    expect(prompt).toContain("https://us.superlog.sh/api/shield/v1");
+    expect(prompt).toContain("https://us.superlog.sh/api/shield/v2");
   });
 
   it("formats compact numbers cleanly across the 1k/1M rounding boundary", () => {
