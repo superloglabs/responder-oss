@@ -312,7 +312,7 @@ const pagerDutySeverityOptions: Array<{ value: SignalSeverity; description: stri
 // pages.
 function PagerDutySeverities({ value, onChange }: { value: SignalSeverity[]; onChange: (value: SignalSeverity[]) => void }) {
   return <SettingsRow stacked label="Page for" description={value.length
-    ? "Findings of the checked severities page your PagerDuty service."
+    ? "Findings Signal posts with a checked severity page your PagerDuty service."
     : "Nothing pages PagerDuty while no severity is checked."}>
     <fieldset className="signalFieldset">
       <legend className="srOnly">Severities that page PagerDuty</legend>

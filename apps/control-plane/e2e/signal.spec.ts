@@ -840,6 +840,10 @@ test("connects PagerDuty with an integration key, sends a test page, and removes
   await expect(steps).toHaveCount(0);
   expect(signal.writes.at(-1)).toEqual({ method: "PUT", path: "/settings/pagerduty", body: { routingKey: "0123456789abcdef0123456789abcdef" } });
   await expect(key).toHaveCount(0);
+  // A new key pages SEV-1 findings until more are checked.
+  await expect(page.getByRole("checkbox", { name: /SEV-1/u })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: /SEV-2/u })).not.toBeChecked();
+  await expect(page.getByRole("checkbox", { name: /SEV-3/u })).not.toBeChecked();
 
   signal.saveDelayMs = 500;
   await page.getByRole("button", { name: "Send test page" }).click();
@@ -869,6 +873,7 @@ test("chooses the severities that page PagerDuty", async ({ page }) => {
   await page.reload();
   await expect(page.getByRole("checkbox", { name: /SEV-1/u })).toBeChecked();
   await expect(page.getByRole("checkbox", { name: /SEV-2/u })).not.toBeChecked();
+  await expect(page.getByRole("checkbox", { name: /SEV-3/u })).not.toBeChecked();
   await page.getByRole("checkbox", { name: /SEV-2/u }).check();
   await expect.poll(() => signal.settings.pagerduty.severities).toEqual(["SEV-1", "SEV-2"]);
   expect(signal.writes.at(-1)).toMatchObject({ method: "PUT", path: "/settings", body: { pagerdutySeverities: ["SEV-1", "SEV-2"] } });

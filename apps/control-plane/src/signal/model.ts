@@ -1,6 +1,7 @@
 import { apiErrorMessage } from "../agents-api";
 
-export type SignalSeverity = "SEV-1" | "SEV-2" | "SEV-3";
+export const signalSeverities = ["SEV-1", "SEV-2", "SEV-3"] as const;
+export type SignalSeverity = (typeof signalSeverities)[number];
 export type SignalFindingStatus = "new" | "accepted" | "irrelevant";
 
 export interface SignalFindingSummary {
@@ -304,7 +305,11 @@ export function withSettingsDefaults(settings: Partial<SignalSettings> & Pick<Si
     codingAgents: settings.codingAgents ?? { agents: ["claude", "codex"], claudeSurface: "terminal" },
     replicas: settings.replicas ?? { connected: false },
     discord: settings.discord ?? { connected: false },
-    pagerduty: { severities: ["SEV-1"], ...(settings.pagerduty ?? { connected: false, error: null }) },
+    pagerduty: {
+      ...(settings.pagerduty ?? { connected: false, error: null }),
+      // Older servers send no severities; they page SEV-1 only.
+      severities: settings.pagerduty?.severities ?? ["SEV-1"],
+    },
     email: settings.email ?? false,
     delivery: settings.delivery ?? null,
     limits: settings.limits ?? { dailyInvestigationCap: 50 },
@@ -319,7 +324,8 @@ export function settingsBody(settings: SignalSettings) {
     email: settings.email,
     repositoryIds: settings.repositoryIds,
     minimumSeverity: settings.minimumSeverity,
-    pagerdutySeverities: settings.pagerduty.severities,
+    // In severity order, without repeats.
+    pagerdutySeverities: signalSeverities.filter((severity) => settings.pagerduty.severities.includes(severity)),
     dailyInvestigationCap: settings.dailyInvestigationCap,
     dismissalCooldownHours: settings.dismissalCooldownHours,
     skippedServices: settings.skippedServices,
