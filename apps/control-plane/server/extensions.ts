@@ -22,8 +22,10 @@ export interface ExtensionConfig {
 export const extensionUserHeader = "x-responder-user-id";
 export const extensionOrganizationHeader = "x-responder-organization-id";
 export const extensionRoleHeader = "x-responder-member-role";
+export const shieldPathPrefix = "/api/shield";
 
 const forwardedRequestHeaders = ["accept", "content-type", "user-agent"];
+const shieldForwardedRequestHeaders = [...forwardedRequestHeaders, "x-shield-key"];
 const forwardedResponseHeaders = ["cache-control", "content-type"];
 const requestTimeoutMs = 30_000;
 // An invitation waits for this answer, so it is short.
@@ -45,6 +47,23 @@ export function extensionConfig(environment: NodeJS.ProcessEnv = process.env): E
     token,
     pathPrefix,
     slackActionPrefix: environment.RESPONDER_EXTENSION_SLACK_ACTION_PREFIX?.trim() || null,
+  };
+}
+
+export function shieldExtensionConfig(environment: NodeJS.ProcessEnv = process.env): ExtensionConfig | null {
+  const url = environment.RESPONDER_SHIELD_URL?.trim();
+  const token = environment.RESPONDER_SHIELD_TOKEN?.trim() || environment.RESPONDER_EXTENSION_TOKEN?.trim();
+  if (!url || !token) return null;
+  const origin = extensionOrigin(url);
+  if (!origin) {
+    console.error(JSON.stringify({ event: "shield_extension_config_invalid" }));
+    return null;
+  }
+  return {
+    origin,
+    token,
+    pathPrefix: shieldPathPrefix,
+    slackActionPrefix: null,
   };
 }
 
@@ -85,34 +104,41 @@ function isInternalPath(path: string, config: ExtensionConfig): boolean {
 
 export interface ExtensionProxyDependencies {
   config: () => ExtensionConfig | null;
+  extraConfigs?: () => ReadonlyArray<ExtensionConfig | null>;
   tenant: (headers: Headers) => ReturnType<typeof getActiveTenant>;
   fetch: typeof fetch;
 }
 
 const defaultDependencies: ExtensionProxyDependencies = {
   config: extensionConfig,
+  extraConfigs: () => [shieldExtensionConfig()],
   tenant: getActiveTenant,
   fetch: (input, init) => fetch(input, init),
 };
 
-// Forwards requests under the extension's prefix. The member and workspace
-// are added only for a signed-in member of the active workspace; headers of
-// the same names sent by the browser are never forwarded.
+// Forwards requests under a configured extension prefix. The member and
+// workspace are added only for a signed-in member of the active workspace;
+// headers of the same names sent by the browser are never forwarded.
 export function extensionProxy(
   dependencies: ExtensionProxyDependencies = defaultDependencies,
 ): MiddlewareHandler {
   return async function extensionProxyRequest(context, next) {
-    const config = dependencies.config();
     const url = new URL(context.req.url);
-    if (!config || !isExtensionPath(url.pathname, config)) return next();
+    const candidates = [...(dependencies.extraConfigs?.() ?? []), dependencies.config()];
+    const config = candidates.find(
+      (candidate): candidate is ExtensionConfig => candidate !== null && isExtensionPath(url.pathname, candidate),
+    );
+    if (!config) return next();
     const path = forwardablePath(url.pathname);
     // Its internal routes are reached only from inside the deployment.
     if (!path || isInternalPath(path, config)) {
       return context.json({ error: "Not found" }, 404);
     }
 
+    const isShield = config.pathPrefix === shieldPathPrefix;
+    const allowedHeaders = isShield ? shieldForwardedRequestHeaders : forwardedRequestHeaders;
     const headers = new Headers({ authorization: `Bearer ${config.token}` });
-    for (const name of forwardedRequestHeaders) {
+    for (const name of allowedHeaders) {
       const value = context.req.header(name);
       if (value) headers.set(name, value);
     }
@@ -126,14 +152,23 @@ export function extensionProxy(
     const target = new URL(`${path}${url.search}`, config.origin);
     if (target.origin !== config.origin) return context.json({ error: "Not found" }, 404);
     const method = context.req.method;
+    const isSseStream = isShield && method === "GET" && path.endsWith("/bans/stream");
+    const sseConnectController = isSseStream ? new AbortController() : null;
+    const sseConnectTimer = sseConnectController
+      ? setTimeout(
+          () => sseConnectController.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
+          requestTimeoutMs,
+        )
+      : null;
     try {
       const response = await dependencies.fetch(target, {
         method,
         headers,
         body: method === "GET" || method === "HEAD" ? undefined : await context.req.arrayBuffer(),
         redirect: "manual",
-        signal: AbortSignal.timeout(requestTimeoutMs),
+        signal: sseConnectController ? sseConnectController.signal : AbortSignal.timeout(requestTimeoutMs),
       });
+      if (sseConnectTimer) clearTimeout(sseConnectTimer);
       const responseHeaders = new Headers();
       for (const name of forwardedResponseHeaders) {
         const value = response.headers.get(name);
@@ -141,6 +176,7 @@ export function extensionProxy(
       }
       return new Response(response.body, { status: response.status, headers: responseHeaders });
     } catch (error) {
+      if (sseConnectTimer) clearTimeout(sseConnectTimer);
       console.error(JSON.stringify({
         event: "extension_request_failed",
         errorName: error instanceof Error ? error.name : typeof error,

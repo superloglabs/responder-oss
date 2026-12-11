@@ -1,0 +1,1608 @@
+.appShell--shield .primaryNav svg {
+  opacity: 1;
+}
+
+.appShell--shield .workspaceContent--wide {
+  padding: 0;
+  min-height: 100%;
+  gap: 0;
+}
+
+.shield {
+  --shield-accent: #4e58f9;
+  --shield-red: #cb3a31;
+  --shield-red-bar: #c95149;
+  --shield-red-bg: #fdf2f2;
+  --shield-amber: #a86f10;
+  --shield-amber-bar: #dfb046;
+  --shield-green: #168255;
+  --shield-green-bg: #f1f8f3;
+  --shield-neutral-bar: #dcdfe4;
+  --shield-border: #e6e8ec;
+  --shield-hairline: #00000014;
+  --shield-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  color: #121212;
+  font: 400 13px/20px var(--ds-font-sans);
+  min-width: 0;
+  min-height: 100%;
+}
+
+.shield :is(h1, h2, h3, p) {
+  margin: 0;
+}
+
+.shield h1 {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: -0.01em;
+}
+
+.shield h2 {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.shield h3 {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.shield a {
+  color: inherit;
+}
+
+.shield .dsButton {
+  height: 28px;
+  min-height: 28px;
+  padding: 3px 10px;
+  gap: 6px;
+  border: 0;
+  border-radius: 5px;
+  font: 600 12.5px/20px var(--ds-font-sans);
+  color: #161616;
+  background: #fff;
+  box-shadow: 0 1px 1.5px #00000014, 0 0 0 0.5px #00000024;
+  cursor: pointer;
+}
+
+.shield .dsButton:hover:not(:disabled) {
+  background: #f7f7f7;
+}
+
+.shield .dsButton--primary {
+  color: #fdfdfd;
+  background: linear-gradient(#ffffff24, #ffffff00), #242424;
+  box-shadow: inset 0 1px 1px #ffffff24, 0 1px 2px #0000002e, 0 0 0 0.5px #202020;
+}
+
+.shield .dsButton--primary:hover:not(:disabled) {
+  background: #363636;
+}
+
+.shield .dsButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.shield :is(button, input, select, a):focus-visible {
+  outline: 2px solid var(--shield-accent);
+  outline-offset: 2px;
+}
+
+.shieldContainer {
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 36px 40px 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.shieldContainer--setup {
+  max-width: 940px;
+  padding-top: 44px;
+  gap: 24px;
+}
+
+@media (max-width: 720px) {
+  .shieldContainer {
+    padding: 20px 16px 48px;
+  }
+}
+
+.shieldLoading {
+  padding: 40px;
+  color: #666;
+  font-size: 13px;
+}
+
+.shieldCenteredState {
+  padding: 56px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.shieldErrorText {
+  color: var(--shield-red);
+  font-size: 13px;
+}
+
+/* Top page heading row */
+.shieldTopBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.shieldTopBar__left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.shieldPageTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #121212;
+}
+
+.shieldPageTitle svg {
+  color: #555;
+}
+
+.shieldTopBar__right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Status pill ("● Blocking · api.acme.dev") */
+.shieldModePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: #f3f4f6;
+  color: #4b5563;
+  box-shadow: inset 0 0 0 0.5px #0000001a;
+  white-space: nowrap;
+}
+
+.shieldModePill i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #9ca3af;
+}
+
+.shieldModePill--live {
+  background: var(--shield-green-bg);
+  color: #216e47;
+  box-shadow: inset 0 0 0 0.5px #cce5d5;
+}
+
+.shieldModePill--live i {
+  background: var(--shield-green);
+}
+
+.shieldModePill--watch {
+  background: #fef9ec;
+  color: #92600e;
+  box-shadow: inset 0 0 0 0.5px #f0dca8;
+}
+
+.shieldModePill--watch i {
+  background: #d99b26;
+}
+
+/* Segmented pills (24h | 7d | 30d | All, All | Blocked | Watching, Off | Watch only | Block) */
+.shieldSegGroup {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: #fff;
+  box-shadow: 0 1px 1.5px #00000012, 0 0 0 0.5px #00000024;
+}
+
+.shieldSegGroup button {
+  height: 28px;
+  padding: 0 11px;
+  border: 0;
+  background: transparent;
+  color: #444;
+  font: 500 12.5px/20px var(--ds-font-sans);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.shieldSegGroup button + button {
+  border-left: 0.5px solid #0000001c;
+}
+
+.shieldSegGroup button:hover {
+  background: #f8f8f8;
+}
+
+.shieldSegGroup button[aria-pressed="true"] {
+  background: #f2f3f5;
+  color: #121212;
+  font-weight: 600;
+}
+
+.shieldSegGroup__count {
+  color: #777;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Framework pill tabs on Setup Step 1 */
+.shieldFrameworkTabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 7px;
+  background: #eff0f2;
+}
+
+.shieldFrameworkTabs button {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #555;
+  font: 500 12.5px/20px var(--ds-font-sans);
+  cursor: pointer;
+}
+
+.shieldFrameworkTabs button[aria-selected="true"] {
+  background: #fff;
+  color: #121212;
+  font-weight: 600;
+  box-shadow: 0 1px 2px #00000014, 0 0 0 0.5px #00000014;
+}
+
+/* Link-styled button */
+.shieldNavButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 5px;
+  background: #fff;
+  color: #161616;
+  font: 600 12.5px/20px var(--ds-font-sans);
+  text-decoration: none;
+  box-shadow: 0 1px 1.5px #00000012, 0 0 0 0.5px #00000024;
+  white-space: nowrap;
+}
+
+.shieldNavButton:hover {
+  background: #f7f7f7;
+}
+
+.shieldSubtleLink {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: #666;
+  font: 400 12.5px/20px var(--ds-font-sans);
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.shieldSubtleLink:hover {
+  color: #121212;
+  text-decoration: underline;
+}
+
+/* Card surface */
+.shieldSurface {
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 0 0 0.5px #0000001c, 0 1px 2px #0000000a;
+  overflow: hidden;
+}
+
+.shieldSurface--tinted {
+  background: #fafafa;
+}
+
+/* Setup screens (Step 1 & Step 2) */
+.shieldWelcome {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.shieldWelcome h1 {
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.shieldWelcome p {
+  color: #555;
+  font-size: 12.5px;
+}
+
+.shieldIntroBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.shieldIntroBlock h2 {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.shieldIntroBlock p {
+  color: #555;
+  font-size: 13px;
+  line-height: 21px;
+  max-width: 660px;
+}
+
+.shieldAgentPromptCard {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+  border-radius: 8px;
+  background: #fafafa;
+  box-shadow: 0 0 0 0.5px #0000001a;
+}
+
+.shieldAgentPromptCard__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.shieldAgentPromptCard__copy p {
+  color: #666;
+  font-size: 12.5px;
+}
+
+.shieldFrameworkBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.shieldFrameworkBar__left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.shieldFrameworkBar__label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #202020;
+}
+
+.shieldInstallSteps {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.shieldStepCard {
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 0 0 0.5px #0000001e, 0 1px 2px #00000008;
+  overflow: hidden;
+}
+
+.shieldStepCard__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  background: #fff;
+  border-bottom: 0.5px solid #00000014;
+}
+
+.shieldStepCard__title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #161616;
+}
+
+.shieldStepCard__num {
+  color: #777;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.shieldStepCard__meta {
+  font-size: 12px;
+  color: #666;
+}
+
+.shieldStepCard__commandRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  background: #fafafa;
+  font: 400 12.5px/20px var(--shield-mono);
+}
+
+.shieldStepCard__dollar {
+  color: #888;
+  user-select: none;
+  margin-right: 8px;
+}
+
+.shieldStepCard__secretValue {
+  color: #6d4aff;
+}
+
+.shieldCopyInline {
+  border: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: transparent;
+  color: #444;
+  font: 500 12px/18px var(--ds-font-sans);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.shieldCopyInline:hover {
+  background: #ececec;
+  color: #121212;
+}
+
+.shieldCodeLines {
+  display: flex;
+  gap: 16px;
+  padding: 14px 16px;
+  background: #fafafa;
+  overflow-x: auto;
+  font: 400 12.5px/22px var(--shield-mono);
+}
+
+.shieldCodeLines__nums {
+  display: flex;
+  flex-direction: column;
+  color: #a0a0a0;
+  text-align: right;
+  user-select: none;
+  min-width: 14px;
+}
+
+.shieldCodeLines pre {
+  margin: 0;
+  font: inherit;
+  color: #1f2328;
+}
+
+.shieldSetupFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 4px;
+}
+
+.shieldWaitIndicator {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #555;
+}
+
+.shieldPulseDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d99b26;
+  box-shadow: 0 0 0 3px #f6e7c1;
+}
+
+.shieldPulseDot--ready {
+  background: var(--shield-green);
+  box-shadow: 0 0 0 3px #d2ecd9;
+}
+
+/* Setup Step 2 settings rows */
+.shieldReceivingBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-radius: 8px;
+  background: #fafafa;
+  box-shadow: 0 0 0 0.5px #00000018;
+}
+
+.shieldReceivingBanner__left {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.shieldReceivingBanner__host {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #161616;
+}
+
+.shieldReceivingBanner__live {
+  color: var(--shield-green);
+  font-weight: 500;
+}
+
+.shieldReceivingBanner__sub {
+  font-size: 12.5px;
+  color: #666;
+}
+
+.shieldReceivingBanner__sdk {
+  font: 400 12px/18px var(--shield-mono);
+  color: #666;
+}
+
+.shieldSettingsSection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.shieldSettingsSection__head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.shieldSettingsSection__head p {
+  color: #666;
+  font-size: 12.5px;
+}
+
+.shieldSettingsSection__optional {
+  color: #777;
+  font-weight: 400;
+}
+
+.shieldSettingsRows {
+  border-radius: 8px;
+  background: #fafafa;
+  box-shadow: 0 0 0 0.5px #00000018;
+  padding: 0 20px;
+}
+
+.shieldSettingRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 0;
+}
+
+.shieldSettingRow + .shieldSettingRow {
+  border-top: 0.5px solid #00000012;
+}
+
+.shieldSettingRow__copy {
+  display: flex;
+  flex: 1 1 260px;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.shieldSettingRow__copy strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: #161616;
+}
+
+.shieldSettingRow__copy span {
+  font-size: 12px;
+  color: #666;
+}
+
+.shieldSelect {
+  height: 30px;
+  min-width: 190px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  background: #fff;
+  color: #161616;
+  font: 500 12.5px/20px var(--ds-font-sans);
+  box-shadow: 0 1px 1.5px #00000012, 0 0 0 0.5px #00000024;
+}
+
+.shieldRuleChips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.shieldRuleChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: inset 0 0 0 0.5px #00000024;
+  font: 400 12px/18px var(--shield-mono);
+  color: #333;
+}
+
+.shieldRuleChip button {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: #888;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.shieldRuleChip button:hover {
+  color: #121212;
+}
+
+.shieldAddRuleInline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shieldAddRuleInline input {
+  height: 24px;
+  width: 150px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 0 0 0.5px #00000028;
+  font: 400 12px/18px var(--shield-mono);
+}
+
+.shieldToggle {
+  width: 32px;
+  height: 18px;
+  padding: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: #d1d5db;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  transition: background 120ms ease;
+}
+
+.shieldToggle[aria-checked="true"] {
+  background: #5b63f6;
+}
+
+.shieldToggle span {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px #00000029;
+  transition: transform 120ms ease;
+}
+
+.shieldToggle[aria-checked="true"] span {
+  transform: translateX(14px);
+}
+
+/* Overview 4-tile connected metric strip */
+.shieldMetricStrip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-radius: 8px;
+  background: #fafafa;
+  box-shadow: 0 0 0 0.5px #0000001a;
+  overflow: hidden;
+}
+
+@media (max-width: 860px) {
+  .shieldMetricStrip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .shieldMetricStrip .shieldMetricTile:nth-child(2n + 1) {
+    border-left: 0;
+  }
+
+  .shieldMetricStrip .shieldMetricTile:nth-child(n + 3) {
+    border-top: 0.5px solid #00000014;
+  }
+}
+
+.shieldMetricTile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px 20px;
+}
+
+.shieldMetricTile + .shieldMetricTile {
+  border-left: 0.5px solid #00000014;
+}
+
+.shieldMetricTile__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #666;
+}
+
+.shieldDot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.shieldDot--red {
+  background: #d94841;
+}
+
+.shieldDot--amber {
+  background: #d99b26;
+}
+
+.shieldDot--green {
+  background: var(--shield-green);
+}
+
+.shieldDot--gray {
+  background: #cfd4dc;
+}
+
+.shieldMetricTile__value {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 30px;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: #121212;
+}
+
+.shieldMetricTile__sub {
+  font-size: 12px;
+  color: #666;
+}
+
+/* Overview middle 2-column charts row */
+.shieldOverviewGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 2.05fr) minmax(270px, 1fr);
+  gap: 14px;
+}
+
+@media (max-width: 920px) {
+  .shieldOverviewGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.shieldCardPad {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.shieldCardHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.shieldLegendInline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  font-size: 12px;
+  color: #666;
+}
+
+.shieldLegendInline span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shieldLegendInline strong {
+  color: #121212;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.shieldSwatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.shieldBarChart {
+  display: flex;
+  gap: 10px;
+  height: 156px;
+  padding-top: 4px;
+}
+
+.shieldBarChart__axis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding-bottom: 22px;
+  font-size: 11px;
+  color: #888;
+  text-align: right;
+  min-width: 28px;
+  font-variant-numeric: tabular-nums;
+}
+
+.shieldBarChart__plot {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.shieldBarChart__bars {
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+  border-bottom: 0.5px solid #eceef1;
+  background-image: linear-gradient(to bottom, #f2f3f5 1px, transparent 1px);
+  background-size: 100% 50%;
+}
+
+.shieldBarCol {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-width: 4px;
+}
+
+.shieldBarSeg--blocked {
+  background: var(--shield-red-bar);
+  border-radius: 2px 2px 0 0;
+}
+
+.shieldBarSeg--watching {
+  background: var(--shield-amber-bar);
+}
+
+.shieldBarSeg--allowed {
+  background: var(--shield-neutral-bar);
+}
+
+.shieldBarChart__labels {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 6px;
+  font-size: 11px;
+  color: #888;
+}
+
+.shieldSpikeCallout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 0.5px solid #00000012;
+  font-size: 12px;
+  color: #555;
+}
+
+.shieldSpikeCallout__left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.shieldSpikeCallout a {
+  font-weight: 600;
+  color: #121212;
+  text-decoration: none;
+}
+
+.shieldSpikeCallout a:hover {
+  text-decoration: underline;
+}
+
+/* Origins horizontal progress bars */
+.shieldOriginList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.shieldOriginRow {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.shieldOriginRow__top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.shieldOriginRow__top span {
+  color: #777;
+}
+
+.shieldOriginRow__count {
+  font: 500 12px/18px var(--shield-mono);
+  color: #202020;
+  font-variant-numeric: tabular-nums;
+}
+
+.shieldOriginTrack {
+  height: 4px;
+  border-radius: 999px;
+  background: #eff0f3;
+  overflow: hidden;
+}
+
+.shieldOriginTrack > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--shield-red-bar);
+}
+
+/* Tables (Recent requests, Users, Activity log, Blocklist) */
+.shieldTableHeaderBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 0.5px solid #00000014;
+}
+
+.shieldLiveTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--shield-green);
+}
+
+.shieldTableWrap {
+  overflow-x: auto;
+}
+
+.shieldTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.shieldTable th {
+  padding: 8px 16px;
+  background: #fafafa;
+  border-bottom: 0.5px solid #00000014;
+  color: #666;
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.shieldTable td {
+  padding: 10px 16px;
+  border-bottom: 0.5px solid #f0f1f3;
+  vertical-align: middle;
+}
+
+.shieldTable tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.shieldTable--clickable tbody tr {
+  cursor: pointer;
+}
+
+.shieldTable--clickable tbody tr:hover td {
+  background: #fafafa;
+}
+
+.shieldTable tbody tr.isSelected td {
+  background: #eef0ff;
+}
+
+.shieldTable tbody tr.isSelected td:first-child {
+  box-shadow: inset 2.5px 0 0 var(--shield-accent);
+}
+
+.shieldUserCell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.shieldAvatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #f0f1f4;
+  color: #555;
+  font-size: 10.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.shieldCellStack {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.shieldCellStack strong {
+  font-weight: 600;
+  color: #161616;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shieldCellStack span {
+  font-size: 11.5px;
+  color: #777;
+}
+
+.shieldPatternBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  background: #fafafa;
+  box-shadow: inset 0 0 0 0.5px #00000024;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #333;
+  white-space: nowrap;
+}
+
+.shieldRiskCell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.shieldSignalBars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 11px;
+}
+
+.shieldSignalBars i {
+  width: 2.5px;
+  border-radius: 1px;
+  background: #e1e4e8;
+}
+
+.shieldSignalBars i:nth-child(1) {
+  height: 4px;
+}
+
+.shieldSignalBars i:nth-child(2) {
+  height: 7px;
+}
+
+.shieldSignalBars i:nth-child(3) {
+  height: 11px;
+}
+
+.shieldSignalBars--low i:nth-child(1) {
+  background: var(--shield-green);
+}
+
+.shieldSignalBars--med i:nth-child(1),
+.shieldSignalBars--med i:nth-child(2) {
+  background: #d99b26;
+}
+
+.shieldSignalBars--high i {
+  background: #d94841;
+}
+
+.shieldOutcome {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.shieldOutcome--blocked {
+  color: var(--shield-red);
+}
+
+.shieldOutcome--watching {
+  color: var(--shield-amber);
+}
+
+.shieldOutcome--allowed,
+.shieldOutcome--safe {
+  color: var(--shield-green);
+}
+
+.shieldMono {
+  font-family: var(--shield-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Users page toolbar & summary bar */
+.shieldSummaryBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+}
+
+.shieldSummaryBar__stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 36px;
+}
+
+.shieldSummaryStat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.shieldSummaryStat strong {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 26px;
+  font-variant-numeric: tabular-nums;
+}
+
+.shieldSummaryStat span {
+  font-size: 12px;
+  color: #666;
+}
+
+.shieldFilterToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.shieldFilterToolbar__left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.shieldSearchBox {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  width: 230px;
+  padding: 0 10px;
+  border-radius: 5px;
+  background: #fff;
+  box-shadow: 0 1px 1.5px #00000012, 0 0 0 0.5px #00000024;
+  color: #777;
+}
+
+.shieldSearchBox input {
+  border: 0;
+  padding: 0;
+  width: 100%;
+  background: transparent;
+  color: #161616;
+  font: 400 12.5px/20px var(--ds-font-sans);
+}
+
+.shieldSearchBox:focus-within {
+  box-shadow: 0 0 0 2px #4e58f930, 0 0 0 1px var(--shield-accent);
+}
+
+.shieldSearchBox input:focus-visible {
+  outline: none;
+}
+
+.shieldRowPrimaryLink {
+  color: inherit;
+  text-decoration: none;
+  border-radius: 3px;
+}
+
+.shieldRowPrimaryLink:hover {
+  text-decoration: underline;
+}
+
+.shieldRowPrimaryLink:focus-visible {
+  outline: 2px solid var(--shield-accent);
+  outline-offset: 2px;
+}
+
+.shieldRowActionBtn {
+  appearance: none;
+  border: 0;
+  margin: 0;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border-radius: 3px;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.shieldRowActionBtn:focus-visible {
+  outline: 2px solid var(--shield-accent);
+  outline-offset: 1px;
+}
+
+.shieldListFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #666;
+}
+
+/* User Detail + Right Request Inspector Drawer */
+.shieldDetailSplit {
+  display: flex;
+  align-items: stretch;
+  min-height: calc(100svh - 16px);
+}
+
+.shieldDetailMain {
+  flex: 1;
+  min-width: 0;
+  padding: 32px 36px 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.shieldBreadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #777;
+}
+
+.shieldBreadcrumb a {
+  text-decoration: none;
+  color: #666;
+}
+
+.shieldBreadcrumb a:hover {
+  color: #121212;
+  text-decoration: underline;
+}
+
+.shieldPropsBar {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+  padding: 14px 18px;
+  border-radius: 8px;
+  background: #fafafa;
+  box-shadow: 0 0 0 0.5px #00000018;
+}
+
+@media (max-width: 900px) {
+  .shieldPropsBar {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.shieldPropItem {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.shieldPropItem span {
+  font-size: 11.5px;
+  color: #777;
+}
+
+.shieldPropItem strong {
+  font-size: 13px;
+  font-weight: 500;
+  color: #161616;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shieldScoreMini {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.shieldScoreMini__track {
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: #eceef1;
+  overflow: hidden;
+}
+
+.shieldScoreMini__track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
+
+.shieldHttpStatus {
+  font: 400 12px/18px var(--shield-mono);
+  color: #555;
+}
+
+.shieldHttpStatus--warn {
+  color: #b4690e;
+}
+
+.shieldHttpStatus--err {
+  color: var(--shield-red);
+}
+
+.shieldMilestoneRow td {
+  background: var(--shield-red-bg) !important;
+  color: #8f2822;
+  font-size: 12px;
+  padding: 8px 16px;
+}
+
+/* Right Docked Request Inspector Drawer */
+.shieldDrawer {
+  width: 400px;
+  flex-shrink: 0;
+  border-left: 1px solid var(--shield-border);
+  background: #fff;
+  position: sticky;
+  top: 0;
+  height: calc(100svh - 16px);
+  display: flex;
+  flex-direction: column;
+}
+
+@media (max-width: 1120px) {
+  .shieldDetailSplit {
+    flex-direction: column;
+  }
+  .shieldDrawer {
+    width: 100%;
+    height: auto;
+    position: static;
+    border-left: 0;
+    border-top: 1px solid var(--shield-border);
+  }
+}
+
+.shieldDrawer__head {
+  padding: 18px 20px 14px;
+  border-bottom: 0.5px solid #00000014;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.shieldDrawer__titleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.shieldDrawer__reqTitle {
+  font: 600 13.5px/20px var(--shield-mono);
+  color: #121212;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shieldDrawer__reqTitle span {
+  font-weight: 400;
+  color: #666;
+  margin-right: 6px;
+}
+
+.shieldDrawer__nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.shieldIconBtn {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 0 0 0.5px #00000024;
+  color: #555;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.shieldIconBtn:hover:not(:disabled) {
+  background: #f3f4f6;
+  color: #121212;
+}
+
+.shieldIconBtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.shieldDrawer__sub {
+  font-size: 12px;
+  color: #666;
+}
+
+.shieldDrawer__body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.shieldDrawerSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shieldDrawerSection__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.shieldDrawerKv {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 8px 12px;
+  font-size: 12.5px;
+}
+
+.shieldDrawerKv dt {
+  color: #666;
+}
+
+.shieldDrawerKv dd {
+  margin: 0;
+  color: #161616;
+}
+
+.shieldCodeSurface {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: #fafafa;
+  box-shadow: inset 0 0 0 0.5px #00000018;
+  font: 400 12px/20px var(--shield-mono);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-x: auto;
+}
+
+.shieldCodeSurface__pair {
+  display: flex;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.shieldCodeSurface__pair span:first-child {
+  color: #777;
+}
+
+.shieldCodeSurface__pair span:last-child {
+  color: #161616;
+}
+
+.shieldDrawer__foot {
+  padding: 12px 20px;
+  border-top: 0.5px solid #00000014;
+  background: #fafafa;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #666;
+}

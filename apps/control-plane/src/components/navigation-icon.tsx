@@ -1,6 +1,7 @@
 import {
   IconAdjustmentsHorizontalFilled,
   IconAdjustmentsHorizontal,
+  IconBan,
   IconChecklist,
   IconFlag,
   IconChartBar,
@@ -15,10 +16,12 @@ import {
   IconFileTextFilled,
   IconHomeFilled,
   IconLayoutDashboardFilled,
+  IconLayoutGrid,
   IconPuzzleFilled,
   IconReceiptFilled,
   IconSitemapFilled,
   IconTagFilled,
+  IconUsers,
   IconWorldFilled,
 } from "@tabler/icons-react";
 import {
@@ -50,6 +53,10 @@ const navigationIcons: Record<NavigationSection, typeof GearIcon | typeof IconBo
   "pull-requests": IconFileDiffFilled,
   scans: ScanIcon,
   settings: IconAdjustmentsHorizontalFilled,
+  "shield-overview": IconLayoutGrid,
+  "shield-users": IconUsers,
+  "shield-blocklist": IconBan,
+  "shield-setup": IconChecklist,
   skills: IconBookFilled,
   suggestions: FlagIcon,
   synthetics: IconWorldFilled,

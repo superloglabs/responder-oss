@@ -125,6 +125,28 @@ describe("primaryNavigation", () => {
       primaryNavigation({ automations: false, simplified: true }).map((item) => item.label),
     ).toEqual(["Integrations", "Tag mode", "Settings"]);
   });
+
+  it("lists Shield pages under the Shield group before and after setup", () => {
+    expect(
+      primaryNavigation({ automations: false, shield: true, shieldSetupComplete: false, simplified: true }).map(
+        (item) => item.label,
+      ),
+    ).toEqual(["Setup", "Users", "Blocklist", "Settings"]);
+    const liveNav = primaryNavigation({
+      automations: false,
+      shield: true,
+      shieldSetupComplete: true,
+      simplified: true,
+    });
+    expect(liveNav.map((item) => item.label)).toEqual([
+      "Overview",
+      "Users",
+      "Blocklist",
+      "Setup",
+      "Settings",
+    ]);
+    expect(navigationBlocks(liveNav).map((block) => block.group)).toEqual(["Shield", "Workspace"]);
+  });
 });
 
 describe("activeNavigationSection", () => {

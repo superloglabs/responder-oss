@@ -170,6 +170,13 @@ const SignalSetup = lazyProduct(() => import("./signal/setup"), "SignalSetup");
 const SignalFindings = lazyProduct(() => import("./signal/findings"), "SignalFindings");
 const SignalFindingDetail = lazyProduct(() => import("./signal/findings"), "SignalFindingDetail");
 const SignalUsage = lazyProduct(() => import("./signal/usage"), "SignalUsage");
+const ShieldHome = lazyProduct(() => import("./shield/layout"), "ShieldHome");
+const ShieldLayout = lazyProduct(() => import("./shield/layout"), "ShieldLayout");
+const ShieldOverview = lazyProduct(() => import("./shield/overview"), "ShieldOverview");
+const ShieldUsers = lazyProduct(() => import("./shield/users"), "ShieldUsers");
+const ShieldUserDetail = lazyProduct(() => import("./shield/users"), "ShieldUserDetail");
+const ShieldBlocklist = lazyProduct(() => import("./shield/blocklist"), "ShieldBlocklist");
+const ShieldSetup = lazyProduct(() => import("./shield/setup"), "ShieldSetup");
 const WorkspaceHomePage = lazyProduct(() => import("./pages/workspace-home"), "WorkspaceHomePage");
 const UsageBillingPage = lazyProduct(() => import("./pages/usage-billing"), "UsageBillingPage");
 
@@ -282,6 +289,15 @@ export function App() {
               <Route element={<SignalFindingDetail />} path="findings/:findingId" />
               <Route element={<SignalUsage />} path="usage" />
               <Route element={<Navigate replace to="/signal/setup" />} path="*" />
+            </Route>
+            <Route element={<ShieldLayout />} path="/shield">
+              <Route element={<ShieldHome />} index />
+              <Route element={<ShieldOverview />} path="overview" />
+              <Route element={<ShieldUsers />} path="users" />
+              <Route element={<ShieldUserDetail />} path="users/:userId" />
+              <Route element={<ShieldBlocklist />} path="blocklist" />
+              <Route element={<ShieldSetup />} path="setup/:step?" />
+              <Route element={<Navigate replace to="/shield" />} path="*" />
             </Route>
             <Route
               element={<Navigate replace to="/" />}
