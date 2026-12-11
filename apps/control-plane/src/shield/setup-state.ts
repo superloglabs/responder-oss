@@ -3,7 +3,9 @@ import { fetchShieldSetupState } from "./shield-api";
 
 export type ShieldSetupState = "loading" | "incomplete" | "complete" | "unknown";
 
-let current: { organizationId: string; state: ShieldSetupState } | null = null;
+// Kept per workspace, so a late answer for one workspace never replaces
+// another workspace's state.
+const states = new Map<string, ShieldSetupState>();
 const versions = new Map<string, number>();
 const listeners = new Set<() => void>();
 const requests = new Map<string, Promise<void>>();
@@ -16,8 +18,18 @@ function nextVersion(organizationId: string): number {
 
 function publish(organizationId: string, state: ShieldSetupState) {
   nextVersion(organizationId);
-  current = { organizationId, state };
+  states.set(organizationId, state);
   for (const listener of listeners) listener();
+}
+
+export function shieldSetupStateFor(organizationId: string): ShieldSetupState | null {
+  return states.get(organizationId) ?? null;
+}
+
+export function resetShieldSetupState() {
+  states.clear();
+  versions.clear();
+  requests.clear();
 }
 
 export function publishShieldSetupComplete(organizationId: string, complete: boolean) {
@@ -55,11 +67,16 @@ export function useShieldSetupState(
   organizationId: string | null | undefined,
   enabled: boolean,
 ): ShieldSetupState | null {
-  const snapshot = useSyncExternalStore(subscribe, () => current, () => null);
-  const known = Boolean(enabled && organizationId && snapshot?.organizationId === organizationId);
+  const active = enabled && organizationId ? organizationId : null;
+  const state = useSyncExternalStore(
+    subscribe,
+    () => (active ? shieldSetupStateFor(active) : null),
+    () => null,
+  );
+  const known = state !== null;
   useEffect(() => {
-    if (enabled && organizationId && !known) void loadShieldSetupState(organizationId);
-  }, [enabled, organizationId, known]);
-  if (!enabled || !organizationId) return null;
-  return known ? snapshot!.state : "loading";
+    if (active && !known) void loadShieldSetupState(active);
+  }, [active, known]);
+  if (!active) return null;
+  return state ?? "loading";
 }
