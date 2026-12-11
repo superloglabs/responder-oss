@@ -3,6 +3,7 @@ import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { authErrorCode } from "../auth-error-code";
 import { useSignalSetupState } from "../signal/setup-state";
+import { useShieldSetupState } from "../shield/setup-state";
 import { authClient } from "../auth-client";
 import { resetBrowserAnalytics } from "../browser-analytics";
 import { useOrganizationCapabilities } from "../organization-capabilities";
@@ -67,7 +68,9 @@ export function AppShell({
 }: AppShellProps) {
   const capabilities = useOrganizationCapabilities(!guest);
   const options = navigationOptions(capabilities);
-  const workspace = redesigned || density === "issues" || Boolean(options.signal);
+  const onShieldRoute = active.startsWith("shield-");
+  const inShield = Boolean(options.shield) || onShieldRoute;
+  const workspace = redesigned || density === "issues" || Boolean(options.signal) || inShield;
   const session = authClient.useSession();
   const activeOrganization = authClient.useActiveOrganization();
   const organizations = authClient.useListOrganizations();
@@ -80,10 +83,15 @@ export function AppShell({
   // sees them flash; a finished one sees them appear once it loads. A failed
   // lookup shows everything, and the pages show the error.
   const signalSetup = useSignalSetupState(session.data?.session.activeOrganizationId, Boolean(options.signal) && !guest);
+  const shieldSetup = useShieldSetupState(session.data?.session.activeOrganizationId, inShield && !guest);
+  const effectiveOptions = onShieldRoute
+    ? { ...options, shield: true, signal: false, automations: false, telemetry: false }
+    : options;
   const navigation = primaryNavigation({
-    ...options,
-    automations: options.automations || Boolean(guest),
+    ...effectiveOptions,
+    automations: effectiveOptions.automations || Boolean(guest),
     signalSetupComplete: signalSetup === null || signalSetup === "complete" || signalSetup === "unknown",
+    shieldSetupComplete: shieldSetup === null || shieldSetup === "complete" || shieldSetup === "unknown",
   });
   const activeSection = activeNavigationSection(active, settingsInSidebar(options));
   const menuRef = useRef<HTMLDivElement>(null);
@@ -240,7 +248,7 @@ export function AppShell({
           className={isActive && !(workspace && item.children) ? "isActive" : undefined}
           to={item.to}
         >
-          {workspace ? <NavigationIcon section={item.section} signal={options.signal} /> : null}
+          {workspace ? <NavigationIcon section={item.section} signal={Boolean(options.signal) || inShield} /> : null}
           {item.label}
         </Link>
         {workspace && isActive && item.children ? (
@@ -262,7 +270,7 @@ export function AppShell({
   }
 
   return (
-    <main className={`appShell${options.signal ? " appShell--signal" : ""} appShell--${density}${workspace ? " appShell--workspace" : ""}${workspace && isSidebarOpen ? " appShell--sidebarOpen" : ""}`}>
+    <main className={`appShell${options.signal || inShield ? " appShell--signal" : ""}${inShield ? " appShell--shield" : ""} appShell--${density}${workspace ? " appShell--workspace" : ""}${workspace && isSidebarOpen ? " appShell--sidebarOpen" : ""}`}>
       {workspace && isSidebarOpen ? (
         <button
           aria-hidden="true"
@@ -334,8 +342,8 @@ export function AppShell({
         </div>
         <div className="globalHeader__right" ref={menuRef}>
           {!workspace ? <ColorThemeToggle className="globalThemeToggle" /> : null}
-          {workspace && !guest && !options.signal ? <TelemetryCallCard /> : null}
-          {workspace && !guest ? <SidebarUsageCard enabled={options.automations && !options.signal} /> : null}
+          {workspace && !guest && !options.signal && !inShield ? <TelemetryCallCard /> : null}
+          {workspace && !guest ? <SidebarUsageCard enabled={options.automations && !options.signal && !inShield} /> : null}
           {guest ?? <div className="accountMenu">
             <button
               aria-expanded={isMenuOpen}
@@ -454,9 +462,9 @@ export function AppShell({
               <ListIcon aria-hidden="true" size={20} />
             </button>
           </div>
-          {guest || options.signal ? null : <BillingBanner />}<div className={wide ? "workspaceContent workspaceContent--wide" : "workspaceContent"}>{children}</div>
+          {guest || options.signal || inShield ? null : <BillingBanner />}<div className={wide ? "workspaceContent workspaceContent--wide" : "workspaceContent"}>{children}</div>
         </div>
-      ) : <>{guest || options.signal ? null : <BillingBanner />}{children}</>}
+      ) : <>{guest || options.signal || inShield ? null : <BillingBanner />}{children}</>}
     </main>
   );
 }

@@ -6,6 +6,7 @@ import {
   extensionSeats,
   forwardExtensionSlackAction,
   isExtensionSlackAction,
+  shieldExtensionConfig,
   type ExtensionConfig,
 } from "./extensions.js";
 
@@ -57,6 +58,25 @@ describe("extension configuration", () => {
     for (const url of ["http://x/base", "http://x/?a=1", "http://x/#a", "http://user:pass@x", "not a url"]) {
       expect(extensionConfig({ ...base, RESPONDER_EXTENSION_URL: url })).toBeNull();
     }
+  });
+
+  it("configures the Shield extension with its own token or the shared extension token", () => {
+    expect(shieldExtensionConfig({})).toBeNull();
+    expect(shieldExtensionConfig({ RESPONDER_SHIELD_URL: "http://shield.internal:3200" })).toBeNull();
+    expect(shieldExtensionConfig({
+      RESPONDER_SHIELD_URL: "http://shield.internal:3200/",
+      RESPONDER_EXTENSION_TOKEN: "shared-token",
+    })).toEqual({
+      origin: "http://shield.internal:3200",
+      token: "shared-token",
+      pathPrefix: "/api/shield",
+      slackActionPrefix: null,
+    });
+    expect(shieldExtensionConfig({
+      RESPONDER_SHIELD_URL: "http://shield.internal:3200",
+      RESPONDER_EXTENSION_TOKEN: "shared-token",
+      RESPONDER_SHIELD_TOKEN: "shield-token",
+    })?.token).toBe("shield-token");
   });
 });
 
@@ -125,6 +145,47 @@ describe("extension proxy", () => {
     fetch.mockRejectedValueOnce(new TypeError("fetch failed"));
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     expect((await app.request("/api/example/findings")).status).toBe(502);
+  });
+
+  it("routes Shield requests alongside the primary extension and forwards x-shield-key", async () => {
+    const shieldConfig: ExtensionConfig = {
+      origin: "http://shield.internal:3200",
+      token: "shield-internal-token",
+      pathPrefix: "/api/shield",
+      slackActionPrefix: null,
+    };
+    const fetch = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+    const app = new Hono();
+    app.all("/api/*", extensionProxy({
+      config: () => config,
+      extraConfigs: () => [shieldConfig],
+      tenant: vi.fn().mockResolvedValue({ ok: false, error: "Unauthorized", status: 401 }),
+      fetch,
+    }));
+
+    const eventsRes = await app.request("/api/shield/v1/events", {
+      method: "POST",
+      body: JSON.stringify({ events: [] }),
+      headers: {
+        "content-type": "application/json",
+        "x-shield-key": "shld_live_test123",
+      },
+    });
+    expect(eventsRes.status).toBe(200);
+    const [eventsUrl, eventsInit] = fetch.mock.calls[0]!;
+    expect(String(eventsUrl)).toBe("http://shield.internal:3200/api/shield/v1/events");
+    const forwardedHeaders = eventsInit.headers as Headers;
+    expect(forwardedHeaders.get("authorization")).toBe("Bearer shield-internal-token");
+    expect(forwardedHeaders.get("x-shield-key")).toBe("shld_live_test123");
+    expect(eventsInit.signal).toBeDefined();
+
+    await app.request("/api/shield/v1/bans/stream?cursor=0");
+    const [streamUrl, streamInit] = fetch.mock.calls[1]!;
+    expect(String(streamUrl)).toBe("http://shield.internal:3200/api/shield/v1/bans/stream?cursor=0");
+    expect(streamInit.signal).toBeUndefined();
   });
 });
 
