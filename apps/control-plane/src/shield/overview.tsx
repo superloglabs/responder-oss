@@ -101,6 +101,7 @@ export function ShieldOverview() {
   } | null>(null);
   const [simulating, setSimulating] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [liveError, setLiveError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
   const periodRef = useRef(period);
 
@@ -113,9 +114,7 @@ export function ShieldOverview() {
         .then((data) => {
           if (!current) return;
           setLoaded({ period, data });
-          setActionError((prev) =>
-            prev?.startsWith("Live refresh failed:") ? null : prev,
-          );
+          setLiveError(null);
         })
         .catch((cause: unknown) => {
           if (!current) return;
@@ -123,7 +122,7 @@ export function ShieldOverview() {
           if (!isBackground) {
             setLoaded({ period, error: msg });
           } else {
-            setActionError(`Live refresh failed: ${msg}`);
+            setLiveError(`Live refresh failed: ${msg}`);
           }
         })
         .finally(() => {
@@ -241,6 +240,11 @@ export function ShieldOverview() {
       {actionError ? (
         <p className="shieldErrorText" role="alert">
           {actionError}
+        </p>
+      ) : null}
+      {liveError ? (
+        <p className="shieldErrorText" role="status">
+          {liveError}
         </p>
       ) : null}
 
