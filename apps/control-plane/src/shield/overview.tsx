@@ -107,25 +107,35 @@ export function ShieldOverview() {
   useEffect(() => {
     periodRef.current = period;
     let current = true;
-    const loadOnce = (isBackground: boolean) => {
+    let timer: number | undefined;
+    const poll = (isBackground: boolean) => {
       fetchShieldOverview(period)
         .then((data) => {
-          if (current) setLoaded({ period, data });
+          if (!current) return;
+          setLoaded({ period, data });
+          setActionError((prev) =>
+            prev?.startsWith("Live refresh failed:") ? null : prev,
+          );
         })
         .catch((cause: unknown) => {
-          if (current && !isBackground) {
-            setLoaded({
-              period,
-              error: cause instanceof Error ? cause.message : "Could not load Shield overview.",
-            });
+          if (!current) return;
+          const msg = cause instanceof Error ? cause.message : "Could not load Shield overview.";
+          if (!isBackground) {
+            setLoaded({ period, error: msg });
+          } else {
+            setActionError(`Live refresh failed: ${msg}`);
+          }
+        })
+        .finally(() => {
+          if (current) {
+            timer = window.setTimeout(() => poll(true), 5000);
           }
         });
     };
-    loadOnce(false);
-    const timer = window.setInterval(() => loadOnce(true), 5000);
+    poll(false);
     return () => {
       current = false;
-      window.clearInterval(timer);
+      if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [period, reloadTick]);
 

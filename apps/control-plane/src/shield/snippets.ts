@@ -70,13 +70,14 @@ app.use(shield(${arg}));`,
       return {
         install: "npm install @superlog/shield",
         runtimeBadge: "Next.js 14+ · App Router",
-        fileLabel: "app/api/[...route]/route.ts",
+        fileLabel: "app/api/users/route.ts",
         envLine,
         language: "ts",
         code: `import { shield } from "@superlog/shield/next";
 
 const protect = shield(${arg});
 
+// Wrap each App Router API route handler export with protect(...)
 export const GET = protect(async (request: Request) => {
   return Response.json({ ok: true });
 });`,

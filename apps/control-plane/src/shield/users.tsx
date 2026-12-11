@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   IconChevronDown,
@@ -115,6 +115,7 @@ export function ShieldUsers() {
   const [busyActorId, setBusyActorId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+  const mutationEpochRef = useRef(0);
 
   const filterKey = `${period}|${filter}|${debouncedSearch}`;
   const [loaded, setLoaded] = useState<{
@@ -125,25 +126,33 @@ export function ShieldUsers() {
 
   useEffect(() => {
     let current = true;
-    const loadOnce = (isBackground: boolean) => {
+    let timer: number | undefined;
+    const poll = (isBackground: boolean) => {
+      const epochAtStart = mutationEpochRef.current;
       fetchShieldUsers({ period, filter, search: debouncedSearch })
         .then((data) => {
-          if (current) setLoaded({ key: filterKey, data });
+          if (current && mutationEpochRef.current === epochAtStart) {
+            setLoaded({ key: filterKey, data });
+          }
         })
         .catch((cause: unknown) => {
-          if (current && !isBackground) {
+          if (current && !isBackground && mutationEpochRef.current === epochAtStart) {
             setLoaded({
               key: filterKey,
               error: cause instanceof Error ? cause.message : "Could not load Shield users.",
             });
           }
+        })
+        .finally(() => {
+          if (current) {
+            timer = window.setTimeout(() => poll(true), 5000);
+          }
         });
     };
-    loadOnce(false);
-    const timer = window.setInterval(() => loadOnce(true), 5000);
+    poll(false);
     return () => {
       current = false;
-      window.clearInterval(timer);
+      if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [period, filter, debouncedSearch, filterKey, reloadTick]);
 
@@ -152,6 +161,7 @@ export function ShieldUsers() {
     user: ShieldUserSummary,
   ) {
     event.stopPropagation();
+    mutationEpochRef.current += 1;
     setBusyActorId(user.actorId);
     setActionError(null);
     try {
@@ -168,7 +178,7 @@ export function ShieldUsers() {
     }
   }
 
-  const data = loaded?.key === filterKey ? loaded.data : undefined;
+  const data = loaded?.data;
   const error = loaded?.key === filterKey ? loaded.error : undefined;
 
   if (!data) {
@@ -471,29 +481,36 @@ export function ShieldUserDetail() {
   const [busyAction, setBusyAction] = useState<"block" | "safe" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [copiedCurl, setCopiedCurl] = useState(false);
+  const detailMutationEpochRef = useRef(0);
 
   useEffect(() => {
     let current = true;
-    const loadOnce = (isBackground: boolean) => {
+    let timer: number | undefined;
+    const poll = (isBackground: boolean) => {
+      const epochAtStart = detailMutationEpochRef.current;
       fetchShieldUserDetail(actorId)
         .then((res) => {
-          if (!current) return;
+          if (!current || detailMutationEpochRef.current !== epochAtStart) return;
           setLoaded({ actorId, user: res.user, blockLine: res.blockLine });
         })
         .catch((cause: unknown) => {
-          if (!current || isBackground) return;
+          if (!current || isBackground || detailMutationEpochRef.current !== epochAtStart) return;
           setLoaded({
             actorId,
             blockLine: 0.95,
             error: cause instanceof Error ? cause.message : "Could not load user activity.",
           });
+        })
+        .finally(() => {
+          if (current) {
+            timer = window.setTimeout(() => poll(true), 5000);
+          }
         });
     };
-    loadOnce(false);
-    const timer = window.setInterval(() => loadOnce(true), 5000);
+    poll(false);
     return () => {
       current = false;
-      window.clearInterval(timer);
+      if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [actorId]);
 
@@ -566,6 +583,7 @@ export function ShieldUserDetail() {
 
   async function handleToggleBlock() {
     if (!user) return;
+    detailMutationEpochRef.current += 1;
     const targetActorId = user.actorId;
     setBusyAction("block");
     setActionError(null);
@@ -588,6 +606,7 @@ export function ShieldUserDetail() {
 
   async function handleToggleSafe() {
     if (!user) return;
+    detailMutationEpochRef.current += 1;
     const targetActorId = user.actorId;
     setBusyAction("safe");
     setActionError(null);

@@ -4,12 +4,18 @@ import { fetchShieldSetupState } from "./shield-api";
 export type ShieldSetupState = "loading" | "incomplete" | "complete" | "unknown";
 
 let current: { organizationId: string; state: ShieldSetupState } | null = null;
-let version = 0;
+const versions = new Map<string, number>();
 const listeners = new Set<() => void>();
 const requests = new Map<string, Promise<void>>();
 
+function nextVersion(organizationId: string): number {
+  const v = (versions.get(organizationId) ?? 0) + 1;
+  versions.set(organizationId, v);
+  return v;
+}
+
 function publish(organizationId: string, state: ShieldSetupState) {
-  version += 1;
+  nextVersion(organizationId);
   current = { organizationId, state };
   for (const listener of listeners) listener();
 }
@@ -25,15 +31,15 @@ export function loadShieldSetupState(
   const pending = requests.get(organizationId);
   if (pending) return pending;
   if (options.retry) publish(organizationId, "loading");
-  const started = version;
+  const started = versions.get(organizationId) ?? 0;
   const request = fetchShieldSetupState()
     .then((res) => {
-      if (version === started) {
+      if ((versions.get(organizationId) ?? 0) === started) {
         publishShieldSetupComplete(organizationId, Boolean(res.setupComplete));
       }
     })
     .catch(() => {
-      if (version === started) publish(organizationId, "unknown");
+      if ((versions.get(organizationId) ?? 0) === started) publish(organizationId, "unknown");
     })
     .finally(() => requests.delete(organizationId));
   requests.set(organizationId, request);

@@ -186,11 +186,17 @@ describe("extension proxy", () => {
     expect(forwardedHeaders.get("x-shield-key")).toBe("shld_live_test123");
     expect(eventsInit.signal).toBeDefined();
 
-    await app.request("/api/shield/v1/bans/stream?cursor=0");
-    const [streamUrl, streamInit] = fetch.mock.calls[1]!;
-    expect(String(streamUrl)).toBe("http://shield.internal:3200/api/shield/v1/bans/stream?cursor=0");
-    expect(streamInit.signal).toBeDefined();
-    expect(streamInit.signal.aborted).toBe(false);
+    vi.useFakeTimers();
+    try {
+      await app.request("/api/shield/v1/bans/stream?cursor=0");
+      const [streamUrl, streamInit] = fetch.mock.calls[1]!;
+      expect(String(streamUrl)).toBe("http://shield.internal:3200/api/shield/v1/bans/stream?cursor=0");
+      expect(streamInit.signal).toBeDefined();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(streamInit.signal.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
 
     // Encoded actor IDs travel in query parameters so forwardablePath stays strict.
     await app.request("/api/shield/actor?id=alex%40acme.dev");
