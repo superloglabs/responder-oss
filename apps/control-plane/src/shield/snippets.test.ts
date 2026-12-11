@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildShieldAgentPrompt, buildShieldSnippet } from "./snippets";
 
 describe("buildShieldSnippet", () => {
-  it("matches the Paper Design 1-line middleware syntax on the default hosted endpoint", () => {
+  it("omits endpoint configuration for the default hosted endpoint", () => {
     const hono = buildShieldSnippet("hono", {
       ingestEndpoint: "https://superlog.sh/api/shield/v1/",
       secretKey: "shk_live_demo123",
@@ -12,21 +12,48 @@ describe("buildShieldSnippet", () => {
     expect(hono.code).toContain('import { shield } from "@superlog/shield/hono";');
     expect(hono.code).toContain('app.use("*", shield({ key: process.env.SHIELD_KEY }));');
     expect(hono.code).not.toContain("endpoint:");
+
+    const express = buildShieldSnippet("express", {
+      ingestEndpoint: "https://superlog.sh/api/shield/v1",
+      keyPrefix: "shk_live_abc",
+    });
+    expect(express.code).toContain('import { shield } from "@superlog/shield/express";');
+    expect(express.envLine).toContain("shk_live_abc");
+    expect(express.code).not.toContain("endpoint:");
+
+    const nextjs = buildShieldSnippet("nextjs", {
+      ingestEndpoint: "https://superlog.sh/api/shield/v1",
+    });
+    expect(nextjs.fileLabel).toBe("app/api/[...route]/route.ts");
+    expect(nextjs.code).toContain("const protect = shield({ key: process.env.SHIELD_KEY });");
+
+    const http = buildShieldSnippet("http", {
+      ingestEndpoint: "https://superlog.sh/api/shield/v1",
+    });
+    expect(http.install).toBeNull();
+    expect(http.code).toContain("https://superlog.sh/api/shield/v1/events");
+
+    const defaultPrompt = buildShieldAgentPrompt({
+      ingestEndpoint: "https://superlog.sh/api/shield/v1",
+      secretKey: "shk_live_demo123",
+    });
+    expect(defaultPrompt).toContain("SHIELD_KEY=shk_live_demo123");
+    expect(defaultPrompt).not.toContain("Pass `endpoint:");
   });
 
-  it("includes explicit endpoint configuration for local or self-hosted endpoints", () => {
+  it("includes explicit endpoint configuration for regional or self-hosted endpoints", () => {
     const fastapi = buildShieldSnippet("fastapi", {
-      ingestEndpoint: "http://localhost:8787/api/shield/v1",
+      ingestEndpoint: "https://us.superlog.sh/api/shield/v1",
     });
     expect(fastapi.install).toBe("pip install superlog-shield");
-    expect(fastapi.code).toContain('endpoint="http://localhost:8787/api/shield/v1"');
+    expect(fastapi.code).toContain('endpoint="https://us.superlog.sh/api/shield/v1"');
     expect(fastapi.envLine).toBe("SHIELD_KEY=shk_live_your_key_here");
 
     const prompt = buildShieldAgentPrompt({
-      ingestEndpoint: "http://localhost:8787/api/shield/v1",
+      ingestEndpoint: "https://us.superlog.sh/api/shield/v1",
       secretKey: "shk_live_abc",
     });
     expect(prompt).toContain("SHIELD_KEY=shk_live_abc");
-    expect(prompt).toContain("http://localhost:8787/api/shield/v1");
+    expect(prompt).toContain("https://us.superlog.sh/api/shield/v1");
   });
 });

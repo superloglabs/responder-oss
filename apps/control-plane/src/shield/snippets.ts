@@ -69,15 +69,17 @@ app.use(shield(${arg}));`,
         : `{ key: process.env.SHIELD_KEY, endpoint: ${JSON.stringify(endpoint)} }`;
       return {
         install: "npm install @superlog/shield",
-        runtimeBadge: "Next.js 14+ · Edge & Node",
-        fileLabel: "middleware.ts",
+        runtimeBadge: "Next.js 14+ · App Router",
+        fileLabel: "app/api/[...route]/route.ts",
         envLine,
         language: "ts",
         code: `import { shield } from "@superlog/shield/next";
 
-export default shield(${arg});
+const protect = shield(${arg});
 
-export const config = { matcher: ["/api/:path*"] };`,
+export const GET = protect(async (request: Request) => {
+  return Response.json({ ok: true });
+});`,
       };
     }
     case "fastapi": {
@@ -131,7 +133,7 @@ export function buildShieldAgentPrompt(options: ShieldSnippetOptions): string {
 1. Detect our backend framework:
    - Hono: \`npm install @superlog/shield\` and mount \`import { shield } from "@superlog/shield/hono"; app.use("*", shield({ key: process.env.SHIELD_KEY }));\` before routes.
    - Express: \`npm install @superlog/shield\` and mount \`import { shield } from "@superlog/shield/express"; app.use(shield({ key: process.env.SHIELD_KEY }));\` before routes.
-   - Next.js: \`npm install @superlog/shield\` and export \`shield({ key: process.env.SHIELD_KEY })\` from \`middleware.ts\`.
+   - Next.js App Router: \`npm install @superlog/shield\` and wrap API route handlers in \`app/api/.../route.ts\` with \`const protect = shield({ key: process.env.SHIELD_KEY }); export const GET = protect(handler);\`.
    - FastAPI / Starlette: \`pip install superlog-shield\` and add \`app.add_middleware(ShieldMiddleware, key=os.environ["SHIELD_KEY"])\`.${endpointNote}
 2. Set \`SHIELD_KEY=${keyText}\` in our local environment file (keep it gitignored) and send one request to verify telemetry reaches Shield.`;
 }

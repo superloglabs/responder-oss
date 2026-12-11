@@ -29,10 +29,7 @@ export function loadShieldSetupState(
   const request = fetchShieldSetupState()
     .then((res) => {
       if (version === started) {
-        publishShieldSetupComplete(
-          organizationId,
-          Boolean(res.setupComplete || res.hasReceivedEvents),
-        );
+        publishShieldSetupComplete(organizationId, Boolean(res.setupComplete));
       }
     })
     .catch(() => {

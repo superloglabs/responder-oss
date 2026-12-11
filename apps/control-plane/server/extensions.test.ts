@@ -64,6 +64,10 @@ describe("extension configuration", () => {
     expect(shieldExtensionConfig({})).toBeNull();
     expect(shieldExtensionConfig({ RESPONDER_SHIELD_URL: "http://shield.internal:3200" })).toBeNull();
     expect(shieldExtensionConfig({
+      RESPONDER_SHIELD_URL: "http://shield.internal:3200/base",
+      RESPONDER_EXTENSION_TOKEN: "shared-token",
+    })).toBeNull();
+    expect(shieldExtensionConfig({
       RESPONDER_SHIELD_URL: "http://shield.internal:3200/",
       RESPONDER_EXTENSION_TOKEN: "shared-token",
     })).toEqual({
@@ -185,7 +189,20 @@ describe("extension proxy", () => {
     await app.request("/api/shield/v1/bans/stream?cursor=0");
     const [streamUrl, streamInit] = fetch.mock.calls[1]!;
     expect(String(streamUrl)).toBe("http://shield.internal:3200/api/shield/v1/bans/stream?cursor=0");
-    expect(streamInit.signal).toBeUndefined();
+    expect(streamInit.signal).toBeDefined();
+    expect(streamInit.signal.aborted).toBe(false);
+
+    // Encoded actor IDs travel in query parameters so forwardablePath stays strict.
+    await app.request("/api/shield/actor?id=alex%40acme.dev");
+    const [actorUrl] = fetch.mock.calls[2]!;
+    expect(String(actorUrl)).toBe("http://shield.internal:3200/api/shield/actor?id=alex%40acme.dev");
+
+    // Non-Shield extensions do not receive x-shield-key.
+    await app.request("/api/example/findings", {
+      headers: { "x-shield-key": "shld_live_should_not_leak" },
+    });
+    const [, exampleInit] = fetch.mock.calls[3]!;
+    expect((exampleInit.headers as Headers).get("x-shield-key")).toBeNull();
   });
 });
 

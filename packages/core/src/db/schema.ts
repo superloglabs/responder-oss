@@ -898,6 +898,7 @@ export const workspaceMemories = pgTable(
 
 export const organizationCapabilityValues = [
   "signal",
+  "shield",
   "automations",
   "simplified_navigation",
   "telemetry",

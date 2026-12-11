@@ -49,9 +49,23 @@ function formatShortDayTime(iso: string | null): string {
   return `${d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })}, ${hm}`;
 }
 
-function formatUtcHourMinute(iso: string | null): string {
+function formatUtcDayTime(iso: string | null): string {
   if (!iso) return "—";
-  return `${new Date(iso).toISOString().slice(11, 16)} UTC`;
+  const d = new Date(iso);
+  const now = new Date();
+  const sameDay = d.toISOString().slice(0, 10) === now.toISOString().slice(0, 10);
+  const hm = d.toISOString().slice(11, 16);
+  if (sameDay) return `Today, ${hm} UTC`;
+  return `${d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })}, ${hm} UTC`;
+}
+
+function formatUtcTimestampWithDay(iso: string): string {
+  const d = new Date(iso);
+  const now = new Date();
+  const sameDay = d.toISOString().slice(0, 10) === now.toISOString().slice(0, 10);
+  const hms = d.toISOString().slice(11, 19);
+  if (sameDay) return `Today ${hms} UTC`;
+  return `${d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })}, ${hms} UTC`;
 }
 
 function httpReasonPhrase(status: number): string {
@@ -102,7 +116,7 @@ export function ShieldUsers() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
 
-  const queryKey = `${period}|${filter}|${debouncedSearch}|${reloadTick}`;
+  const filterKey = `${period}|${filter}|${debouncedSearch}`;
   const [loaded, setLoaded] = useState<{
     key: string;
     data?: ShieldUsersResponse;
@@ -111,22 +125,27 @@ export function ShieldUsers() {
 
   useEffect(() => {
     let current = true;
-    fetchShieldUsers({ period, filter, search: debouncedSearch })
-      .then((data) => {
-        if (current) setLoaded({ key: queryKey, data });
-      })
-      .catch((cause: unknown) => {
-        if (current) {
-          setLoaded({
-            key: queryKey,
-            error: cause instanceof Error ? cause.message : "Could not load Shield users.",
-          });
-        }
-      });
+    const loadOnce = (isBackground: boolean) => {
+      fetchShieldUsers({ period, filter, search: debouncedSearch })
+        .then((data) => {
+          if (current) setLoaded({ key: filterKey, data });
+        })
+        .catch((cause: unknown) => {
+          if (current && !isBackground) {
+            setLoaded({
+              key: filterKey,
+              error: cause instanceof Error ? cause.message : "Could not load Shield users.",
+            });
+          }
+        });
+    };
+    loadOnce(false);
+    const timer = window.setInterval(() => loadOnce(true), 5000);
     return () => {
       current = false;
+      window.clearInterval(timer);
     };
-  }, [period, filter, debouncedSearch, queryKey]);
+  }, [period, filter, debouncedSearch, filterKey, reloadTick]);
 
   async function handleToggleBlock(
     event: React.MouseEvent,
@@ -149,8 +168,8 @@ export function ShieldUsers() {
     }
   }
 
-  const data = loaded?.data;
-  const error = loaded?.key === queryKey ? loaded.error : undefined;
+  const data = loaded?.key === filterKey ? loaded.data : undefined;
+  const error = loaded?.key === filterKey ? loaded.error : undefined;
 
   if (!data) {
     return error ? (
@@ -382,7 +401,15 @@ export function ShieldUsers() {
                     >
                       <td>
                         <div className="shieldCellStack">
-                          <strong>{user.displayName}</strong>
+                          <strong>
+                            <Link
+                              className="shieldRowPrimaryLink"
+                              onClick={(event) => event.stopPropagation()}
+                              to={`/shield/users/${encodeURIComponent(user.actorId)}`}
+                            >
+                              {user.displayName}
+                            </Link>
+                          </strong>
                           <span>{userSubtitle(user)}</span>
                         </div>
                       </td>
@@ -447,21 +474,26 @@ export function ShieldUserDetail() {
 
   useEffect(() => {
     let current = true;
-    fetchShieldUserDetail(actorId)
-      .then((res) => {
-        if (!current) return;
-        setLoaded({ actorId, user: res.user, blockLine: res.blockLine });
-      })
-      .catch((cause: unknown) => {
-        if (!current) return;
-        setLoaded({
-          actorId,
-          blockLine: 0.95,
-          error: cause instanceof Error ? cause.message : "Could not load user activity.",
+    const loadOnce = (isBackground: boolean) => {
+      fetchShieldUserDetail(actorId)
+        .then((res) => {
+          if (!current) return;
+          setLoaded({ actorId, user: res.user, blockLine: res.blockLine });
+        })
+        .catch((cause: unknown) => {
+          if (!current || isBackground) return;
+          setLoaded({
+            actorId,
+            blockLine: 0.95,
+            error: cause instanceof Error ? cause.message : "Could not load user activity.",
+          });
         });
-      });
+    };
+    loadOnce(false);
+    const timer = window.setInterval(() => loadOnce(true), 5000);
     return () => {
       current = false;
+      window.clearInterval(timer);
     };
   }, [actorId]);
 
@@ -470,14 +502,22 @@ export function ShieldUserDetail() {
   const error = loaded?.actorId === actorId ? loaded.error : undefined;
 
   const allRequests = user?.recentRequests ?? [];
-  const filteredRequests = allRequests.filter((req) => {
-    if (decisionFilter !== "all" && req.decision !== decisionFilter) return false;
-    if (ipFilter !== "all" && req.ip !== ipFilter) return false;
-    if (pathFilter.trim() && !req.uri.toLowerCase().includes(pathFilter.trim().toLowerCase())) {
+  const matchesRequestFilters = (
+    req: ShieldLoggedRequest,
+    nextDecision: LogFilter,
+    nextIp: string,
+    nextPath: string,
+  ) => {
+    if (nextDecision !== "all" && req.decision !== nextDecision) return false;
+    if (nextIp !== "all" && req.ip !== nextIp) return false;
+    if (nextPath.trim() && !req.uri.toLowerCase().includes(nextPath.trim().toLowerCase())) {
       return false;
     }
     return true;
-  });
+  };
+  const filteredRequests = allRequests.filter((req) =>
+    matchesRequestFilters(req, decisionFilter, ipFilter, pathFilter),
+  );
 
   const selectedIndex = selectedReqId
     ? filteredRequests.findIndex((r) => r.id === selectedReqId)
@@ -487,6 +527,12 @@ export function ShieldUserDetail() {
   useEffect(() => {
     if (!selectedRequest) return;
     function onKeyDown(event: KeyboardEvent) {
+      if (
+        event.target instanceof HTMLElement &&
+        (event.target.matches("input, textarea, select") || event.target.isContentEditable)
+      ) {
+        return;
+      }
       if (event.key === "Escape") {
         setSelectedReqId(null);
       } else if (event.key === "ArrowDown" && selectedIndex < filteredRequests.length - 1) {
@@ -572,12 +618,15 @@ export function ShieldUserDetail() {
   }
 
   async function handleCopyCurl(req: ShieldLoggedRequest) {
+    setActionError(null);
     try {
       await navigator.clipboard.writeText(buildCurlCommand(req));
       setCopiedCurl(true);
       window.setTimeout(() => setCopiedCurl(false), 1600);
-    } catch {
-      // Ignore
+    } catch (cause) {
+      setActionError(
+        cause instanceof Error ? cause.message : "Could not copy cURL command to clipboard.",
+      );
     }
   }
 
@@ -647,7 +696,7 @@ export function ShieldUserDetail() {
           </div>
           <div className="shieldPropItem">
             <span>Blocked until</span>
-            <strong>{formatUtcHourMinute(user.blockedUntil)}</strong>
+            <strong>{formatUtcDayTime(user.blockedUntil)}</strong>
           </div>
         </div>
 
@@ -666,7 +715,20 @@ export function ShieldUserDetail() {
                 <IconSearch size={14} />
                 <input
                   aria-label="Filter by path"
-                  onChange={(event) => setPathFilter(event.target.value)}
+                  onChange={(event) => {
+                    const nextPath = event.target.value;
+                    setPathFilter(nextPath);
+                    if (
+                      selectedReqId &&
+                      !allRequests.some(
+                        (r) =>
+                          r.id === selectedReqId &&
+                          matchesRequestFilters(r, decisionFilter, ipFilter, nextPath),
+                      )
+                    ) {
+                      setSelectedReqId(null);
+                    }
+                  }}
                   placeholder="Filter by path"
                   value={pathFilter}
                 />
@@ -684,7 +746,20 @@ export function ShieldUserDetail() {
                   <button
                     aria-pressed={decisionFilter === opt.value}
                     key={opt.value}
-                    onClick={() => setDecisionFilter(opt.value)}
+                    onClick={() => {
+                      const nextDecision = opt.value;
+                      setDecisionFilter(nextDecision);
+                      if (
+                        selectedReqId &&
+                        !allRequests.some(
+                          (r) =>
+                            r.id === selectedReqId &&
+                            matchesRequestFilters(r, nextDecision, ipFilter, pathFilter),
+                        )
+                      ) {
+                        setSelectedReqId(null);
+                      }
+                    }}
                     type="button"
                   >
                     {opt.label}
@@ -698,7 +773,20 @@ export function ShieldUserDetail() {
               <select
                 aria-label="Filter by IP"
                 className="shieldSelect"
-                onChange={(event) => setIpFilter(event.target.value)}
+                onChange={(event) => {
+                  const nextIp = event.target.value;
+                  setIpFilter(nextIp);
+                  if (
+                    selectedReqId &&
+                    !allRequests.some(
+                      (r) =>
+                        r.id === selectedReqId &&
+                        matchesRequestFilters(r, decisionFilter, nextIp, pathFilter),
+                    )
+                  ) {
+                    setSelectedReqId(null);
+                  }
+                }}
                 style={{ minWidth: 112 }}
                 value={ipFilter}
               >
@@ -767,7 +855,7 @@ export function ShieldUserDetail() {
                                 {blockLine.toFixed(2)}). Session and all {user.ipsSeen.length}{" "}
                                 {user.ipsSeen.length === 1 ? "IP" : "IPs"} blocked
                                 {user.blockedUntil
-                                  ? ` until ${formatUtcHourMinute(user.blockedUntil)}.`
+                                  ? ` until ${formatUtcDayTime(user.blockedUntil)}.`
                                   : "."}
                               </span>
                             </td>
@@ -787,8 +875,18 @@ export function ShieldUserDetail() {
                             {req.ip}
                           </td>
                           <td className="shieldMono">
-                            <span style={{ color: "#777", marginRight: 8 }}>{req.method}</span>
-                            <span style={{ color: "#161616" }}>{req.path}</span>
+                            <button
+                              aria-expanded={isSelected}
+                              className="shieldRowActionBtn"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setSelectedReqId((curr) => (curr === req.id ? null : req.id));
+                              }}
+                              type="button"
+                            >
+                              <span style={{ color: "#777", marginRight: 8 }}>{req.method}</span>
+                              <span style={{ color: "#161616" }}>{req.path}</span>
+                            </button>
                           </td>
                           {!selectedRequest ? (
                             <>
@@ -868,7 +966,7 @@ export function ShieldUserDetail() {
               </div>
             </div>
             <div className="shieldDrawer__sub">
-              Today {formatUtcClock(selectedRequest.ts)} UTC · {selectedRequest.ip}
+              {formatUtcTimestampWithDay(selectedRequest.ts)} · {selectedRequest.ip}
             </div>
           </header>
 

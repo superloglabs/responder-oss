@@ -752,6 +752,14 @@
   .shieldMetricStrip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .shieldMetricStrip .shieldMetricTile:nth-child(2n + 1) {
+    border-left: 0;
+  }
+
+  .shieldMetricStrip .shieldMetricTile:nth-child(n + 3) {
+    border-top: 0.5px solid #00000014;
+  }
 }
 
 .shieldMetricTile {
@@ -1272,8 +1280,46 @@
   font: 400 12.5px/20px var(--ds-font-sans);
 }
 
+.shieldSearchBox:focus-within {
+  box-shadow: 0 0 0 2px #4e58f930, 0 0 0 1px var(--shield-accent);
+}
+
 .shieldSearchBox input:focus-visible {
   outline: none;
+}
+
+.shieldRowPrimaryLink {
+  color: inherit;
+  text-decoration: none;
+  border-radius: 3px;
+}
+
+.shieldRowPrimaryLink:hover {
+  text-decoration: underline;
+}
+
+.shieldRowPrimaryLink:focus-visible {
+  outline: 2px solid var(--shield-accent);
+  outline-offset: 2px;
+}
+
+.shieldRowActionBtn {
+  appearance: none;
+  border: 0;
+  margin: 0;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border-radius: 3px;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.shieldRowActionBtn:focus-visible {
+  outline: 2px solid var(--shield-accent);
+  outline-offset: 1px;
 }
 
 .shieldListFooter {

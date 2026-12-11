@@ -9,8 +9,8 @@ describe("newOrganizationCapabilities", () => {
 
   it("reads a comma-separated list", () => {
     expect(
-      newOrganizationCapabilities(" automations, simplified_navigation "),
-    ).toEqual(["automations", "simplified_navigation"]);
+      newOrganizationCapabilities(" automations, shield, simplified_navigation "),
+    ).toEqual(["automations", "shield", "simplified_navigation"]);
   });
 
   it("ignores unknown and repeated names", () => {

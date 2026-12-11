@@ -5,6 +5,7 @@ import { Button } from "../design-system";
 import { useDocumentTitle } from "../use-document-title";
 import { ModePill } from "./overview";
 import {
+  blockShieldUser,
   createManualShieldBan,
   fetchShieldBlocklist,
   markShieldUserSafe,
@@ -13,9 +14,19 @@ import {
   type ShieldBlocklistResponse,
 } from "./shield-api";
 
-function looksLikeIpLiteral(value: string): boolean {
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/u.test(value)) return true;
-  return value.includes(":") && /^[0-9a-fA-F:.]+$/u.test(value);
+function isValidIpLiteral(value: string): boolean {
+  if (/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/u.test(value)) {
+    return value.split(".").every((octet) => Number(octet) <= 255);
+  }
+  if (!value.includes(":") || value.includes("/") || !/^[0-9a-fA-F:.]+$/u.test(value)) {
+    return false;
+  }
+  const doubleColonParts = value.split("::");
+  if (doubleColonParts.length > 2) return false;
+  const groups = value.split(":").filter((g) => g.length > 0);
+  if (doubleColonParts.length === 1 && groups.length !== 8) return false;
+  if (doubleColonParts.length === 2 && groups.length >= 8) return false;
+  return groups.every((g) => /^[0-9a-fA-F]{1,4}$/u.test(g));
 }
 
 function formatRemainingExpiry(iso: string): string {
@@ -38,6 +49,7 @@ export function ShieldBlocklist() {
 
   const [addingRule, setAddingRule] = useState(false);
   const [newRule, setNewRule] = useState("");
+  const [savingRules, setSavingRules] = useState(false);
 
   async function reload() {
     const loaded = await fetchShieldBlocklist();
@@ -64,14 +76,23 @@ export function ShieldBlocklist() {
     event.preventDefault();
     const target = targetInput.trim();
     if (!target) return;
+    if (target.includes("/")) {
+      setError("Enter a single IP address, email, or user ID (CIDR ranges are supported only under Never block).");
+      return;
+    }
+    if (/^\d+(?:\.\d+){3}$/u.test(target) && !isValidIpLiteral(target)) {
+      setError("Enter a valid IPv4 address (each octet must be 0–255).");
+      return;
+    }
     setAddingBlock(true);
     setError(null);
     try {
-      const isIp = looksLikeIpLiteral(target);
-      await createManualShieldBan({
-        ...(isIp ? { ip: target } : { actorId: target }),
-        reason: reasonInput.trim() || "Manual block",
-      });
+      const reason = reasonInput.trim() || "Manual block";
+      if (isValidIpLiteral(target)) {
+        await createManualShieldBan({ ip: target, reason });
+      } else {
+        await blockShieldUser(target, { reason });
+      }
       setTargetInput("");
       await reload();
     } catch (cause) {
@@ -108,8 +129,9 @@ export function ShieldBlocklist() {
   }
 
   async function handleUpdateRules(nextRules: string[]) {
-    if (!data) return;
+    if (!data || savingRules) return;
     const previousRules = data.neverBlockRules;
+    setSavingRules(true);
     setData({ ...data, neverBlockRules: nextRules });
     setError(null);
     try {
@@ -117,11 +139,13 @@ export function ShieldBlocklist() {
     } catch (cause) {
       setData((curr) => (curr ? { ...curr, neverBlockRules: previousRules } : curr));
       setError(cause instanceof Error ? cause.message : "Could not update rules.");
+    } finally {
+      setSavingRules(false);
     }
   }
 
   function commitPendingRule() {
-    if (!data) return;
+    if (!data || savingRules) return;
     const clean = newRule.trim();
     if (clean && !data.neverBlockRules.includes(clean)) {
       void handleUpdateRules([...data.neverBlockRules, clean]);
@@ -273,6 +297,7 @@ export function ShieldBlocklist() {
                   <code>{rule}</code>
                   <button
                     aria-label={`Remove ${rule}`}
+                    disabled={savingRules}
                     onClick={() =>
                       void handleUpdateRules(data.neverBlockRules.filter((r) => r !== rule))
                     }
@@ -293,6 +318,7 @@ export function ShieldBlocklist() {
                   <input
                     aria-label="Add CIDR or route rule"
                     autoFocus
+                    disabled={savingRules}
                     onBlur={commitPendingRule}
                     onChange={(event) => setNewRule(event.target.value)}
                     onKeyDown={(event) => {
@@ -308,6 +334,7 @@ export function ShieldBlocklist() {
               ) : (
                 <button
                   className="shieldSubtleLink"
+                  disabled={savingRules}
                   onClick={() => setAddingRule(true)}
                   style={{ fontWeight: 500 }}
                   type="button"

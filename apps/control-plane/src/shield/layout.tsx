@@ -3,12 +3,15 @@ import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { authClient } from "../auth-client";
 import { AppShell } from "../components/app-shell";
 import { Button } from "../design-system";
-import type { NavigationSection } from "../primary-navigation";
+import { useOrganizationCapabilities } from "../organization-capabilities";
+import { homePath, type NavigationSection } from "../primary-navigation";
 import { loadShieldSetupState, useShieldSetupState } from "./setup-state";
 import "./shield.css";
 
 export function ShieldLayout() {
+  const capabilities = useOrganizationCapabilities();
   const session = authClient.useSession();
+  if (!capabilities.includes("shield")) return <Navigate replace to={homePath(capabilities)} />;
   return <ShieldWorkspace key={session.data?.session.activeOrganizationId} />;
 }
 

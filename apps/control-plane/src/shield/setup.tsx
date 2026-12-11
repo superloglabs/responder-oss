@@ -70,8 +70,8 @@ export function ShieldSetup() {
   const [rulesDraft, setRulesDraft] = useState<string[]>([]);
   const [addingRule, setAddingRule] = useState(false);
   const [newRuleText, setNewRuleText] = useState("");
-  const [slackChannel, setSlackChannel] = useState("#security");
-  const [mentionTarget, setMentionTarget] = useState("No one");
+  const [slackChannel, setSlackChannel] = useState("");
+  const [mentionTarget, setMentionTarget] = useState("");
   const [groupByUser, setGroupByUser] = useState(true);
   const [savingPolicy, setSavingPolicy] = useState(false);
 
@@ -84,8 +84,9 @@ export function ShieldSetup() {
         setModeDraft(loaded.uiMode);
         setTtlDraft(loaded.settings.banTtlSeconds);
         setRulesDraft(loaded.settings.neverBlockRules);
-        setSlackChannel(loaded.settings.alertSettings.slackChannel ?? "#security");
-        setMentionTarget(loaded.settings.alertSettings.mentionOnSignedInBlock || "No one");
+        setSlackChannel(loaded.settings.alertSettings.slackChannel ?? "");
+        const loadedMention = loaded.settings.alertSettings.mentionOnSignedInBlock;
+        setMentionTarget(loadedMention && loadedMention !== "No one" ? loadedMention : "");
         setGroupByUser(loaded.settings.alertSettings.groupByUser);
         if (boot?.secretKey) {
           setSecretKey(boot.secretKey);
@@ -171,7 +172,7 @@ export function ShieldSetup() {
         banTtlSeconds: ttlDraft,
         neverBlockRules: rulesDraft,
         alertSettings: {
-          slackChannel,
+          slackChannel: slackChannel || null,
           mentionOnSignedInBlock: mentionTarget,
           groupByUser,
         },
@@ -432,7 +433,15 @@ export function ShieldSetup() {
     ? "Save changes"
     : modeDraft === "block"
       ? "Start blocking"
-      : "Start watching";
+      : modeDraft === "off"
+        ? "Save with Shield off"
+        : "Start watching";
+  const activeInstances = Math.max(1, state.instanceCount);
+  const defaultChannels = ["#security", "#alerts", "#engineering"];
+  const channelOptions =
+    slackChannel && !defaultChannels.includes(slackChannel)
+      ? [slackChannel, ...defaultChannels]
+      : defaultChannels;
 
   return (
     <section className="shieldContainer shieldContainer--setup">
@@ -455,7 +464,7 @@ export function ShieldSetup() {
       <div className="shieldReceivingBanner">
         <div className="shieldReceivingBanner__left">
           <div className="shieldReceivingBanner__host">
-            {state.serviceHost ?? "api.app"} ·{" "}
+            {state.serviceHost ?? "your API"} ·{" "}
             <span className="shieldReceivingBanner__live">
               {state.hasReceivedEvents ? "Receiving" : "Ready"}
             </span>
@@ -463,9 +472,12 @@ export function ShieldSetup() {
           <div className="shieldReceivingBanner__sub">
             {state.hasReceivedEvents ? (
               <>
-                {Math.max(state.recentRequests5m, state.eventsScoredTotal).toLocaleString()} requests
-                from {Math.max(1, state.instanceCount)}{" "}
-                {state.instanceCount === 1 ? "instance" : "instances"} in the last 5 minutes.
+                {state.recentRequests5m.toLocaleString()}{" "}
+                {state.recentRequests5m === 1 ? "request" : "requests"} from {activeInstances}{" "}
+                {activeInstances === 1 ? "instance" : "instances"} in the last 5 minutes
+                {state.recentRequests5m === 0 && state.eventsScoredTotal > 0
+                  ? ` (${state.eventsScoredTotal.toLocaleString()} total received).`
+                  : "."}
                 {state.lastEventAt ? ` Last one ${formatRelativeTime(state.lastEventAt)}.` : ""}
               </>
             ) : (
@@ -629,9 +641,12 @@ export function ShieldSetup() {
               onChange={(event) => setSlackChannel(event.target.value)}
               value={slackChannel}
             >
-              <option value="#security"># security</option>
-              <option value="#alerts"># alerts</option>
-              <option value="#engineering"># engineering</option>
+              <option value="">Off</option>
+              {channelOptions.map((ch) => (
+                <option key={ch} value={ch}>
+                  {ch.startsWith("#") ? `# ${ch.slice(1)}` : ch}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -646,7 +661,7 @@ export function ShieldSetup() {
               onChange={(event) => setMentionTarget(event.target.value)}
               value={mentionTarget}
             >
-              <option value="No one">No one</option>
+              <option value="">No one</option>
               <option value="@here">@here</option>
               <option value="@oncall">@oncall</option>
             </select>

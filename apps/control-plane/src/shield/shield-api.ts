@@ -255,32 +255,36 @@ export function fetchShieldUsers(input: {
 }
 
 export function fetchShieldUserDetail(actorId: string) {
+  const query = new URLSearchParams({ id: actorId });
   return shieldJson<{
     user: ShieldUserDetail;
     blockLine: number;
     uiMode: ShieldUiMode;
     serviceHost: string | null;
-  }>(`/users/${encodeURIComponent(actorId)}`);
+  }>(`/actor?${query}`);
 }
 
-export function blockShieldUser(actorId: string) {
+export function blockShieldUser(
+  actorId: string,
+  options?: { reason?: string; ttlSeconds?: number },
+) {
   return shieldJson<{ ok: boolean; user: ShieldUserDetail }>(
-    `/users/${encodeURIComponent(actorId)}/block`,
-    { method: "POST" },
+    "/actor/block",
+    jsonBody("POST", { actorId, ...options }),
   );
 }
 
 export function unblockShieldUser(actorId: string) {
   return shieldJson<{ ok: boolean; user: ShieldUserDetail }>(
-    `/users/${encodeURIComponent(actorId)}/unblock`,
-    { method: "POST" },
+    "/actor/unblock",
+    jsonBody("POST", { actorId }),
   );
 }
 
 export function markShieldUserSafe(actorId: string, safe = true) {
   return shieldJson<{ ok: boolean; user: ShieldUserDetail }>(
-    `/users/${encodeURIComponent(actorId)}/safe`,
-    jsonBody("POST", { safe }),
+    "/actor/safe",
+    jsonBody("POST", { actorId, safe }),
   );
 }
 
@@ -353,7 +357,7 @@ export function formatRelativeTime(iso: string, nowMs = Date.now()): string {
 }
 
 export function formatCompactNumber(value: number): string {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2).replace(/\.?0+$/u, "")}M`;
+  if (value >= 999_950) return `${(value / 1_000_000).toFixed(2).replace(/\.?0+$/u, "")}M`;
   if (value >= 10_000) return `${(value / 1_000).toFixed(1).replace(/\.0$/u, "")}k`;
   if (value >= 1_000) return value.toLocaleString();
   return String(value);

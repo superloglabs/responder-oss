@@ -24,7 +24,8 @@ export const extensionOrganizationHeader = "x-responder-organization-id";
 export const extensionRoleHeader = "x-responder-member-role";
 export const shieldPathPrefix = "/api/shield";
 
-const forwardedRequestHeaders = ["accept", "content-type", "user-agent", "x-shield-key"];
+const forwardedRequestHeaders = ["accept", "content-type", "user-agent"];
+const shieldForwardedRequestHeaders = [...forwardedRequestHeaders, "x-shield-key"];
 const forwardedResponseHeaders = ["cache-control", "content-type"];
 const requestTimeoutMs = 30_000;
 // An invitation waits for this answer, so it is short.
@@ -123,7 +124,7 @@ export function extensionProxy(
 ): MiddlewareHandler {
   return async function extensionProxyRequest(context, next) {
     const url = new URL(context.req.url);
-    const candidates = [dependencies.config(), ...(dependencies.extraConfigs?.() ?? [])];
+    const candidates = [...(dependencies.extraConfigs?.() ?? []), dependencies.config()];
     const config = candidates.find(
       (candidate): candidate is ExtensionConfig => candidate !== null && isExtensionPath(url.pathname, candidate),
     );
@@ -134,8 +135,10 @@ export function extensionProxy(
       return context.json({ error: "Not found" }, 404);
     }
 
+    const isShield = config.pathPrefix === shieldPathPrefix;
+    const allowedHeaders = isShield ? shieldForwardedRequestHeaders : forwardedRequestHeaders;
     const headers = new Headers({ authorization: `Bearer ${config.token}` });
-    for (const name of forwardedRequestHeaders) {
+    for (const name of allowedHeaders) {
       const value = context.req.header(name);
       if (value) headers.set(name, value);
     }
@@ -149,15 +152,23 @@ export function extensionProxy(
     const target = new URL(`${path}${url.search}`, config.origin);
     if (target.origin !== config.origin) return context.json({ error: "Not found" }, 404);
     const method = context.req.method;
-    const isSseStream = method === "GET" && path.endsWith("/bans/stream");
+    const isSseStream = isShield && method === "GET" && path.endsWith("/bans/stream");
+    const sseConnectController = isSseStream ? new AbortController() : null;
+    const sseConnectTimer = sseConnectController
+      ? setTimeout(
+          () => sseConnectController.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
+          requestTimeoutMs,
+        )
+      : null;
     try {
       const response = await dependencies.fetch(target, {
         method,
         headers,
         body: method === "GET" || method === "HEAD" ? undefined : await context.req.arrayBuffer(),
         redirect: "manual",
-        ...(isSseStream ? {} : { signal: AbortSignal.timeout(requestTimeoutMs) }),
+        signal: sseConnectController ? sseConnectController.signal : AbortSignal.timeout(requestTimeoutMs),
       });
+      if (sseConnectTimer) clearTimeout(sseConnectTimer);
       const responseHeaders = new Headers();
       for (const name of forwardedResponseHeaders) {
         const value = response.headers.get(name);
@@ -165,6 +176,7 @@ export function extensionProxy(
       }
       return new Response(response.body, { status: response.status, headers: responseHeaders });
     } catch (error) {
+      if (sseConnectTimer) clearTimeout(sseConnectTimer);
       console.error(JSON.stringify({
         event: "extension_request_failed",
         errorName: error instanceof Error ? error.name : typeof error,

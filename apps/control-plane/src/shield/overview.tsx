@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { IconArrowRight, IconLayoutGrid } from "@tabler/icons-react";
 import { Button } from "../design-system";
@@ -101,33 +101,44 @@ export function ShieldOverview() {
   } | null>(null);
   const [simulating, setSimulating] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+  const periodRef = useRef(period);
 
   useEffect(() => {
+    periodRef.current = period;
     let current = true;
-    fetchShieldOverview(period)
-      .then((data) => {
-        if (current) setLoaded({ period, data });
-      })
-      .catch((cause: unknown) => {
-        if (current) {
-          setLoaded({
-            period,
-            error: cause instanceof Error ? cause.message : "Could not load Shield overview.",
-          });
-        }
-      });
+    const loadOnce = (isBackground: boolean) => {
+      fetchShieldOverview(period)
+        .then((data) => {
+          if (current) setLoaded({ period, data });
+        })
+        .catch((cause: unknown) => {
+          if (current && !isBackground) {
+            setLoaded({
+              period,
+              error: cause instanceof Error ? cause.message : "Could not load Shield overview.",
+            });
+          }
+        });
+    };
+    loadOnce(false);
+    const timer = window.setInterval(() => loadOnce(true), 5000);
     return () => {
       current = false;
+      window.clearInterval(timer);
     };
-  }, [period]);
+  }, [period, reloadTick]);
 
   async function handleSendSampleTraffic() {
     setSimulating(true);
     setActionError(null);
     try {
       await simulateShieldProbe();
-      const refreshed = await fetchShieldOverview(period);
-      setLoaded({ period, data: refreshed });
+      const targetPeriod = periodRef.current;
+      const refreshed = await fetchShieldOverview(targetPeriod);
+      if (periodRef.current === targetPeriod) {
+        setLoaded({ period: targetPeriod, data: refreshed });
+      }
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : "Could not send sample traffic.");
     } finally {
@@ -144,6 +155,14 @@ export function ShieldOverview() {
         <p className="shieldErrorText" role="alert">
           {error}
         </p>
+        <Button
+          onClick={() => {
+            setLoaded(null);
+            setReloadTick((n) => n + 1);
+          }}
+        >
+          Try again
+        </Button>
       </div>
     ) : (
       <p className="shieldLoading" role="status">
@@ -169,8 +188,14 @@ export function ShieldOverview() {
     return true;
   });
 
-  // Pick 7 evenly spaced X-axis labels
-  const labelIndices = new Set([0, 3, 6, 9, 12, 16, activity.buckets.length - 1]);
+  const bucketCount = activity.buckets.length;
+  const targetLabels = Math.min(7, bucketCount);
+  const labelIndices = new Set<number>();
+  for (let i = 0; i < targetLabels; i++) {
+    labelIndices.add(
+      targetLabels <= 1 ? 0 : Math.round((i * (bucketCount - 1)) / (targetLabels - 1)),
+    );
+  }
 
   return (
     <section className="shieldContainer">
@@ -476,7 +501,15 @@ export function ShieldOverview() {
                           {avatarInitials(row.displayName, row.isSignedIn)}
                         </span>
                         <div className="shieldCellStack">
-                          <strong>{row.displayName}</strong>
+                          <strong>
+                            <Link
+                              className="shieldRowPrimaryLink"
+                              onClick={(event) => event.stopPropagation()}
+                              to={`/shield/users/${encodeURIComponent(row.actorId)}`}
+                            >
+                              {row.displayName}
+                            </Link>
+                          </strong>
                           <span>{row.subtitle}</span>
                         </div>
                       </div>

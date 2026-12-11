@@ -109,8 +109,22 @@ export function primaryNavigation(options: NavigationOptions): NavigationItem[] 
   const usage = (group?: NavigationGroup): NavigationItem[] => options.telemetry
     ? [{ ...(group ? { group } : {}), label: "Usage and billing", section: "usage-billing", to: "/settings/usage" }]
     : [];
-  // A Signal workspace that also has automations or telemetry lists them
-  // below Signal.
+  const shieldItems: NavigationItem[] = options.shield
+    ? options.shieldSetupComplete === false
+      ? [
+          { group: "Shield", label: "Setup", section: "shield-setup", to: "/shield/setup" },
+          { group: "Shield", label: "Users", section: "shield-users", to: "/shield/users" },
+          { group: "Shield", label: "Blocklist", section: "shield-blocklist", to: "/shield/blocklist" },
+        ]
+      : [
+          { group: "Shield", label: "Overview", section: "shield-overview", to: "/shield/overview" },
+          { group: "Shield", label: "Users", section: "shield-users", to: "/shield/users" },
+          { group: "Shield", label: "Blocklist", section: "shield-blocklist", to: "/shield/blocklist" },
+          { group: "Shield", label: "Setup", section: "shield-setup", to: "/shield/setup" },
+        ]
+    : [];
+  // A Signal workspace that also has Shield, automations, or telemetry lists
+  // them below Signal.
   if (options.signal) return [
     ...home,
     ...(options.signalSetupComplete === false ? [] : [
@@ -118,6 +132,7 @@ export function primaryNavigation(options: NavigationOptions): NavigationItem[] 
       { group: "Signal" as const, label: "Usage", section: "signal-usage" as const, to: "/signal/usage" },
     ]),
     { group: "Signal", label: "Setup", section: "signal-setup", to: "/signal/setup" },
+    ...shieldItems,
     ...automations,
     ...telemetry,
     ...usage("Workspace"),
@@ -125,18 +140,7 @@ export function primaryNavigation(options: NavigationOptions): NavigationItem[] 
   ];
   if (options.shield) return [
     ...home,
-    ...(options.shieldSetupComplete === false
-      ? [
-          { group: "Shield" as const, label: "Setup", section: "shield-setup" as const, to: "/shield/setup" },
-          { group: "Shield" as const, label: "Users", section: "shield-users" as const, to: "/shield/users" },
-          { group: "Shield" as const, label: "Blocklist", section: "shield-blocklist" as const, to: "/shield/blocklist" },
-        ]
-      : [
-          { group: "Shield" as const, label: "Overview", section: "shield-overview" as const, to: "/shield/overview" },
-          { group: "Shield" as const, label: "Users", section: "shield-users" as const, to: "/shield/users" },
-          { group: "Shield" as const, label: "Blocklist", section: "shield-blocklist" as const, to: "/shield/blocklist" },
-          { group: "Shield" as const, label: "Setup", section: "shield-setup" as const, to: "/shield/setup" },
-        ]),
+    ...shieldItems,
     ...automations,
     ...telemetry,
     ...usage("Workspace"),
