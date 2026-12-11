@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { IconAlertCircle, IconEye, IconEyeOff } from "@tabler/icons-react";
+import { IconAlertCircle, IconCheck, IconEye, IconEyeOff } from "@tabler/icons-react";
 import { Button, Switch } from "../design-system";
 import {
   fetchJiraIssueTypes,
@@ -14,6 +14,7 @@ import {
   type SignalJiraSettings,
   type SignalPagerDuty,
   type SignalSettings,
+  type SignalSeverity,
 } from "./model";
 import type { SaveSettings, SettingsPageProps } from "./settings";
 import { sourceActions, type SourceActions } from "./setup-data";
@@ -68,6 +69,7 @@ export function SettingsNotifications({ data, save, saved, setSettings, status }
     <SettingsGroup title="PagerDuty">
       <div className="signalSettingsCard signalSettingsCard--rows">
         <PagerDutyKey value={settings.pagerduty}
+          onSeverityChange={(severities) => save({ pagerduty: { ...settings.pagerduty, severities } })}
           // Only the PagerDuty fields change, so changes still saving are kept.
           onSaved={(next) => saved({ pagerduty: next.pagerduty })} />
       </div>
@@ -244,7 +246,11 @@ function ReplicasWebhook({ connected, onSaved }: { connected: boolean; onSaved: 
 
 // The integration key of a PagerDuty Events API v2 integration, which
 // SEV-1 findings page.
-function PagerDutyKey({ value, onSaved }: { value: SignalPagerDuty; onSaved: (settings: SignalSettings) => void }) {
+function PagerDutyKey({ value, onSaved, onSeverityChange }: {
+  value: SignalPagerDuty;
+  onSaved: (settings: SignalSettings) => void;
+  onSeverityChange: (severities: SignalSeverity[]) => void;
+}) {
   const [test, setTest] = useState<{ state: "sending" } | { state: "sent" } | { state: "failed"; error: string } | null>(null);
 
   async function sendTest() {
@@ -265,19 +271,20 @@ function PagerDutyKey({ value, onSaved }: { value: SignalPagerDuty; onSaved: (se
         ? <span className="signalError" role="alert">
           PagerDuty refused the last page on {new Date(value.error.since).toLocaleDateString(undefined, { month: "short", day: "numeric" })}: {value.error.message}. Replace the key to page again.
         </span>
-        : "Every SEV-1 finding Signal posts pages your PagerDuty service. Acknowledge and resolve incidents in PagerDuty.";
-  return <WebhookRow connected={value.connected}
+        : "Findings Signal posts page your PagerDuty service. Acknowledge and resolve incidents in PagerDuty.";
+  return <>
+  <WebhookRow connected={value.connected}
     onSaved={(next) => { setTest(null); onSaved(next); }}
     save={savePagerDutyKey}
     secretName="key"
-    label="Page on SEV-1"
+    label="PagerDuty service"
     connectedDescription={connectedDescription}
     // A test page and a change of key wait for each other, so a test result
     // is never shown for a key that has been replaced.
     locked={test?.state === "sending"}
     connectedActions={(busy) => <Button disabled={busy || test?.state === "sending"} loading={test?.state === "sending"}
       onClick={() => void sendTest()}>Send test page</Button>}
-    description="Page your on-call team for every SEV-1 finding."
+    description="Page your on-call team when Signal finds a severe problem."
     instructions={<ol className="signalInstructions" aria-label="Steps to connect PagerDuty">
       <li>In PagerDuty, open Services › Service Directory and choose the service your on-call team is paged on.</li>
       <li>
@@ -290,7 +297,42 @@ function PagerDutyKey({ value, onSaved }: { value: SignalPagerDuty; onSaved: (se
     inputLabel="PagerDuty integration key"
     placeholder="32-character integration key"
     note="Stored encrypted. Anyone with the key can page this service."
-    connectLabel="Connect PagerDuty" />;
+    connectLabel="Connect PagerDuty" />
+  {value.connected && <PagerDutySeverities value={value.severities} onChange={onSeverityChange} />}
+  </>;
+}
+
+const pagerDutySeverityOptions: Array<{ value: SignalSeverity; description: string }> = [
+  { value: "SEV-1", description: "Broad outages, data loss, and security breaches." },
+  { value: "SEV-2", description: "Features broken or badly degraded for real users." },
+  { value: "SEV-3", description: "Smaller problems." },
+];
+
+// The severities whose findings page PagerDuty. With none checked, nothing
+// pages.
+function PagerDutySeverities({ value, onChange }: { value: SignalSeverity[]; onChange: (value: SignalSeverity[]) => void }) {
+  return <SettingsRow stacked label="Page for" description={value.length
+    ? "Findings of the checked severities page your PagerDuty service."
+    : "Nothing pages PagerDuty while no severity is checked."}>
+    <fieldset className="signalFieldset">
+      <legend className="srOnly">Severities that page PagerDuty</legend>
+      <div className="signalOptions">
+        {pagerDutySeverityOptions.map((option) => {
+          const checked = value.includes(option.value);
+          return <label key={option.value} className="signalOption signalOption--checkbox">
+            <span className="signalRepoCheckbox">
+              <input type="checkbox" checked={checked}
+                onChange={(e) => onChange(pagerDutySeverityOptions
+                  .map((candidate) => candidate.value)
+                  .filter((severity) => severity === option.value ? e.target.checked : value.includes(severity)))} />
+              <IconCheck aria-hidden="true" size={12} />
+            </span>
+            <span><strong>{option.value}</strong><small>{option.description}</small></span>
+          </label>;
+        })}
+      </div>
+    </fieldset>
+  </SettingsRow>;
 }
 
 // A webhook URL or key. It is a secret, so once saved it can only be

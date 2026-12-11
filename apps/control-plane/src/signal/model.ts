@@ -186,6 +186,8 @@ export interface SignalSettings {
 
 export interface SignalPagerDuty {
   connected: boolean;
+  // The severities whose findings page PagerDuty.
+  severities: SignalSeverity[];
   error: { message: string; since: string } | null;
 }
 
@@ -302,7 +304,7 @@ export function withSettingsDefaults(settings: Partial<SignalSettings> & Pick<Si
     codingAgents: settings.codingAgents ?? { agents: ["claude", "codex"], claudeSurface: "terminal" },
     replicas: settings.replicas ?? { connected: false },
     discord: settings.discord ?? { connected: false },
-    pagerduty: settings.pagerduty ?? { connected: false, error: null },
+    pagerduty: { severities: ["SEV-1"], ...(settings.pagerduty ?? { connected: false, error: null }) },
     email: settings.email ?? false,
     delivery: settings.delivery ?? null,
     limits: settings.limits ?? { dailyInvestigationCap: 50 },
@@ -317,6 +319,7 @@ export function settingsBody(settings: SignalSettings) {
     email: settings.email,
     repositoryIds: settings.repositoryIds,
     minimumSeverity: settings.minimumSeverity,
+    pagerdutySeverities: settings.pagerduty.severities,
     dailyInvestigationCap: settings.dailyInvestigationCap,
     dismissalCooldownHours: settings.dismissalCooldownHours,
     skippedServices: settings.skippedServices,
