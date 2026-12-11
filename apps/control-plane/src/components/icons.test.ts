@@ -103,6 +103,15 @@ describe("ProviderGlyph", () => {
     expect(markup).not.toContain(">LF</span>");
   });
 
+  it("renders the Braintrust mark instead of a text abbreviation", () => {
+    const markup = renderToStaticMarkup(
+      createElement(ProviderGlyph, { provider: "braintrust" }),
+    );
+
+    expect(markup).toContain('aria-label="Braintrust"');
+    expect(markup).toContain("<svg");
+  });
+
   it("renders the official Supabase mark instead of a text abbreviation", () => {
     const markup = renderToStaticMarkup(
       createElement(ProviderGlyph, { provider: "supabase" }),

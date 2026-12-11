@@ -9,6 +9,7 @@ import {
   getRuntimeGcpConnections,
   getRuntimeGrafanaConnections,
   getRuntimeHoneycombConnections,
+  getRuntimeBraintrustConnections,
   getRuntimeLangfuseConnections,
   getRuntimeLinearConnection,
   getRuntimePostHogConnections,
@@ -32,6 +33,7 @@ import { createDatadogMcpServer } from "./datadog.js";
 import { createGcpMcpServers } from "./gcp.js";
 import { createGrafanaMcpServer } from "./grafana.js";
 import { createHoneycombMcpServer } from "./honeycomb.js";
+import { createBraintrustMcpServer, isBraintrustContextTool } from "./braintrust.js";
 import { createLangfuseMcpServer } from "./langfuse.js";
 import { createPostHogMcpServer } from "./posthog.js";
 import { createRailwayTools } from "./railway.js";
@@ -193,6 +195,7 @@ export async function openWorkspaceContext(input: {
   const [
     aws, gcp, axiom, datadog, dash0, postHog, grafana, cloudflare, railway,
     sentry, clickStack, linear, vercel, upstash, langfuse, supabase, honeycomb,
+    braintrust,
   ] = await Promise.all([
     load("aws", getRuntimeAwsConnections(scope), []),
     load("gcp", getRuntimeGcpConnections(scope), []),
@@ -211,10 +214,12 @@ export async function openWorkspaceContext(input: {
     load("langfuse", getRuntimeLangfuseConnections(scope), []),
     load("supabase", getRuntimeSupabaseConnections(scope, options), []),
     load("honeycomb", getRuntimeHoneycombConnections(scope), []),
+    load("braintrust", getRuntimeBraintrustConnections(scope), []),
   ]);
   const secrets = connectionSecrets([
     ...aws, axiom, datadog, ...dash0, ...postHog, ...grafana, ...cloudflare, ...railway,
     sentry, clickStack, linear, ...vercel, upstash, ...langfuse, ...supabase, ...honeycomb,
+    ...braintrust,
   ]);
   const describeError = (error: unknown) =>
     redactSecrets(error instanceof Error ? error.message : String(error), secrets).slice(0, 1_000);
@@ -247,6 +252,9 @@ export async function openWorkspaceContext(input: {
     // Axiom marks its query tools as able to write, because they can save a
     // result. They stay, because the read-only server never saves.
     ...(axiom ? [new ObservationMcpServer(createAxiomMcpServer(axiom, { readOnly: true }), describeError, isAxiomObservationTool)] : []),
+    // Braintrust's tools are a reviewed allowlist of reads; some, such as
+    // resolve_object, have names the write check would leave out.
+    ...braintrust.map((connection) => new ObservationMcpServer(createBraintrustMcpServer(connection), describeError, isBraintrustContextTool)),
     ...servers.map((server) => new ObservationMcpServer(server, describeError)),
   ];
   await Promise.all(observed.map((server) => server.connect()));

@@ -22,6 +22,7 @@ export const telemetrySources: Source[] = [
   { provider: "vercel", name: providerDisplayName("vercel"), description: "Logs, traces, and deployments" },
   { provider: "posthog", name: providerDisplayName("posthog"), description: "Logs, errors, and product usage" },
   { provider: "langfuse", name: providerDisplayName("langfuse"), description: "LLM traces, errors, and scores" },
+  { provider: "braintrust", name: providerDisplayName("braintrust"), description: "LLM logs, errors, and scores" },
 ];
 
 export const contextSources: Source[] = [

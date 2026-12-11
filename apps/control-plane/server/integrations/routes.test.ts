@@ -80,6 +80,8 @@ import {
   getLinearWorkspace,
   linearAuthorizeUrl,
 } from "../../../../packages/core/src/integrations/linear.js";
+import { BraintrustOrganizationError } from "@responder/core/integrations/braintrust";
+import { braintrustAccount } from "./braintrust.js";
 import { langfuseProject } from "./langfuse.js";
 import { railwayConnectionProfile } from "./railway.js";
 import { exchangeSlackCode, listSlackChannels } from "./slack.js";
@@ -226,6 +228,8 @@ vi.mock("../../../../packages/core/src/integrations/linear.js", () => ({
   linearAuthorizeUrl: vi.fn(),
   linearDefaultClientId: () => "linear-client",
 }));
+
+vi.mock("./braintrust.js", () => ({ braintrustAccount: vi.fn() }));
 
 vi.mock("./langfuse.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./langfuse.js")>();
@@ -2464,6 +2468,22 @@ describe("integration callback routing", () => {
     });
   });
 
+  it("removes a Braintrust connection from Signal setup", async () => {
+    vi.mocked(deleteIntegrationAccount).mockResolvedValue({ status: "removed" });
+
+    const response = await app.request(
+      "/api/integrations/braintrust/accounts/30000000-0000-4000-8000-000000000000",
+      { method: "DELETE" },
+    );
+
+    expect(response.status).toBe(200);
+    expect(deleteIntegrationAccount).toHaveBeenCalledWith({
+      integrationAccountId: "30000000-0000-4000-8000-000000000000",
+      organizationId: tenant.organizationId,
+      provider: "braintrust",
+    });
+  });
+
   it("explains which automations keep a connection from being removed", async () => {
     vi.mocked(deleteIntegrationAccount).mockResolvedValue({
       automationNames: ["Nightly triage", "Sentry follow-up"],
@@ -4414,6 +4434,77 @@ describe("integration callback routing", () => {
         provider: "langfuse",
       }),
     );
+  });
+
+  it("validates and encrypts a Braintrust API key with its organization's data plane", async () => {
+    vi.stubEnv("BETTER_AUTH_URL", "https://responder.example");
+    vi.mocked(getActiveTenant).mockResolvedValue(tenant);
+    vi.mocked(encryptCredentials).mockReturnValue("encrypted-credentials");
+    vi.mocked(upsertIntegrationAccount).mockResolvedValue(
+      "30000000-0000-4000-8000-000000000000",
+    );
+    vi.mocked(braintrustAccount).mockResolvedValue({
+      apiUrl: "https://api-eu.braintrust.dev",
+      displayName: "Example",
+      externalAccountId: "org-1",
+      metadata: {
+        apiUrl: "https://api-eu.braintrust.dev",
+        organizationId: "org-1",
+        organizationName: "Example",
+      },
+      orgId: "org-1",
+      orgName: "Example",
+    });
+
+    const response = await app.request("/api/integrations/braintrust/connect", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ apiKey: "sk-example-key", returnTo: "/agents/new" }),
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      accountId: "30000000-0000-4000-8000-000000000000",
+      redirectUrl:
+        "https://responder.example/agents/new?integration=braintrust&status=connected&integration_account_id=30000000-0000-4000-8000-000000000000",
+    });
+    expect(braintrustAccount).toHaveBeenCalledWith({ apiKey: "sk-example-key" });
+    expect(encryptCredentials).toHaveBeenCalledWith({
+      apiKey: "sk-example-key",
+      apiUrl: "https://api-eu.braintrust.dev",
+      authType: "api_key",
+      orgId: "org-1",
+      orgName: "Example",
+    });
+    expect(upsertIntegrationAccount).toHaveBeenCalledWith(
+      expect.objectContaining({
+        encryptedCredentials: "encrypted-credentials",
+        externalAccountId: "org-1",
+        organizationId: tenant.organizationId,
+        provider: "braintrust",
+      }),
+    );
+  });
+
+  it("asks for the Braintrust organization when the key reaches several", async () => {
+    vi.mocked(getActiveTenant).mockResolvedValue(tenant);
+    vi.mocked(braintrustAccount).mockRejectedValue(
+      new BraintrustOrganizationError(
+        "This API key reaches several Braintrust organizations. Enter the organization name.",
+      ),
+    );
+
+    const response = await app.request("/api/integrations/braintrust/connect", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ apiKey: "sk-example-key" }),
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: "This API key reaches several Braintrust organizations. Enter the organization name.",
+    });
+    expect(upsertIntegrationAccount).not.toHaveBeenCalled();
   });
 
   it("offers the Grafana connection endpoint", async () => {

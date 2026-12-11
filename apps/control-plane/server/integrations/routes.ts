@@ -242,6 +242,12 @@ import {
   LangfuseCredentialsError,
 } from "./langfuse.js";
 import {
+  BraintrustCredentialsError,
+  BraintrustMcpUnavailableError,
+  BraintrustOrganizationError,
+} from "@responder/core/integrations/braintrust";
+import { braintrustAccount } from "./braintrust.js";
+import {
   exchangeVercelCode,
   getVercelAccount,
   getVercelConfiguration,
@@ -479,6 +485,11 @@ const langfuseConnectionSchema = z.object({
   publicKey: z.string().trim().min(1).max(512),
   returnTo: z.string().max(2_048).optional(),
   secretKey: z.string().trim().min(1).max(4_096),
+});
+const braintrustConnectionSchema = z.object({
+  apiKey: z.string().trim().min(1).max(4_096),
+  orgName: z.string().trim().min(1).max(256).optional(),
+  returnTo: z.string().max(2_048).optional(),
 });
 const supabaseConnectionSchema = z.object({
   accessMode: supabaseAccessModeSchema,
@@ -991,6 +1002,7 @@ export async function startIntegrationConnection(input: {
     parsedProvider.data === "clickstack" ||
     parsedProvider.data === "upstash" ||
     parsedProvider.data === "langfuse" ||
+    parsedProvider.data === "braintrust" ||
     parsedProvider.data === "supabase" ||
     parsedProvider.data === "signoz" ||
     parsedProvider.data === "honeycomb" ||
@@ -1349,7 +1361,7 @@ async function saveJiraOAuthConnection(input: {
 
 // Connections Signal setup can remove. Removing one deletes the stored
 // credentials; it does not revoke access on the provider's side.
-const removableProviderSchema = z.enum(["aws", "axiom", "datadog", "gcp", "grafana", "jira", "langfuse", "linear", "posthog", "railway", "render", "sentry", "vercel"]);
+const removableProviderSchema = z.enum(["aws", "axiom", "braintrust", "datadog", "gcp", "grafana", "jira", "langfuse", "linear", "posthog", "railway", "render", "sentry", "vercel"]);
 
 async function removeIntegrationAccount(input: {
   headers: Headers;
@@ -1542,6 +1554,7 @@ export const integrationRoutes = new Hono()
                   definition.id === "clickstack" ||
                   definition.id === "upstash" ||
                   definition.id === "langfuse" ||
+                  definition.id === "braintrust" ||
                   definition.id === "supabase" ||
                   definition.id === "signoz" ||
                   definition.id === "honeycomb" ||
@@ -3707,6 +3720,86 @@ export const integrationRoutes = new Hono()
       });
       return context.json(
         { error: "Unable to verify the Langfuse connection" },
+        502,
+      );
+    }
+  })
+  .post("/braintrust/connect", async (context) => {
+    const tenant = await getActiveTenant(context.req.raw.headers);
+    if (tenant.ok === false) {
+      return context.json({ error: tenant.error }, tenant.status);
+    }
+
+    const parsed = braintrustConnectionSchema.safeParse(
+      await context.req.json().catch(() => null),
+    );
+    if (!parsed.success) {
+      return context.json({ error: "Enter a Braintrust API key" }, 400);
+    }
+
+    try {
+      const account = await braintrustAccount({
+        apiKey: parsed.data.apiKey,
+        orgName: parsed.data.orgName,
+      });
+      const accountId = await upsertIntegrationAccount({
+        organizationId: tenant.organizationId,
+        provider: "braintrust",
+        externalAccountId: account.externalAccountId,
+        displayName: account.displayName,
+        encryptedCredentials: encryptCredentials({
+          apiKey: parsed.data.apiKey,
+          apiUrl: account.apiUrl,
+          authType: "api_key",
+          orgId: account.orgId,
+          orgName: account.orgName,
+        }),
+        credentialKeyVersion: 1,
+        metadata: account.metadata,
+      });
+      await captureAnalyticsEvent({
+        distinctId: tenant.user.id,
+        event: "integration connected",
+        organizationId: tenant.organizationId,
+        properties: {
+          integration_account_id: accountId,
+          provider: "braintrust",
+        },
+      });
+      console.info(
+        JSON.stringify({
+          accountId,
+          event: "braintrust_connected",
+          organizationId: tenant.organizationId,
+          provider: "braintrust",
+        }),
+      );
+      return context.json({
+        accountId,
+        redirectUrl: withIntegrationAccountId(
+          settingsRedirect(
+            parsed.data.returnTo ?? "/settings",
+            "braintrust",
+            "connected",
+          ),
+          accountId,
+        ),
+      });
+    } catch (error) {
+      if (error instanceof BraintrustCredentialsError) {
+        return context.json({ error: error.message }, 401);
+      }
+      if (error instanceof BraintrustOrganizationError) {
+        return context.json({ error: error.message }, 400);
+      }
+      if (error instanceof BraintrustMcpUnavailableError) {
+        return context.json({ error: error.message }, 502);
+      }
+      logCallbackError("Braintrust", error, {
+        organizationId: tenant.organizationId,
+      });
+      return context.json(
+        { error: "Unable to verify the Braintrust connection" },
         502,
       );
     }
