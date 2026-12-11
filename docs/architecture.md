@@ -103,7 +103,8 @@ types. `drizzle/` contains the ordered schema history.
   from the worker; automations reach it through the context broker, which
   serves the same search and call tools.
 - Langfuse context uses encrypted project-scoped API keys outside the sandbox.
-- Braintrust context uses an encrypted organization API key outside the sandbox.
+- Braintrust context uses an encrypted Braintrust API key, with the chosen
+  organization and its data plane URL, outside the sandbox.
 - A context server that cannot be reached does not fail the investigation.
   Its tools are replaced by a single reconnect tool that shows the connection
   error, and the agent decides whether to retry. Each server's read-only tool

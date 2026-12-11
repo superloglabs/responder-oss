@@ -49,7 +49,7 @@ drains (see Telemetry sources). Either way Signal reads new errors as
 they arrive rather than only during an investigation.
 
 **Disconnect** calls `DELETE /api/integrations/<provider>/accounts/<id>`, where
-`<provider>` is `aws`, `axiom`, `braintrust`, `datadog`, `gcp`, `grafana`, `langfuse`, `linear`, `posthog`,
+`<provider>` is `aws`, `axiom`, `braintrust`, `datadog`, `gcp`, `grafana`, `jira`, `langfuse`, `linear`, `posthog`,
 `railway`, `render`, `sentry`, or `vercel`. It deletes the stored credentials but does not revoke access on the
 provider's side; each manage page says what to revoke there. A Vercel
 connection's drains are deleted and their ingest key revoked first; while

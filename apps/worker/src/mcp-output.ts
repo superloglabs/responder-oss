@@ -3,14 +3,26 @@ import type { CallToolResultContent } from "@openai/agents";
 // Redacts credentials from what a provider's MCP server returns and bounds
 // its size before an agent sees it.
 const SENSITIVE_KEY =
-  /api.?key|authorization|credential|password|private.?key|secret|session|signature|token/i;
+  /api.?key|authorization|credential|jwt|password|private.?key|secret|session|signature|token/i;
 const REDACTED = "[redacted]";
+// Credentials that can appear inside ordinary text, such as an upstream error
+// that quotes a request: bearer tokens, JWTs, URL user info, and token query
+// parameters.
+const CREDENTIAL_PATTERNS: ReadonlyArray<[RegExp, string]> = [
+  [/(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}/giu, `$1${REDACTED}`],
+  [/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gu, REDACTED],
+  [/(:\/\/)[^/@\s:]+:[^/@\s]+@/gu, `$1${REDACTED}@`],
+  [/([?&](?:access_token|api_key|apikey|key|token)=)[^&\s"']+/giu, `$1${REDACTED}`],
+];
 const MAX_OUTPUT_LENGTH = 100_000;
 
 export function sanitizedMcpString(value: string, secrets: readonly string[]): string {
   let sanitized = value;
   for (const secret of secrets) {
     if (secret.length > 0) sanitized = sanitized.replaceAll(secret, REDACTED);
+  }
+  for (const [pattern, replacement] of CREDENTIAL_PATTERNS) {
+    sanitized = sanitized.replace(pattern, replacement);
   }
   try {
     const parsed = JSON.parse(sanitized) as unknown;

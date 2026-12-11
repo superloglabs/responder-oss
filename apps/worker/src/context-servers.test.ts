@@ -30,6 +30,7 @@ const { datadogObservationUrl, isObservationTool, ObservationMcpServer, openWork
 const { awsReadOnlyToolFilter } = await import("./aws.js");
 const { axiomReadOnlyToolFilter, isAxiomObservationTool } = await import("./axiom.js");
 const { isAwsSessionLimitedMcpTool } = await import("@responder/core/integrations/aws-mcp");
+const { isBraintrustContextTool } = await import("./braintrust.js");
 
 const tool = (name: string, annotations?: Record<string, unknown>) =>
   ({ name, description: name, inputSchema: { type: "object", properties: {} }, ...(annotations ? { annotations } : {}) }) as never;
@@ -134,6 +135,22 @@ describe("observation tools", () => {
     const plain = new ObservationMcpServer(server, String);
     await plain.connect();
     expect((await plain.listTools()).map((candidate) => candidate.name)).toEqual(["listDatasets"]);
+  });
+
+  it("keeps Braintrust's reviewed read tools whose names sound like writes", async () => {
+    const server = {
+      name: "braintrust-account-1",
+      connect: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+      listTools: vi.fn().mockResolvedValue([tool("sql_query"), tool("resolve_object"), tool("create_prompt")]),
+      callTool: vi.fn(),
+    } as unknown as MCPServer;
+
+    const braintrust = new ObservationMcpServer(server, String, isBraintrustContextTool);
+    await braintrust.connect();
+    expect((await braintrust.listTools()).map((candidate) => candidate.name)).toEqual([
+      "sql_query", "resolve_object",
+    ]);
   });
 
   it("reports a server it could not reach instead of failing", async () => {

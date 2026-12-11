@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   BraintrustCredentialsError,
+  braintrustMcpOffersRequiredTools,
   braintrustAuthorization,
   braintrustMcpUrl,
   braintrustOrganization,
@@ -107,5 +108,20 @@ describe("Braintrust organization lookup", () => {
         { fetch: loginFetch({ error: "unauthorized" }, 401) },
       ),
     ).rejects.toBeInstanceOf(BraintrustCredentialsError);
+  });
+});
+
+describe("Braintrust MCP check", () => {
+  it("reads every page of tools before deciding sql_query is missing", async () => {
+    const pages = [
+      { tools: [{ name: "search_docs" }], nextCursor: "page-2" },
+      { tools: [{ name: "sql_query" }] },
+    ];
+    const listPage = vi.fn(async (cursor?: string) => pages[cursor ? 1 : 0]!);
+    await expect(braintrustMcpOffersRequiredTools(listPage)).resolves.toBe(true);
+    expect(listPage).toHaveBeenCalledWith("page-2");
+    await expect(
+      braintrustMcpOffersRequiredTools(async () => ({ tools: [{ name: "search_docs" }] })),
+    ).resolves.toBe(false);
   });
 });

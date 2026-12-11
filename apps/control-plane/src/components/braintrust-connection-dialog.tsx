@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useDialogFocusTrap } from "../use-dialog-focus-trap";
 
 export function BraintrustConnectionDialog({
   connectUrl,
@@ -15,6 +16,8 @@ export function BraintrustConnectionDialog({
   const [orgName, setOrgName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const dialogRef = useRef<HTMLElement>(null);
+  useDialogFocusTrap(dialogRef, open);
   const cancel = useCallback(() => {
     setApiKey("");
     setOrgName("");
@@ -74,6 +77,7 @@ export function BraintrustConnectionDialog({
         aria-labelledby="braintrust-connection-title"
         aria-modal="true"
         className="siteDialog siteDialog--credentials"
+        ref={dialogRef}
         role="dialog"
       >
         <header className="siteDialog__header">
@@ -95,7 +99,6 @@ export function BraintrustConnectionDialog({
             <span>API key</span>
             <input
               autoComplete="off"
-              autoFocus
               disabled={isSubmitting}
               maxLength={4_096}
               onChange={(event) => {

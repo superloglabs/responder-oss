@@ -141,6 +141,23 @@ export async function braintrustOrganization(
   };
 }
 
+// Reads every page of the server's tools, since a tool can be on any page.
+export async function braintrustMcpOffersRequiredTools(
+  listPage: (cursor?: string) => Promise<{
+    nextCursor?: string;
+    tools: Array<{ name: string }>;
+  }>,
+): Promise<boolean> {
+  const names = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await listPage(cursor);
+    for (const tool of page.tools) names.add(tool.name);
+    cursor = page.nextCursor;
+  } while (cursor);
+  return [...REQUIRED_BRAINTRUST_MCP_TOOLS].every((name) => names.has(name));
+}
+
 export async function verifyBraintrustMcpConnection(input: {
   apiKey: string;
   apiUrl: string;
@@ -157,11 +174,10 @@ export async function verifyBraintrustMcpConnection(input: {
   const client = new Client({ name: "responder-connection-check", version: "1" });
   try {
     await client.connect(transport);
-    const tools = await client.listTools();
-    const names = new Set(tools.tools.map((tool) => tool.name));
-    if ([...REQUIRED_BRAINTRUST_MCP_TOOLS].some((name) => !names.has(name))) {
-      throw new BraintrustMcpUnavailableError();
-    }
+    const offered = await braintrustMcpOffersRequiredTools((cursor) =>
+      client.listTools(cursor ? { cursor } : undefined),
+    );
+    if (!offered) throw new BraintrustMcpUnavailableError();
   } finally {
     await client.close().catch(() => undefined);
   }

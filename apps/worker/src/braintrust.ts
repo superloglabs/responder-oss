@@ -34,6 +34,12 @@ const BRAINTRUST_CONTEXT_MCP_TOOL_SET = new Set<string>(
   BRAINTRUST_CONTEXT_MCP_TOOLS,
 );
 
+// The allowlist is reviewed by hand, so a tool on it is kept even when its
+// name, such as resolve_object, sounds like a write.
+export function isBraintrustContextTool(tool: { name?: string }): boolean {
+  return tool.name !== undefined && BRAINTRUST_CONTEXT_MCP_TOOL_SET.has(tool.name);
+}
+
 export class ScopedBraintrustMcpServer implements MCPServer {
   readonly cacheToolsList = true;
   readonly name: string;

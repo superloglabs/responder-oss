@@ -50,6 +50,7 @@ describe("integrationAccountDetails", () => {
       provider: "braintrust",
       externalAccountId: "org-1",
       metadata: {
+        apiKey: "sk-should-not-appear",
         apiUrl: "https://api.braintrust.dev",
         organizationId: "org-1",
         organizationName: "Acme",

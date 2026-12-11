@@ -33,7 +33,7 @@ import { createDatadogMcpServer } from "./datadog.js";
 import { createGcpMcpServers } from "./gcp.js";
 import { createGrafanaMcpServer } from "./grafana.js";
 import { createHoneycombMcpServer } from "./honeycomb.js";
-import { createBraintrustMcpServer } from "./braintrust.js";
+import { createBraintrustMcpServer, isBraintrustContextTool } from "./braintrust.js";
 import { createLangfuseMcpServer } from "./langfuse.js";
 import { createPostHogMcpServer } from "./posthog.js";
 import { createRailwayTools } from "./railway.js";
@@ -237,7 +237,6 @@ export async function openWorkspaceContext(input: {
     ...(linear ? [createLinearMcpServer(linear)] : []),
     ...(upstash ? [createUpstashMcpServer(upstash)] : []),
     ...langfuse.map(createLangfuseMcpServer),
-    ...braintrust.map(createBraintrustMcpServer),
     ...honeycomb.map(createHoneycombMcpServer),
     // Supabase connections that may write are opened read-only.
     ...supabase.map((connection) => createSupabaseMcpServer(
@@ -253,6 +252,9 @@ export async function openWorkspaceContext(input: {
     // Axiom marks its query tools as able to write, because they can save a
     // result. They stay, because the read-only server never saves.
     ...(axiom ? [new ObservationMcpServer(createAxiomMcpServer(axiom, { readOnly: true }), describeError, isAxiomObservationTool)] : []),
+    // Braintrust's tools are a reviewed allowlist of reads; some, such as
+    // resolve_object, have names the write check would leave out.
+    ...braintrust.map((connection) => new ObservationMcpServer(createBraintrustMcpServer(connection), describeError, isBraintrustContextTool)),
     ...servers.map((server) => new ObservationMcpServer(server, describeError)),
   ];
   await Promise.all(observed.map((server) => server.connect()));
