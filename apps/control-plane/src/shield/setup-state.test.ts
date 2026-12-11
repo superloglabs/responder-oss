@@ -8,6 +8,7 @@ import {
   publishShieldSetupComplete,
   resetShieldSetupState,
   shieldSetupStateFor,
+  subscribeShieldSetupState,
 } from "./setup-state";
 
 describe("Shield setup state", () => {
@@ -53,5 +54,31 @@ describe("Shield setup state", () => {
     finish({ setupComplete: false, hasReceivedEvents: true });
     await loading;
     expect(shieldSetupStateFor("org-a")).toBe("complete");
+  });
+
+  it("drops a load that was pending when the state was reset", async () => {
+    let finish: (value: unknown) => void = () => undefined;
+    fetchShieldSetupState.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const stale = loadShieldSetupState("org-a");
+    resetShieldSetupState();
+    let finishFresh: (value: unknown) => void = () => undefined;
+    fetchShieldSetupState.mockReturnValueOnce(new Promise((resolve) => { finishFresh = resolve; }));
+    const fresh = loadShieldSetupState("org-a");
+    expect(fresh).not.toBe(stale);
+    finish({ setupComplete: false, hasReceivedEvents: false });
+    await stale;
+    finishFresh({ setupComplete: true, hasReceivedEvents: true });
+    await fresh;
+    expect(shieldSetupStateFor("org-a")).toBe("complete");
+  });
+
+  it("tells subscribers when the state is reset", () => {
+    publishShieldSetupComplete("org-a", true);
+    const listener = vi.fn();
+    const unsubscribe = subscribeShieldSetupState(listener);
+    resetShieldSetupState();
+    unsubscribe();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(shieldSetupStateFor("org-a")).toBeNull();
   });
 });

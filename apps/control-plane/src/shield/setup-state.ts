@@ -6,20 +6,29 @@ export type ShieldSetupState = "loading" | "incomplete" | "complete" | "unknown"
 // Kept per workspace, so a late answer for one workspace never replaces
 // another workspace's state.
 const states = new Map<string, ShieldSetupState>();
-const versions = new Map<string, number>();
+// A load may publish only while its workspace's generation is unchanged.
+// Each generation is a fresh object, so one can never repeat after a reset.
+const generations = new Map<string, object>();
 const listeners = new Set<() => void>();
 const requests = new Map<string, Promise<void>>();
 
-function nextVersion(organizationId: string): number {
-  const v = (versions.get(organizationId) ?? 0) + 1;
-  versions.set(organizationId, v);
-  return v;
+function currentGeneration(organizationId: string): object {
+  let generation = generations.get(organizationId);
+  if (!generation) {
+    generation = {};
+    generations.set(organizationId, generation);
+  }
+  return generation;
+}
+
+function notify() {
+  for (const listener of listeners) listener();
 }
 
 function publish(organizationId: string, state: ShieldSetupState) {
-  nextVersion(organizationId);
+  generations.set(organizationId, {});
   states.set(organizationId, state);
-  for (const listener of listeners) listener();
+  notify();
 }
 
 export function shieldSetupStateFor(organizationId: string): ShieldSetupState | null {
@@ -28,8 +37,9 @@ export function shieldSetupStateFor(organizationId: string): ShieldSetupState | 
 
 export function resetShieldSetupState() {
   states.clear();
-  versions.clear();
+  generations.clear();
   requests.clear();
+  notify();
 }
 
 export function publishShieldSetupComplete(organizationId: string, complete: boolean) {
@@ -43,24 +53,27 @@ export function loadShieldSetupState(
   const pending = requests.get(organizationId);
   if (pending) return pending;
   if (options.retry) publish(organizationId, "loading");
-  const started = versions.get(organizationId) ?? 0;
-  const request = fetchShieldSetupState()
+  const started = currentGeneration(organizationId);
+  const isCurrent = () => generations.get(organizationId) === started;
+  const request: Promise<void> = fetchShieldSetupState()
     .then((res) => {
-      if ((versions.get(organizationId) ?? 0) === started) {
-        publishShieldSetupComplete(organizationId, Boolean(res.setupComplete));
-      }
+      if (isCurrent()) publishShieldSetupComplete(organizationId, Boolean(res.setupComplete));
     })
     .catch(() => {
-      if ((versions.get(organizationId) ?? 0) === started) publish(organizationId, "unknown");
+      if (isCurrent()) publish(organizationId, "unknown");
     })
-    .finally(() => requests.delete(organizationId));
+    .finally(() => {
+      if (requests.get(organizationId) === request) requests.delete(organizationId);
+    });
   requests.set(organizationId, request);
   return request;
 }
 
-function subscribe(listener: () => void) {
+export function subscribeShieldSetupState(listener: () => void) {
   listeners.add(listener);
-  return () => listeners.delete(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 export function useShieldSetupState(
@@ -69,7 +82,7 @@ export function useShieldSetupState(
 ): ShieldSetupState | null {
   const active = enabled && organizationId ? organizationId : null;
   const state = useSyncExternalStore(
-    subscribe,
+    subscribeShieldSetupState,
     () => (active ? shieldSetupStateFor(active) : null),
     () => null,
   );
