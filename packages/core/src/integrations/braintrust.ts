@@ -19,6 +19,7 @@ export const braintrustCredentialsSchema = z.object({
 export type BraintrustCredentials = z.infer<typeof braintrustCredentialsSchema>;
 
 const REQUIRED_BRAINTRUST_MCP_TOOLS = new Set(["sql_query"]);
+const MAX_TOOL_PAGES = 10;
 
 export function normalizeBraintrustApiUrl(input: string): string {
   const url = new URL(input);
@@ -150,8 +151,13 @@ export async function braintrustMcpOffersRequiredTools(
 ): Promise<boolean> {
   const names = new Set<string>();
   let cursor: string | undefined;
+  let pages = 0;
   do {
+    if (pages === MAX_TOOL_PAGES) {
+      throw new Error(`The Braintrust MCP server listed tools on more than ${MAX_TOOL_PAGES} pages`);
+    }
     const page = await listPage(cursor);
+    pages += 1;
     for (const tool of page.tools) names.add(tool.name);
     cursor = page.nextCursor;
   } while (cursor);

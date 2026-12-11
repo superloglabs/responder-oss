@@ -124,4 +124,10 @@ describe("Braintrust MCP check", () => {
       braintrustMcpOffersRequiredTools(async () => ({ tools: [{ name: "search_docs" }] })),
     ).resolves.toBe(false);
   });
+
+  it("stops after ten pages of tools", async () => {
+    const listPage = vi.fn(async () => ({ tools: [{ name: "search_docs" }], nextCursor: "again" }));
+    await expect(braintrustMcpOffersRequiredTools(listPage)).rejects.toThrow("more than 10 pages");
+    expect(listPage).toHaveBeenCalledTimes(10);
+  });
 });
