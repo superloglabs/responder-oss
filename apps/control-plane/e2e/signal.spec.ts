@@ -150,6 +150,7 @@ async function workspace(page: Page, options: { enabled?: boolean; signal?: Retu
       return route.fulfill({ json: signal.settings });
     }
     if (path === "/settings/pagerduty/test" && request.method() === "POST") {
+      if (signal.saveDelayMs) await new Promise((resolve) => setTimeout(resolve, signal.saveDelayMs));
       return route.fulfill({ json: { sent: true } });
     }
     if (path === "/billing") {
@@ -838,8 +839,14 @@ test("connects PagerDuty with an integration key, sends a test page, and removes
   expect(signal.writes.at(-1)).toEqual({ method: "PUT", path: "/settings/pagerduty", body: { routingKey: "0123456789abcdef0123456789abcdef" } });
   await expect(key).toHaveCount(0);
 
+  signal.saveDelayMs = 500;
   await page.getByRole("button", { name: "Send test page" }).click();
+  // The key cannot change while its test page is on the way.
+  await expect(page.getByRole("button", { name: "Replace key" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Remove" })).toBeDisabled();
   await expect(page.getByRole("status").filter({ hasText: "Test page sent" })).toBeVisible();
+  signal.saveDelayMs = 0;
+  await expect(page.getByRole("button", { name: "Replace key" })).toBeEnabled();
   expect(signal.writes.at(-1)).toEqual({ method: "POST", path: "/settings/pagerduty/test", body: null });
 
   await page.getByRole("button", { name: "Replace key" }).click();

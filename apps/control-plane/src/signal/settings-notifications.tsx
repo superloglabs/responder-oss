@@ -272,13 +272,17 @@ function PagerDutyKey({ value, onSaved }: { value: SignalPagerDuty; onSaved: (se
     secretName="key"
     label="Page on SEV-1"
     connectedDescription={connectedDescription}
-    connectedActions={<Button disabled={test?.state === "sending"} loading={test?.state === "sending"} onClick={() => void sendTest()}>Send test page</Button>}
+    // A test page and a change of key wait for each other, so a test result
+    // is never shown for a key that has been replaced.
+    locked={test?.state === "sending"}
+    connectedActions={(busy) => <Button disabled={busy || test?.state === "sending"} loading={test?.state === "sending"}
+      onClick={() => void sendTest()}>Send test page</Button>}
     description="Page your on-call team for every SEV-1 finding."
     instructions={<ol className="signalInstructions" aria-label="Steps to connect PagerDuty">
       <li>In PagerDuty, open Services › Service Directory and choose the service your on-call team is paged on.</li>
       <li>
         <span>On its Integrations tab, click Add another integration, choose Events API V2, then click Add. This needs the
-          Manager, Admin, or Account Owner role. <a href="https://docs.pagerduty.com/incident-management/services/services-and-integrations"
+          Admin, Global Admin, or Account Owner role, or Manager on the service's team. <a href="https://docs.pagerduty.com/incident-management/services/services-and-integrations"
           target="_blank" rel="noreferrer">PagerDuty's guide</a></span>
       </li>
       <li>Copy the Integration Key shown next to the new integration and paste it below.</li>
@@ -292,16 +296,19 @@ function PagerDutyKey({ value, onSaved }: { value: SignalPagerDuty; onSaved: (se
 // A webhook URL or key. It is a secret, so once saved it can only be
 // removed or replaced, not shown.
 function WebhookRow({
-  connected, onSaved, save, label, connectedDescription, connectedActions, description, instructions, inputLabel, placeholder, note,
-  connectLabel, secretName = "URL",
+  connected, onSaved, save, label, connectedDescription, connectedActions, locked = false, description, instructions, inputLabel,
+  placeholder, note, connectLabel, secretName = "URL",
 }: {
   connected: boolean;
   onSaved: (settings: SignalSettings) => void;
   save: (secret: string | null) => Promise<SignalSettings>;
   label: string;
   connectedDescription: ReactNode;
-  // Buttons shown before Replace and Remove while connected.
-  connectedActions?: ReactNode;
+  // Buttons shown before Replace and Remove while connected, told whether
+  // a save is running.
+  connectedActions?: (busy: boolean) => ReactNode;
+  // Keeps Replace and Remove disabled, while another action runs.
+  locked?: boolean;
   description: string;
   // Steps to get the secret, shown above the field.
   instructions?: ReactNode;
@@ -340,9 +347,9 @@ function WebhookRow({
     return <SettingsRow label={label}
       description={error ? <span className="signalError" role="alert">{error}</span> : connectedDescription}>
       <span className="signalReplicasActions">
-        {connectedActions}
-        <Button disabled={busy} onClick={() => setReplacing(true)}>Replace {secretName}</Button>
-        <Button disabled={busy} loading={busy} onClick={() => void submit(null)}>Remove</Button>
+        {connectedActions?.(busy)}
+        <Button disabled={busy || locked} onClick={() => setReplacing(true)}>Replace {secretName}</Button>
+        <Button disabled={busy || locked} loading={busy} onClick={() => void submit(null)}>Remove</Button>
       </span>
     </SettingsRow>;
   }
