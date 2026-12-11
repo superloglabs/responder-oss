@@ -109,3 +109,29 @@ export async function isPendingInvitationFor(
     .limit(1);
   return rows.length > 0;
 }
+
+// Members plus invitations that can still be accepted. Plans are offered
+// for this many people.
+export async function countWorkspacePeople(
+  organizationId: string,
+  now = new Date(),
+): Promise<number> {
+  const db = getDatabase();
+  const [members, invitations] = await Promise.all([
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(member)
+      .where(eq(member.organizationId, organizationId)),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(invitation)
+      .where(
+        and(
+          eq(invitation.organizationId, organizationId),
+          eq(invitation.status, "pending"),
+          gt(invitation.expiresAt, now),
+        ),
+      ),
+  ]);
+  return (members[0]?.count ?? 0) + (invitations[0]?.count ?? 0);
+}

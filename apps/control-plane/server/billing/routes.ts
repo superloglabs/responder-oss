@@ -1,4 +1,5 @@
 import {
+  automationPlanIncludesTeammates,
   cancelAutomationPlan,
   changeAutomationPlan,
   resumeAutomationPlan,
@@ -19,6 +20,8 @@ import {
 } from "../../../../packages/core/src/db/usage-history.js";
 import { sandboxTimeIsBilled } from "../../../../packages/core/src/billing/usage-charges.js";
 import { organizationHasCapability } from "../../../../packages/core/src/db/organization-capabilities.js";
+import { countWorkspacePeople } from "../../../../packages/core/src/db/organizations.js";
+import { needsTeamPlans, plansForWorkspace } from "../../../../packages/core/src/billing/team-plans.js";
 import { Hono } from "hono";
 import { invitationsNeedTeamPlan, workspaceSeats } from "./invitations.js";
 import { createRateLimiter } from "../rate-limit.js";
@@ -54,9 +57,10 @@ function customerData(user: { email: string; name: string }) {
 
 async function loadBillingSummary(tenant: ActiveTenant) {
   const data = customerData(tenant.user);
-  const [usageBased, automationsEnabled] = await Promise.all([
+  const [usageBased, automationsEnabled, people] = await Promise.all([
     organizationUsesUsageBilling(tenant.organizationId),
     organizationHasCapability(tenant.organizationId, "automations"),
+    countWorkspacePeople(tenant.organizationId),
   ]);
   const [summary, automations] = await Promise.all([
     getBillingSummary(tenant.organizationId, data),
@@ -83,6 +87,7 @@ async function loadBillingSummary(tenant: ActiveTenant) {
     ...summary,
     automations: automations && {
       ...automations,
+      plans: plansForWorkspace(automations.plans, people, automations.paid ? automations.planId : null),
       breakdown: breakdown && {
         inference: breakdown.inferenceMicros / 1_000_000,
         sandbox: breakdown.sandboxMicros / 1_000_000,
@@ -246,6 +251,13 @@ export const billingRoutes = new Hono<{ Variables: { tenant: ActiveTenant } }>()
     const planId = body?.planId;
     if (planId !== "free" && planId !== "resume" && !isAutomationPaidPlanId(planId)) {
       return context.json({ error: "Unknown automation plan" }, 400);
+    }
+    if (
+      isAutomationPaidPlanId(planId) &&
+      !automationPlanIncludesTeammates(planId) &&
+      needsTeamPlans(await countWorkspacePeople(tenant.organizationId))
+    ) {
+      return context.json({ error: "This workspace has teammates, so it needs a plan that includes them." }, 400);
     }
 
     try {
