@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findingsDestinationChosen, findingsDestinationText, settingsBody, withSettingsDefaults } from "./model";
+import { findingsDestinationChosen, findingsDestinationText, settingsBody, withSettingsDefaults, type SignalSettings, type SignalSeverity } from "./model";
 import { capOptions, maxSkippedServices, skippedServiceError } from "./settings-model";
 
 describe("Signal settings", () => {
@@ -28,13 +28,22 @@ describe("Signal settings", () => {
     const settings = withSettingsDefaults({ enabled: true, setupComplete: true, slack: null, repositoryIds: ["r"] });
     expect(settings).toMatchObject({
       minimumSeverity: "SEV-3", dailyInvestigationCap: null, dismissalCooldownHours: 24, skippedServices: [], notes: "",
-      slackScan: { enabled: false, channels: [] }, retentionDays: null, replicas: { connected: false }, discord: { connected: false }, pagerduty: { connected: false, error: null }, email: false, jira: null,
+      slackScan: { enabled: false, channels: [] }, retentionDays: null, replicas: { connected: false }, discord: { connected: false }, pagerduty: { connected: false, severities: ["SEV-1"], error: null }, email: false, jira: null,
       codingAgents: { agents: ["claude", "codex"], claudeSurface: "terminal" },
       limits: { dailyInvestigationCap: 50 },
     });
     expect(Object.keys(settingsBody(settings)).sort()).toEqual([
-      "codingAgents", "dailyInvestigationCap", "dismissalCooldownHours", "email", "enabled", "jira", "minimumSeverity", "notes", "repositoryIds", "retentionDays", "skippedServices", "slack", "slackScan",
+      "codingAgents", "dailyInvestigationCap", "dismissalCooldownHours", "email", "enabled", "jira", "minimumSeverity", "notes", "pagerdutySeverities", "repositoryIds", "retentionDays", "skippedServices", "slack", "slackScan",
     ]);
+  });
+
+  it("pages SEV-1 only when an older server sends no PagerDuty severities, and saves them in order", () => {
+    const legacy = withSettingsDefaults({
+      enabled: true, slack: null, repositoryIds: [], pagerduty: { connected: true, error: null } as unknown as SignalSettings["pagerduty"],
+    });
+    expect(legacy.pagerduty).toEqual({ connected: true, error: null, severities: ["SEV-1"] });
+    const shuffled = { ...legacy, pagerduty: { ...legacy.pagerduty, severities: ["SEV-3", "SEV-1", "SEV-3"] as SignalSeverity[] } };
+    expect(settingsBody(shuffled).pagerdutySeverities).toEqual(["SEV-1", "SEV-3"]);
   });
 
   it("lets findings go to a Slack channel, a Discord webhook, email, or more than one", () => {

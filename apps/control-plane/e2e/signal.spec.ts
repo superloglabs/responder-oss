@@ -40,7 +40,7 @@ function fakeSignal(count = 30, options: { setUp?: boolean } = {}) {
       retentionDays: null as 30 | 60 | 90 | 365 | null,
       codingAgents: { agents: ["claude", "codex"], claudeSurface: "terminal" } as { agents: string[]; claudeSurface: string },
       replicas: { connected: false },
-      pagerduty: { connected: false, error: null as null | { message: string; since: string } },
+      pagerduty: { connected: false, severities: ["SEV-1"] as string[], error: null as null | { message: string; since: string } },
       limits: { dailyInvestigationCap: 50 },
     },
     // The next test message fails with this error, like Slack refusing it.
@@ -123,7 +123,9 @@ async function workspace(page: Page, options: { enabled?: boolean; signal?: Retu
           return route.fulfill({ status: 400, json: { error } });
         }
         if (body!.enabled && !body!.slack) return route.fulfill({ status: 400, json: { error: "Choose a Slack channel before turning Signal on." } });
-        Object.assign(signal.settings, body);
+        const { pagerdutySeverities, ...rest } = body as Record<string, unknown>;
+        Object.assign(signal.settings, rest);
+        if (Array.isArray(pagerdutySeverities)) signal.settings.pagerduty.severities = pagerdutySeverities as string[];
         if (signal.settings.enabled) signal.settings.setupComplete = true;
       }
       return route.fulfill({ json: signal.settings });
@@ -146,7 +148,7 @@ async function workspace(page: Page, options: { enabled?: boolean; signal?: Retu
       if (routingKey !== null && !/^[A-Za-z0-9]{32}$/u.test(routingKey.trim())) {
         return route.fulfill({ status: 400, json: { error: "Paste the 32-character integration key of an Events API v2 integration on your PagerDuty service.", code: "invalid_key" } });
       }
-      signal.settings.pagerduty = { connected: routingKey !== null, error: null };
+      signal.settings.pagerduty = { ...signal.settings.pagerduty, connected: routingKey !== null, error: null };
       return route.fulfill({ json: signal.settings });
     }
     if (path === "/settings/pagerduty/test" && request.method() === "POST") {
@@ -834,10 +836,14 @@ test("connects PagerDuty with an integration key, sends a test page, and removes
 
   await key.fill("0123456789abcdef0123456789abcdef");
   await page.getByRole("button", { name: "Connect PagerDuty" }).click();
-  await expect(page.getByText("Every SEV-1 finding Signal posts pages your PagerDuty service.")).toBeVisible();
+  await expect(page.getByText("Findings Signal posts page your PagerDuty service.")).toBeVisible();
   await expect(steps).toHaveCount(0);
   expect(signal.writes.at(-1)).toEqual({ method: "PUT", path: "/settings/pagerduty", body: { routingKey: "0123456789abcdef0123456789abcdef" } });
   await expect(key).toHaveCount(0);
+  // A new key pages SEV-1 findings until more are checked.
+  await expect(page.getByRole("checkbox", { name: /SEV-1/u })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: /SEV-2/u })).not.toBeChecked();
+  await expect(page.getByRole("checkbox", { name: /SEV-3/u })).not.toBeChecked();
 
   signal.saveDelayMs = 500;
   await page.getByRole("button", { name: "Send test page" }).click();
@@ -856,10 +862,31 @@ test("connects PagerDuty with an integration key, sends a test page, and removes
   expect(signal.writes.at(-1)).toEqual({ method: "PUT", path: "/settings/pagerduty", body: { routingKey: null } });
 });
 
+test("chooses the severities that page PagerDuty", async ({ page }) => {
+  const signal = fakeSignal();
+  signal.settings.slack = { integrationAccountId: "slack-account", channelId: "C02" };
+  await workspace(page, { signal });
+  await page.goto("/signal/setup/notifications");
+  // The choice shows once a key is saved.
+  await expect(page.getByRole("checkbox", { name: /SEV-1/u })).toHaveCount(0);
+  signal.settings.pagerduty = { connected: true, severities: ["SEV-1"], error: null };
+  await page.reload();
+  await expect(page.getByRole("checkbox", { name: /SEV-1/u })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: /SEV-2/u })).not.toBeChecked();
+  await expect(page.getByRole("checkbox", { name: /SEV-3/u })).not.toBeChecked();
+  await page.getByRole("checkbox", { name: /SEV-2/u }).check();
+  await expect.poll(() => signal.settings.pagerduty.severities).toEqual(["SEV-1", "SEV-2"]);
+  expect(signal.writes.at(-1)).toMatchObject({ method: "PUT", path: "/settings", body: { pagerdutySeverities: ["SEV-1", "SEV-2"] } });
+  await page.getByRole("checkbox", { name: /SEV-1/u }).uncheck();
+  await page.getByRole("checkbox", { name: /SEV-2/u }).uncheck();
+  await expect(page.getByText("Nothing pages PagerDuty while no severity is checked.")).toBeVisible();
+  await expect.poll(() => signal.settings.pagerduty.severities).toEqual([]);
+});
+
 test("shows why PagerDuty refused the last page", async ({ page }) => {
   const signal = fakeSignal();
   signal.settings.slack = { integrationAccountId: "slack-account", channelId: "C02" };
-  signal.settings.pagerduty = { connected: true, error: { message: "Invalid routing key", since: "2026-12-10T09:00:00Z" } };
+  signal.settings.pagerduty = { connected: true, severities: ["SEV-1"], error: { message: "Invalid routing key", since: "2026-12-10T09:00:00Z" } };
   await workspace(page, { signal });
   await page.goto("/signal/setup/notifications");
   await expect(page.getByRole("alert")).toContainText("PagerDuty refused the last page on Dec 10: Invalid routing key. Replace the key to page again.");
