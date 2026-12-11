@@ -109,3 +109,26 @@ export async function isPendingInvitationFor(
     .limit(1);
   return rows.length > 0;
 }
+
+// Members plus invitations that can still be accepted, read in one
+// statement so an invitation being accepted is not counted twice or missed.
+// Plans are offered for this many people.
+export async function countWorkspacePeople(
+  organizationId: string,
+  now = new Date(),
+): Promise<number> {
+  const rows = await getDatabase()
+    .select({
+      count: sql<number>`(
+        (select count(*) from ${member} where ${eq(member.organizationId, organizationId)}) +
+        (select count(*) from ${invitation} where ${and(
+          eq(invitation.organizationId, organizationId),
+          eq(invitation.status, "pending"),
+          gt(invitation.expiresAt, now),
+        )})
+      )::int`,
+    })
+    .from(organization)
+    .where(eq(organization.id, organizationId));
+  return rows[0]?.count ?? 0;
+}

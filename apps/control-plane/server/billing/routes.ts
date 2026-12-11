@@ -1,4 +1,5 @@
 import {
+  automationPlanIncludesTeammates,
   cancelAutomationPlan,
   changeAutomationPlan,
   resumeAutomationPlan,
@@ -19,6 +20,8 @@ import {
 } from "../../../../packages/core/src/db/usage-history.js";
 import { sandboxTimeIsBilled } from "../../../../packages/core/src/billing/usage-charges.js";
 import { organizationHasCapability } from "../../../../packages/core/src/db/organization-capabilities.js";
+import { countWorkspacePeople } from "../../../../packages/core/src/db/organizations.js";
+import { needsTeamPlans, plansForWorkspace } from "../../../../packages/core/src/billing/team-plans.js";
 import { Hono } from "hono";
 import { invitationsNeedTeamPlan, workspaceSeats } from "./invitations.js";
 import { createRateLimiter } from "../rate-limit.js";
@@ -71,18 +74,27 @@ async function loadBillingSummary(tenant: ActiveTenant) {
           })
         : null,
   ]);
-  // The page still shows the allowance if the breakdown cannot load.
-  const breakdown = automations
-    ? await getUsageBreakdown(tenant.organizationId, usagePeriodStart(automations))
-      .catch((error: unknown) => {
-        console.error("Unable to load usage breakdown", error);
-        return null;
-      })
-    : null;
+  // The page still shows the allowance if the breakdown cannot load, and
+  // every plan if people cannot be counted. Changing the plan checks again.
+  const [breakdown, people] = automations
+    ? await Promise.all([
+      getUsageBreakdown(tenant.organizationId, usagePeriodStart(automations))
+        .catch((error: unknown) => {
+          console.error("Unable to load usage breakdown", error);
+          return null;
+        }),
+      countWorkspacePeople(tenant.organizationId)
+        .catch((error: unknown) => {
+          console.error("Unable to count workspace people", error);
+          return 1;
+        }),
+    ])
+    : [null, 1];
   return {
     ...summary,
     automations: automations && {
       ...automations,
+      plans: plansForWorkspace(automations.plans, people, automations.paid ? automations.planId : null),
       breakdown: breakdown && {
         inference: breakdown.inferenceMicros / 1_000_000,
         sandbox: breakdown.sandboxMicros / 1_000_000,
@@ -246,6 +258,13 @@ export const billingRoutes = new Hono<{ Variables: { tenant: ActiveTenant } }>()
     const planId = body?.planId;
     if (planId !== "free" && planId !== "resume" && !isAutomationPaidPlanId(planId)) {
       return context.json({ error: "Unknown automation plan" }, 400);
+    }
+    if (
+      isAutomationPaidPlanId(planId) &&
+      !automationPlanIncludesTeammates(planId) &&
+      needsTeamPlans(await countWorkspacePeople(tenant.organizationId))
+    ) {
+      return context.json({ error: "This workspace has teammates, so it needs a plan that includes them." }, 400);
     }
 
     try {
