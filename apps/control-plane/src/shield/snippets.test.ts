@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { formatCompactNumber } from "./shield-api";
 import { buildShieldAgentPrompt, buildShieldSnippet } from "./snippets";
 
 describe("buildShieldSnippet", () => {
@@ -24,7 +25,7 @@ describe("buildShieldSnippet", () => {
     const nextjs = buildShieldSnippet("nextjs", {
       ingestEndpoint: "https://superlog.sh/api/shield/v1",
     });
-    expect(nextjs.fileLabel).toBe("app/api/[...route]/route.ts");
+    expect(nextjs.fileLabel).toBe("app/api/users/route.ts");
     expect(nextjs.code).toContain("const protect = shield({ key: process.env.SHIELD_KEY });");
 
     const http = buildShieldSnippet("http", {
@@ -55,5 +56,12 @@ describe("buildShieldSnippet", () => {
     });
     expect(prompt).toContain("SHIELD_KEY=shk_live_abc");
     expect(prompt).toContain("https://us.superlog.sh/api/shield/v1");
+  });
+
+  it("formats compact numbers cleanly across the 1k/1M rounding boundary", () => {
+    expect(formatCompactNumber(999)).toBe("999");
+    expect(formatCompactNumber(999_949)).toBe("999.9k");
+    expect(formatCompactNumber(999_950)).toBe("1M");
+    expect(formatCompactNumber(1_000_000)).toBe("1M");
   });
 });
