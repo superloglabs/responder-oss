@@ -178,6 +178,7 @@ export const contextIntegrationProviders = [
   "clickstack",
   "upstash",
   "langfuse",
+  "braintrust",
   "supabase",
   "vercel",
   "custom_mcp",

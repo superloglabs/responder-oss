@@ -113,6 +113,24 @@ describe("sandbox agent configuration", () => {
     });
   });
 
+  it("identifies Braintrust connection failures", () => {
+    expect(
+      contextServerConnectFailureEvent({
+        braintrustConnections: [{ accountId: "account-braintrust" }],
+        customMcpConnections: [],
+        error: "HTTP 503: Service Unavailable",
+        investigationId: "investigation-123",
+        serverName: "braintrust-account-braintrust",
+      }),
+    ).toEqual({
+      accountId: "account-braintrust",
+      error: "HTTP 503: Service Unavailable",
+      event: "context_server_connect_failed",
+      investigationId: "investigation-123",
+      server: "braintrust-account-braintrust",
+    });
+  });
+
   it("identifies Supabase connection failures", () => {
     expect(
       contextServerConnectFailureEvent({
@@ -712,6 +730,22 @@ describe("sandbox agent configuration", () => {
     expect(instructions).toContain("connected read-only Langfuse tools");
     expect(instructions).toContain("Example / Production");
     expect(instructions).toContain("Never create or modify Langfuse");
+    expect(instructions).not.toContain("No observability data source is connected");
+  });
+
+  it("keeps Braintrust organization context read-only", () => {
+    const instructions = investigationInstructions({
+      agentPrompt: "Inspect the reported failure.",
+      braintrustOrganizationNames: ["Example"],
+      clickStackConnected: false,
+      datadogConnected: false,
+      repositories: [],
+      sentryConnected: false,
+    });
+
+    expect(instructions).toContain("connected read-only Braintrust tools");
+    expect(instructions).toContain("Connected Braintrust organizations: Example.");
+    expect(instructions).toContain("Never create or modify Braintrust");
     expect(instructions).not.toContain("No observability data source is connected");
   });
 

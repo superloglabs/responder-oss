@@ -56,6 +56,7 @@ import {
 } from "../integrations/linear.js";
 import { parseUpstashCredentials } from "../integrations/upstash.js";
 import { parseHoneycombCredentials } from "../integrations/honeycomb.js";
+import { parseBraintrustCredentials } from "../integrations/braintrust.js";
 import { parseLangfuseCredentials } from "../integrations/langfuse.js";
 import { requestSentryTokenRefresh } from "../integrations/sentry-authorization.js";
 import { vercelCredentialsSchema } from "../integrations/vercel.js";
@@ -1430,6 +1431,15 @@ export interface RuntimeLangfuseConnection {
   projectId: string;
   publicKey: string;
   secretKey: string;
+}
+
+export interface RuntimeBraintrustConnection {
+  accountId: string;
+  apiKey: string;
+  apiUrl: string;
+  displayName: string;
+  orgId: string;
+  orgName: string;
 }
 
 export interface RuntimeSupabaseConnection {
@@ -3203,6 +3213,47 @@ export async function getRuntimeLangfuseConnections(
       projectId: credentials.projectId,
       publicKey: credentials.publicKey,
       secretKey: credentials.secretKey,
+    });
+  }
+  return connections;
+}
+
+export async function getRuntimeBraintrustConnections(
+  scope: ContextScope,
+): Promise<RuntimeBraintrustConnection[]> {
+  const config = await contextConfig(scope);
+  if (!config?.contextAccountIds.length) return [];
+
+  const accountRows = await getDatabase()
+    .select({
+      id: integrationAccounts.id,
+      displayName: integrationAccounts.displayName,
+      encryptedCredentials: integrationAccounts.encryptedCredentials,
+    })
+    .from(integrationAccounts)
+    .where(
+      and(
+        eq(integrationAccounts.organizationId, config.organizationId),
+        eq(integrationAccounts.provider, "braintrust"),
+        eq(integrationAccounts.status, "connected"),
+        inArray(integrationAccounts.id, config.contextAccountIds),
+      ),
+    );
+  const accountsById = new Map(accountRows.map((account) => [account.id, account]));
+  const connections: RuntimeBraintrustConnection[] = [];
+  for (const accountId of config.contextAccountIds) {
+    const account = accountsById.get(accountId);
+    if (!account?.encryptedCredentials) continue;
+    const credentials = parseBraintrustCredentials(
+      decryptCredentials<Record<string, unknown>>(account.encryptedCredentials),
+    );
+    connections.push({
+      accountId: account.id,
+      apiKey: credentials.apiKey,
+      apiUrl: credentials.apiUrl,
+      displayName: account.displayName,
+      orgId: credentials.orgId,
+      orgName: credentials.orgName,
     });
   }
   return connections;

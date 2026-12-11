@@ -14,6 +14,7 @@ vi.mock("@responder/core/db/investigations", () => {
     getRuntimeGcpConnections: empty,
     getRuntimeGrafanaConnections: empty,
     getRuntimeHoneycombConnections: empty,
+    getRuntimeBraintrustConnections: empty,
     getRuntimeLangfuseConnections: empty,
     getRuntimeLinearConnection: none,
     getRuntimePostHogConnections: empty,

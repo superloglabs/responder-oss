@@ -21,6 +21,7 @@ import {
   getRuntimeRailwayConnections,
   getRuntimeClickStackConnection,
   getRuntimeLinearConnection,
+  getRuntimeBraintrustConnections,
   getRuntimeLangfuseConnections,
   getRuntimeSlackConnection,
   getRuntimeSentryConnection,
@@ -68,6 +69,7 @@ import { cloudflareAccountList } from "@responder/core/integrations/cloudflare";
 import { createCustomMcpServer, createLinearMcpServer } from "./custom-mcp.js";
 import { RecoverableMcpServer } from "./recoverable-mcp.js";
 import { createClickStackMcpServer } from "./clickstack.js";
+import { createBraintrustMcpServer } from "./braintrust.js";
 import { createLangfuseMcpServer } from "./langfuse.js";
 import { createSearchExistingIssuesTool } from "./issue-search.js";
 import {
@@ -231,6 +233,7 @@ export function contextServerConnectFailureEvent(input: {
   grafanaConnections?: ReadonlyArray<{ accountId: string }>;
   cloudflareConnections?: ReadonlyArray<{ accountId: string }>;
   langfuseConnections?: ReadonlyArray<{ accountId: string }>;
+  braintrustConnections?: ReadonlyArray<{ accountId: string }>;
   supabaseConnections?: ReadonlyArray<{ accountId: string }>;
   /** Already redacted with {@link redactSecrets}. */
   error: string;
@@ -272,6 +275,11 @@ export function contextServerConnectFailureEvent(input: {
             ? input.langfuseConnections?.find(
                 (connection) =>
                   input.serverName === `langfuse-${connection.accountId}`,
+              )?.accountId
+          : input.serverName.startsWith("braintrust-")
+            ? input.braintrustConnections?.find(
+                (connection) =>
+                  input.serverName === `braintrust-${connection.accountId}`,
               )?.accountId
             : input.serverName.startsWith("supabase-")
               ? input.supabaseConnections?.find(
@@ -434,6 +442,7 @@ export function investigationInstructions(input: {
   unavailableConnectionMessages?: string[];
   linearConnected?: boolean;
   langfuseProjectNames?: string[];
+  braintrustOrganizationNames?: string[];
   supabaseConnections?: Array<{
     accessMode: "logs" | "read_only" | "read_write";
     displayName: string;
@@ -473,6 +482,7 @@ export function investigationInstructions(input: {
   const railwayWorkspaceNames = input.railwayWorkspaceNames ?? [];
   const gcpProjectNames = input.gcpProjectNames ?? [];
   const langfuseProjectNames = input.langfuseProjectNames ?? [];
+  const braintrustOrganizationNames = input.braintrustOrganizationNames ?? [];
   const supabaseConnections = input.supabaseConnections ?? [];
   const slackChannels = input.slackChannels ?? [];
   const workspaceSecrets = input.workspaceSecrets ?? [];
@@ -494,6 +504,7 @@ export function investigationInstructions(input: {
     input.clickStackConnected ||
     input.upstashConnected ||
     langfuseProjectNames.length > 0 ||
+    braintrustOrganizationNames.length > 0 ||
     supabaseConnections.length > 0 ||
     vercelAccountIds.length > 0 ||
     awsAccountNames.length > 0 ||
@@ -565,6 +576,9 @@ export function investigationInstructions(input: {
       : null,
     langfuseProjectNames.length > 0
       ? prompt("langfuse", { value1: langfuseProjectNames.join(", ") })
+      : null,
+    braintrustOrganizationNames.length > 0
+      ? prompt("braintrust", { value1: braintrustOrganizationNames.join(", ") })
       : null,
     supabaseConnections.length > 0
       ? [
@@ -823,6 +837,7 @@ export async function runInvestigationAgent(
     slackConnection,
     upstashConnection,
     langfuseConnections,
+    braintrustConnections,
     supabaseConnections,
     workspaceSecrets,
     workspaceMemories,
@@ -853,6 +868,7 @@ export async function runInvestigationAgent(
     getRuntimeSlackConnection(job.config.id),
     getRuntimeUpstashConnection(job.config.id),
     getRuntimeLangfuseConnections(job.config.id),
+    getRuntimeBraintrustConnections(job.config.id),
     getRuntimeSupabaseConnections(job.config.id, contextLoadOptions),
     getRuntimeWorkspaceSecrets(job.config.id),
     getRuntimeWorkspaceMemories(job.config.organizationId),
@@ -903,6 +919,7 @@ export async function runInvestigationAgent(
     ? createUpstashCliTools(upstashConnection)
     : [];
   const langfuseServers = langfuseConnections.map(createLangfuseMcpServer);
+  const braintrustServers = braintrustConnections.map(createBraintrustMcpServer);
   const effectiveSupabaseConnections = scanMode
     ? supabaseConnections.map((connection) =>
         connection.accessMode === "read_write"
@@ -935,6 +952,7 @@ export async function runInvestigationAgent(
     slackConnection,
     upstashConnection,
     ...langfuseConnections,
+    ...braintrustConnections,
     ...supabaseConnections,
   ]);
   // Provider errors reach both the agent and the logs in full, minus the
@@ -953,6 +971,7 @@ export async function runInvestigationAgent(
       error: describeConnectError(error),
       investigationId: job.investigationId,
       langfuseConnections,
+      braintrustConnections,
       serverName,
       supabaseConnections,
       upstashConnection,
@@ -970,6 +989,7 @@ export async function runInvestigationAgent(
     ...grafanaServers,
     ...cloudflareServers,
     ...langfuseServers,
+    ...braintrustServers,
     ...supabaseServers,
     ...awsServers,
     ...gcpServers,
@@ -1286,6 +1306,9 @@ export async function runInvestigationAgent(
       linearConnected: linearServer !== null,
       langfuseProjectNames: langfuseConnections.map(
         (connection) => connection.displayName,
+      ),
+      braintrustOrganizationNames: braintrustConnections.map(
+        (connection) => connection.orgName,
       ),
       supabaseConnections: effectiveSupabaseConnections.map((connection) => ({
         accessMode: connection.accessMode,

@@ -49,7 +49,7 @@ drains (see Telemetry sources). Either way Signal reads new errors as
 they arrive rather than only during an investigation.
 
 **Disconnect** calls `DELETE /api/integrations/<provider>/accounts/<id>`, where
-`<provider>` is `aws`, `axiom`, `datadog`, `gcp`, `grafana`, `langfuse`, `linear`, `posthog`,
+`<provider>` is `aws`, `axiom`, `braintrust`, `datadog`, `gcp`, `grafana`, `langfuse`, `linear`, `posthog`,
 `railway`, `render`, `sentry`, or `vercel`. It deletes the stored credentials but does not revoke access on the
 provider's side; each manage page says what to revoke there. A Vercel
 connection's drains are deleted and their ingest key revoked first; while
@@ -966,6 +966,39 @@ Signal setup lists Langfuse with the other telemetry sources. Its connect page
 takes the same deployment and project keys and returns to setup; its manage
 page shows the project and deployment, replaces the keys, or disconnects.
 Signal reads Langfuse with the read-only allowlist above.
+
+## Braintrust
+
+Connect Braintrust from Settings with an API key. Braintrust keys belong to a
+person and carry that person's permissions; create one scoped to the
+organization the agent should read. Responder signs the key in at
+`https://www.braintrust.dev/api/apikey/login`, which names the organizations it
+reaches and the API URL of each one's data plane, so US, EU, and self-hosted
+data planes need no setting. A key that reaches several organizations needs
+the organization's name. Each connection is one organization, and an agent may
+select more than one. No deployment-level Braintrust environment variables are
+required.
+
+Before encrypting the key with the organization's ID, name, and API URL,
+Responder checks that the data plane's MCP server (`<API URL>/mcp`) offers
+`sql_query`.
+
+During an investigation, the worker connects to that Streamable HTTP MCP
+endpoint with the key as a bearer token and exposes a fixed allowlist of tools
+that read: `sql_query`, `infer_schema`, `resolve_object`,
+`list_recent_objects`, `summarize_experiment`, `generate_permalink`,
+`search_docs`, `search_patterns`, `list_automations`,
+`list_monitoring_views`, `get_monitoring_view`, and `get_project_settings`.
+Tools that write prompts, datasets, evaluators, experiments, or automations,
+and new upstream tools, are unavailable. Responder redacts the key and
+credential-shaped fields from tool output, limits result sizes, and keeps the
+key outside the repository investigation sandbox. Braintrust caps `sql_query`
+at 1,000 rows.
+
+Signal setup lists Braintrust with the other telemetry sources. Its connect
+page takes the API key and, when needed, the organization name, and returns to
+setup; its manage page shows the organization and data plane, replaces the
+key, or disconnects. Signal reads Braintrust with the allowlist above.
 
 ## Supabase
 

@@ -133,6 +133,7 @@ export const integrationProvider = pgEnum("integration_provider", [
   "clickstack",
   "upstash",
   "langfuse",
+  "braintrust",
   "supabase",
   "vercel",
   "custom_mcp",

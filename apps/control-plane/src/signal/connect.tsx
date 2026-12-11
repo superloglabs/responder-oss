@@ -43,6 +43,7 @@ export function SignalConnect({ page, ...props }: PageProps & { page: ConnectPag
     case "datadog": return <DatadogConnect {...props} />;
     case "jira": return <JiraConnect {...props} />;
     case "langfuse": return <LangfuseConnect {...props} />;
+    case "braintrust": return <BraintrustConnect {...props} />;
     case "aws": return <AwsConnect {...props} />;
     case "gcp": return <GcpConnect {...props} />;
     case "render": return <RenderConnect {...props} />;
@@ -584,6 +585,59 @@ function LangfuseConnect({ integration, listPath, onBack }: PageProps) {
     </div>
     <Actions onBack={onBack}>
       <Button type="submit" variant="primary" loading={submitting} disabled={!integration?.connectUrl || !baseUrl || !publicKey.trim() || !secretKey.trim()}>Connect Langfuse</Button>
+    </Actions>
+  </form>;
+}
+
+// --- Braintrust ------------------------------------------------------------
+
+// What Signal does with Braintrust, shared by its connect and manage pages.
+export const braintrustSignalReads = "Signal reads your LLM logs, traces, scores, and experiments. It never changes anything in Braintrust.";
+
+function BraintrustConnect({ integration, listPath, onBack }: PageProps) {
+  const [apiKey, setApiKey] = useState("");
+  const [orgName, setOrgName] = useState("");
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  async function connect(event: FormEvent) {
+    event.preventDefault();
+    if (!integration?.connectUrl || submitting) return;
+    setError("");
+    setSubmitting(true);
+    try {
+      const body = await postJson(integration.connectUrl, {
+        apiKey,
+        ...(orgName.trim() ? { orgName: orgName.trim() } : {}),
+        returnTo: listPath,
+      }, "Unable to connect Braintrust");
+      if (typeof body.redirectUrl !== "string") throw new Error("Unable to connect Braintrust");
+      window.location.assign(body.redirectUrl);
+    } catch (failure) {
+      setError(errorMessage(failure, "Unable to connect Braintrust"));
+      setSubmitting(false);
+    }
+  }
+
+  return <form className="signalConnectForm" onSubmit={(event) => void connect(event)}>
+    <Intro provider="braintrust" title="Connect Braintrust">{braintrustSignalReads}</Intro>
+    <div className={`signalInput${error ? " signalInput--error" : ""}`}>
+      <label htmlFor="signal-braintrust-api-key">API key</label>
+      <ol className="signalInstructions">
+        <li>In Braintrust, open <strong>Settings → API keys</strong>.</li>
+        <li>Create a key for Signal, scoped to the organization it should read, and paste it below. Braintrust shows the key only once.</li>
+      </ol>
+      <input id="signal-braintrust-api-key" type="password" autoComplete="off" spellCheck={false} placeholder="sk-…" required value={apiKey} onChange={(e) => { setApiKey(e.target.value); setError(""); }} />
+      {error ? <p className="signalFieldError" role="alert"><IconAlertCircle size={14} />{error}</p>
+        : <p>Stored encrypted. Signal uses the key only to read.</p>}
+    </div>
+    <div className="signalInput">
+      <label htmlFor="signal-braintrust-org">Organization name</label>
+      <input id="signal-braintrust-org" autoComplete="off" spellCheck={false} value={orgName} onChange={(e) => { setOrgName(e.target.value); setError(""); }} />
+      <p>Only needed when the key reaches several organizations.</p>
+    </div>
+    <Actions onBack={onBack}>
+      <Button type="submit" variant="primary" loading={submitting} disabled={!integration?.connectUrl || !apiKey.trim()}>Connect Braintrust</Button>
     </Actions>
   </form>;
 }
