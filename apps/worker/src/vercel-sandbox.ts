@@ -71,11 +71,21 @@ export function createVercelSandboxClient(
   });
 }
 
-function isRetryableVercelError(error: unknown): boolean {
-  const status = typeof error === "object" && error !== null && "response" in error
+function vercelErrorStatus(error: unknown): unknown {
+  return typeof error === "object" && error !== null && "response" in error
     ? (error.response as { status?: unknown } | undefined)?.status
     : undefined;
+}
+
+function isRetryableVercelError(error: unknown): boolean {
+  const status = vercelErrorStatus(error);
   return typeof status !== "number" || status === 429 || status >= 500;
+}
+
+// Vercel deletes a paused turn's snapshot when it expires and answers a start
+// from it with 410 Gone. The next turn then starts in a fresh sandbox.
+export class PausedSandboxExpiredError extends Error {
+  override name = "PausedSandboxExpiredError";
 }
 
 const droppedConnectionCodes = new Set([
@@ -393,7 +403,14 @@ export async function resumeVercelSandbox(
   if (!resumedSameVercelSandbox(persistedState) || !state.snapshotId) {
     throw new Error("The paused sandbox has no snapshot");
   }
-  return startVercelSession(config, state, state.snapshotId);
+  try {
+    return await startVercelSession(config, state, state.snapshotId);
+  } catch (error) {
+    if (vercelErrorStatus(error) === 410) {
+      throw new PausedSandboxExpiredError("The paused sandbox's snapshot has expired", { cause: error });
+    }
+    throw error;
+  }
 }
 
 // A sandbox resumes from the snapshot its pause captured, under a new ID.
