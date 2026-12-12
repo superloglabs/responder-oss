@@ -339,6 +339,10 @@ const githubWebhookPaths = new Set([
   "/api/webhooks/github",
   "/api/webhooks/github/",
 ]);
+const shieldEventsPaths = new Set([
+  "/api/shield/v2/events",
+  "/api/shield/v2/events/",
+]);
 // Sentry names each middleware span after its function, so middleware here
 // and in mounted routers are named functions rather than arrows.
 instrumentedApp.use("*", rejectDotSegments());
@@ -351,7 +355,7 @@ instrumentedApp.use("*", function bodyLimitByPath(context, next) {
         ? telemetryIngestBodyLimit(context, next)
         : context.req.path.startsWith("/api/v1/source-maps/")
           ? sourceMapBodyLimit(context, next)
-          : context.req.path === "/api/shield/v2/events"
+          : shieldEventsPaths.has(context.req.path)
             ? shieldEventsBodyLimit(context, next)
             : apiBodyLimit(context, next);
 });
