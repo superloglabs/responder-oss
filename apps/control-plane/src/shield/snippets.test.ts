@@ -31,6 +31,10 @@ describe("buildShieldSnippet", () => {
     expect(nextjs.fileLabel).toBe("middleware.ts");
     expect(nextjs.code).toContain("export default shield.middleware({");
     expect(nextjs.code).toContain("actor: async (request) => {");
+    // Pages stay covered (probes hit them); Next's static assets do not.
+    expect(nextjs.code).toContain(
+      'export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"] };',
+    );
 
     const flask = buildShieldSnippet("flask", {
       ingestEndpoint: "https://superlog.sh/api/shield/v2",

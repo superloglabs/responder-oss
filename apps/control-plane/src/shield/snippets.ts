@@ -95,7 +95,10 @@ export default shield.middleware({
     const user = await getSessionUser(request);
     return user ? { email: user.email, attributes: { id: user.id } } : null;
   },
-});`,
+});
+
+// Every route except Next's static files and images.
+export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"] };`,
       };
     case "fastapi":
       return {
