@@ -170,7 +170,7 @@ describe("extension proxy", () => {
       fetch,
     }));
 
-    const eventsRes = await app.request("/api/shield/v1/events", {
+    const eventsRes = await app.request("/api/shield/v2/events", {
       method: "POST",
       body: JSON.stringify({ events: [] }),
       headers: {
@@ -180,7 +180,7 @@ describe("extension proxy", () => {
     });
     expect(eventsRes.status).toBe(200);
     const [eventsUrl, eventsInit] = fetch.mock.calls[0]!;
-    expect(String(eventsUrl)).toBe("http://shield.internal:3200/api/shield/v1/events");
+    expect(String(eventsUrl)).toBe("http://shield.internal:3200/api/shield/v2/events");
     const forwardedHeaders = eventsInit.headers as Headers;
     expect(forwardedHeaders.get("authorization")).toBe("Bearer shield-internal-token");
     expect(forwardedHeaders.get("x-shield-key")).toBe("shld_live_test123");
@@ -188,9 +188,9 @@ describe("extension proxy", () => {
 
     vi.useFakeTimers();
     try {
-      await app.request("/api/shield/v1/bans/stream?cursor=0");
+      await app.request("/api/shield/v2/bans/stream?cursor=0");
       const [streamUrl, streamInit] = fetch.mock.calls[1]!;
-      expect(String(streamUrl)).toBe("http://shield.internal:3200/api/shield/v1/bans/stream?cursor=0");
+      expect(String(streamUrl)).toBe("http://shield.internal:3200/api/shield/v2/bans/stream?cursor=0");
       expect(streamInit.signal).toBeDefined();
       await vi.advanceTimersByTimeAsync(60_000);
       expect(streamInit.signal.aborted).toBe(false);

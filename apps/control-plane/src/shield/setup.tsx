@@ -26,6 +26,7 @@ const PRIMARY_FRAMEWORKS: Array<{ label: string; value: ShieldFramework }> = [
   { label: "Express", value: "express" },
   { label: "Next.js", value: "nextjs" },
   { label: "FastAPI", value: "fastapi" },
+  { label: "Flask", value: "flask" },
 ];
 
 const BLOCK_DURATIONS = [
@@ -284,16 +285,6 @@ export function ShieldSetup() {
               ))}
             </div>
           </div>
-
-          <button
-            className="shieldSubtleLink"
-            onClick={() => setFramework(framework === "http" ? "hono" : "http")}
-            type="button"
-          >
-            {framework === "http"
-              ? "Back to framework SDKs"
-              : "Something else? Use the HTTP API."}
-          </button>
         </div>
 
         <div className="shieldInstallSteps">
@@ -326,11 +317,7 @@ export function ShieldSetup() {
             <div className="shieldStepCard__head">
               <div className="shieldStepCard__title">
                 <span className="shieldStepCard__num">{snippet.install ? "2" : "1"}</span>
-                <span>
-                  {framework === "http"
-                    ? "Send request batches from your server"
-                    : "Add the middleware before your routes"}
-                </span>
+                <span>Add the middleware before your routes</span>
               </div>
               <div style={{ alignItems: "center", display: "flex", gap: 12 }}>
                 <span className="shieldStepCard__meta">{snippet.fileLabel}</span>

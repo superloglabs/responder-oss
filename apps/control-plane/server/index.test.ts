@@ -5,6 +5,7 @@ import {
   authHandlerErrorMessage,
   logAuthCallback,
   MAX_REQUEST_BODY_BYTES,
+  MAX_SHIELD_EVENTS_BODY_BYTES,
   sessionCookieFingerprint,
 } from "./app.js";
 import {
@@ -255,6 +256,45 @@ describe("control-plane API", () => {
       }),
     );
   });
+
+  it.each(["/api/shield/v2/events", "/api/shield/v2/events/"])(
+    "accepts Shield event batches up to 5 MiB at %s",
+    async (path) => {
+      const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      // Streamed bodies carry no content-length, so the limit has to count bytes.
+      const streamOf = (size: number) =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            const chunk = new Uint8Array(64 * 1024).fill(0x20);
+            for (let sent = 0; sent < size; sent += chunk.length) {
+              controller.enqueue(chunk.subarray(0, Math.min(chunk.length, size - sent)));
+            }
+            controller.close();
+          },
+        });
+      const post = (size: number) =>
+        app.request(path, {
+          body: streamOf(size),
+          duplex: "half",
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        } as RequestInit);
+
+      const accepted = await post(MAX_REQUEST_BODY_BYTES * 2);
+      expect(accepted.status).not.toBe(413);
+
+      const rejected = await post(MAX_SHIELD_EVENTS_BODY_BYTES + 1);
+      expect(rejected.status).toBe(413);
+      expect(warning).toHaveBeenCalledWith(
+        JSON.stringify({
+          contentLength: null,
+          event: "request_body_too_large",
+          maxBytes: MAX_SHIELD_EVENTS_BODY_BYTES,
+          pathname: path,
+        }),
+      );
+    },
+  );
 
   it("routes the GitHub App setup callback to the integration flow", async () => {
     const response = await app.request(

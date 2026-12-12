@@ -114,6 +114,8 @@ export const MAX_WEBHOOK_REQUEST_BODY_BYTES = 25 * 1024 * 1024;
 export const MAX_SKILL_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
 // OTLP batches from applications, which may be uncompressed JSON.
 export const MAX_TELEMETRY_INGEST_BODY_BYTES = 8 * 1024 * 1024;
+// Shield SDK event batches: up to 500 captured requests, at most 5 MiB.
+export const MAX_SHIELD_EVENTS_BODY_BYTES = 5 * 1024 * 1024;
 // Source maps of large bundles run to tens of megabytes.
 export const MAX_SOURCE_MAP_BODY_BYTES = 64 * 1024 * 1024;
 
@@ -332,9 +334,14 @@ const githubWebhookBodyLimit = requestBodyLimit(
 const skillBodyLimit = requestBodyLimit(MAX_SKILL_REQUEST_BODY_BYTES);
 const telemetryIngestBodyLimit = requestBodyLimit(MAX_TELEMETRY_INGEST_BODY_BYTES);
 const sourceMapBodyLimit = requestBodyLimit(MAX_SOURCE_MAP_BODY_BYTES);
+const shieldEventsBodyLimit = requestBodyLimit(MAX_SHIELD_EVENTS_BODY_BYTES);
 const githubWebhookPaths = new Set([
   "/api/webhooks/github",
   "/api/webhooks/github/",
+]);
+const shieldEventsPaths = new Set([
+  "/api/shield/v2/events",
+  "/api/shield/v2/events/",
 ]);
 // Sentry names each middleware span after its function, so middleware here
 // and in mounted routers are named functions rather than arrows.
@@ -348,7 +355,9 @@ instrumentedApp.use("*", function bodyLimitByPath(context, next) {
         ? telemetryIngestBodyLimit(context, next)
         : context.req.path.startsWith("/api/v1/source-maps/")
           ? sourceMapBodyLimit(context, next)
-          : apiBodyLimit(context, next);
+          : shieldEventsPaths.has(context.req.path)
+            ? shieldEventsBodyLimit(context, next)
+            : apiBodyLimit(context, next);
 });
 if (Sentry.isInitialized()) {
   const sentryMiddleware = Sentry.sentry(instrumentedApp);
