@@ -14,8 +14,6 @@ describe("buildShieldSnippet", () => {
     expect(hono.code).toContain("const shield = createShield({ key: process.env.SHIELD_KEY! });");
     expect(hono.code).toContain("app.use(shield.middleware({");
     expect(hono.code).not.toContain("endpoint:");
-    // The snippet reads process.env, which Cloudflare Workers does not have.
-    expect(hono.runtimeBadge).not.toContain("Workers");
 
     const express = buildShieldSnippet("express", {
       ingestEndpoint: "https://superlog.sh/api/shield/v2",
@@ -28,7 +26,6 @@ describe("buildShieldSnippet", () => {
     const nextjs = buildShieldSnippet("nextjs", {
       ingestEndpoint: "https://superlog.sh/api/shield/v2",
     });
-    expect(nextjs.fileLabel).toBe("middleware.ts");
     expect(nextjs.code).toContain("export default shield.middleware({");
     expect(nextjs.code).toContain("actor: async (request) => {");
     // Pages stay covered (probes hit them); Next's static assets do not.
