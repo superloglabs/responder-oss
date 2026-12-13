@@ -382,6 +382,12 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
+}
+
+.shieldAgentPromptCard > .dsButton {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .shieldAgentPromptCard__copy p {
