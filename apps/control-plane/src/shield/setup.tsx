@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { IconCheck, IconCopy } from "@tabler/icons-react";
+import { fetchAgentOptions, type AgentOptions } from "../agents-api";
 import { authClient } from "../auth-client";
 import { Button } from "../design-system";
 import { useDocumentTitle } from "../use-document-title";
+import { ShieldAlertSettingsRows } from "./alert-settings";
+import { alertMention } from "./alerts";
 import { publishShieldSetupComplete } from "./setup-state";
 import {
   bootstrapShieldKey,
@@ -12,7 +15,9 @@ import {
   formatRelativeTime,
   simulateShieldProbe,
   updateShieldSettings,
+  type ShieldAlertMention,
   type ShieldSetupStateResponse,
+  type ShieldSlackChannel,
   type ShieldUiMode,
 } from "./shield-api";
 import {
@@ -36,23 +41,11 @@ const BLOCK_DURATIONS = [
   { label: "7 days", value: 604800 },
 ];
 
-function SlackMark() {
-  return (
-    <svg aria-hidden="true" height="22" viewBox="0 0 24 24" width="22">
-      <path d="M6 15a2 2 0 1 1-2-2h2v2Zm1 0a2 2 0 1 1 4 0v5a2 2 0 1 1-4 0v-5Z" fill="#E01E5A" />
-      <path d="M9 6a2 2 0 1 1 2-2v2H9Zm0 1a2 2 0 1 1 0 4H4a2 2 0 1 1 0-4h5Z" fill="#36C5F0" />
-      <path d="M18 9a2 2 0 1 1 2 2h-2V9Zm-1 0a2 2 0 1 1-4 0V4a2 2 0 1 1 4 0v5Z" fill="#2EB67D" />
-      <path d="M15 18a2 2 0 1 1-2 2v-2h2Zm0-1a2 2 0 1 1 0-4h5a2 2 0 1 1 0 4h-5Z" fill="#ECB22E" />
-    </svg>
-  );
-}
-
 export function ShieldSetup() {
   useDocumentTitle("Shield · Setup");
   const { step: stepParam } = useParams();
   const navigate = useNavigate();
   const session = authClient.useSession();
-  const activeOrg = authClient.useActiveOrganization();
   const organizationId = session.data?.session.activeOrganizationId;
 
   const step: 1 | 2 = stepParam === "policy" || stepParam === "2" ? 2 : 1;
@@ -71,8 +64,10 @@ export function ShieldSetup() {
   const [rulesDraft, setRulesDraft] = useState<string[]>([]);
   const [addingRule, setAddingRule] = useState(false);
   const [newRuleText, setNewRuleText] = useState("");
-  const [slackChannel, setSlackChannel] = useState("");
-  const [mentionTarget, setMentionTarget] = useState("");
+  const [slackChannel, setSlackChannel] = useState<ShieldSlackChannel | null>(null);
+  const [mentionTarget, setMentionTarget] = useState<ShieldAlertMention>("");
+  const [slackOptions, setSlackOptions] = useState<AgentOptions | null>(null);
+  const [slackOptionsError, setSlackOptionsError] = useState(false);
   const [groupByUser, setGroupByUser] = useState(true);
   const [savingPolicy, setSavingPolicy] = useState(false);
 
@@ -85,9 +80,8 @@ export function ShieldSetup() {
         setModeDraft(loaded.uiMode);
         setTtlDraft(loaded.settings.banTtlSeconds);
         setRulesDraft(loaded.settings.neverBlockRules);
-        setSlackChannel(loaded.settings.alertSettings.slackChannel ?? "");
-        const loadedMention = loaded.settings.alertSettings.mentionOnSignedInBlock;
-        setMentionTarget(loadedMention && loadedMention !== "No one" ? loadedMention : "");
+        setSlackChannel(loaded.settings.alertSettings.slack ?? null);
+        setMentionTarget(alertMention(loaded.settings.alertSettings.mentionOnSignedInBlock));
         setGroupByUser(loaded.settings.alertSettings.groupByUser);
         if (boot?.secretKey) {
           setSecretKey(boot.secretKey);
@@ -101,6 +95,22 @@ export function ShieldSetup() {
       active = false;
     };
   }, []);
+
+  // The workspace's Slack channels, for the alert channel on Step 2.
+  useEffect(() => {
+    if (step !== 2) return;
+    let active = true;
+    fetchAgentOptions()
+      .then((options) => {
+        if (active) setSlackOptions(options);
+      })
+      .catch(() => {
+        if (active) setSlackOptionsError(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [step]);
 
   // Live poll on Step 1 while waiting for the first SDK request
   useEffect(() => {
@@ -173,7 +183,7 @@ export function ShieldSetup() {
         banTtlSeconds: ttlDraft,
         neverBlockRules: rulesDraft,
         alertSettings: {
-          slackChannel: slackChannel || null,
+          slack: slackChannel,
           mentionOnSignedInBlock: mentionTarget,
           groupByUser,
         },
@@ -424,11 +434,6 @@ export function ShieldSetup() {
         ? "Save with Shield off"
         : "Start watching";
   const activeInstances = Math.max(1, state.instanceCount);
-  const defaultChannels = ["#security", "#alerts", "#engineering"];
-  const channelOptions =
-    slackChannel && !defaultChannels.includes(slackChannel)
-      ? [slackChannel, ...defaultChannels]
-      : defaultChannels;
 
   return (
     <section className="shieldContainer shieldContainer--setup">
@@ -603,76 +608,20 @@ export function ShieldSetup() {
           </p>
         </div>
 
-        <div className="shieldSettingsRows">
-          <div className="shieldSettingRow">
-            <div style={{ alignItems: "center", display: "flex", gap: 12 }}>
-              <SlackMark />
-              <div className="shieldSettingRow__copy">
-                <strong>Slack</strong>
-                <span>{activeOrg.data?.name ?? "Workspace"}</span>
-              </div>
-            </div>
-            <Link className="shieldNavButton" to="/settings">
-              Change workspace
-            </Link>
-          </div>
-
-          <div className="shieldSettingRow">
-            <div className="shieldSettingRow__copy">
-              <strong>Security channel</strong>
-              <span>Every block, or would-be block in Watch only, is posted here.</span>
-            </div>
-            <select
-              aria-label="Security channel"
-              className="shieldSelect"
-              onChange={(event) => setSlackChannel(event.target.value)}
-              value={slackChannel}
-            >
-              <option value="">Off</option>
-              {channelOptions.map((ch) => (
-                <option key={ch} value={ch}>
-                  {ch.startsWith("#") ? `# ${ch.slice(1)}` : ch}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="shieldSettingRow">
-            <div className="shieldSettingRow__copy">
-              <strong>Mention when a signed-in user is blocked</strong>
-              <span>A signed-in account abusing your API usually needs a person to look.</span>
-            </div>
-            <select
-              aria-label="Mention target"
-              className="shieldSelect"
-              onChange={(event) => setMentionTarget(event.target.value)}
-              value={mentionTarget}
-            >
-              <option value="">No one</option>
-              <option value="@here">@here</option>
-              <option value="@oncall">@oncall</option>
-            </select>
-          </div>
-
-          <div className="shieldSettingRow">
-            <div className="shieldSettingRow__copy">
-              <strong>Group by user</strong>
-              <span>
-                One message per person. New IPs and sessions they switch to go in its thread.
-              </span>
-            </div>
-            <button
-              aria-checked={groupByUser}
-              aria-label="Group alerts by user"
-              className="shieldToggle"
-              onClick={() => setGroupByUser((v) => !v)}
-              role="switch"
-              type="button"
-            >
-              <span />
-            </button>
-          </div>
-        </div>
+        <ShieldAlertSettingsRows
+          groupByUser={groupByUser}
+          mention={mentionTarget}
+          onGroupByUser={setGroupByUser}
+          onMention={setMentionTarget}
+          onOptions={(options) => {
+            setSlackOptionsError(false);
+            setSlackOptions(options);
+          }}
+          onSlack={setSlackChannel}
+          options={slackOptions}
+          optionsError={slackOptionsError}
+          slack={slackChannel}
+        />
       </section>
 
       <div style={{ display: "flex", justifyContent: "flex-end" }}>

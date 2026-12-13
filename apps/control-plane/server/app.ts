@@ -2,6 +2,7 @@ import { ideHandoffRoutes } from "./ide-handoff.js";
 import { createHandoffSettingsRoutes } from "./handoff-settings-routes.js";
 import { createPullRequestApprovalRoutes } from "./pull-request-approval-routes.js";
 import { createEmailNotificationRoutes } from "./email-notification-routes.js";
+import { createExtensionSlackRoutes } from "./extension-slack-routes.js";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import * as Sentry from "@sentry/hono/node";
@@ -391,6 +392,8 @@ export const app = instrumentedApp
       status: "ok",
     }),
   )
+  // A private extension posts to one of a workspace's Slack channels.
+  .route("/api/internal/extensions", createExtensionSlackRoutes())
   // Another cell asks whether this cell holds a webhook's tenant.
   .post("/api/internal/cells/webhook-tenant", async (context) => {
     if (

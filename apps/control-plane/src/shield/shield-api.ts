@@ -15,9 +15,16 @@ export type ShieldTactic =
   | "exploit_attempt"
   | "agentic_probe";
 
+export interface ShieldSlackChannel {
+  integrationAccountId: string;
+  channelId: string;
+}
+
+export type ShieldAlertMention = "" | "@here" | "@channel";
+
 export interface ShieldAlertSettings {
-  slackChannel: string | null;
-  mentionOnSignedInBlock: string;
+  slack: ShieldSlackChannel | null;
+  mentionOnSignedInBlock: ShieldAlertMention;
   groupByUser: boolean;
 }
 
@@ -223,6 +230,19 @@ function jsonBody(method: string, body: unknown): RequestInit {
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   };
+}
+
+// Posts a test alert to the channel. Shield answers an error with a message
+// people can act on, such as inviting the app to the channel.
+export async function sendShieldTestAlert(slack: ShieldSlackChannel): Promise<void> {
+  const response = await fetch("/api/shield/alerts/test", jsonBody("POST", { slack }));
+  if (response.ok) return;
+  const body = (await response.json().catch(() => null)) as { message?: unknown } | null;
+  throw new Error(
+    typeof body?.message === "string" && body.message.trim()
+      ? body.message
+      : apiErrorMessage(body, response.status),
+  );
 }
 
 export function fetchShieldSetupState() {
