@@ -644,6 +644,10 @@
   color: #666;
 }
 
+.shieldSettingRow__copy .shieldErrorText {
+  color: var(--shield-red);
+}
+
 .shieldSelect {
   height: 30px;
   min-width: 190px;
@@ -1605,4 +1609,41 @@
   justify-content: space-between;
   font-size: 12px;
   color: #666;
+}
+
+/* The Slack channel picker is shared with Signal; these give it Shield's page context. */
+.shieldContainer {
+  --signal-accent: var(--ds-info);
+}
+
+.shieldContainer .signalChannelPicker input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #161616;
+  font: 500 13px/20px var(--ds-font-sans);
+}
+
+.shieldContainer .signalChannelPicker input:focus-visible {
+  outline: none;
+}
+
+.shieldContainer .signalChannelPicker__trigger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #666;
+  cursor: pointer;
 }
