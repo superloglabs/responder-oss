@@ -44,7 +44,7 @@ describe("Shield alert settings", () => {
     );
     expect(
       alertChannelDescription({ ...base, slack: { integrationAccountId: "a", channelId: "C1" }, channelAvailable: true }),
-    ).toBe("Every block is posted here. In Watch, every would-be block.");
+    ).toBe("Every block is posted here. In Watch, would-be blocks are posted too.");
     expect(alertChannelDescription({ ...base, slack: { integrationAccountId: "a", channelId: "C9" } })).toContain(
       "can no longer post",
     );

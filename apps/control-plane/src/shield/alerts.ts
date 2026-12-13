@@ -46,5 +46,5 @@ export function alertChannelDescription(state: {
   if (!state.channelAvailable) {
     return "Shield can no longer post in the saved channel. Choose another, or invite the app back.";
   }
-  return "Every block is posted here. In Watch, every would-be block.";
+  return "Every block is posted here. In Watch, would-be blocks are posted too.";
 }
