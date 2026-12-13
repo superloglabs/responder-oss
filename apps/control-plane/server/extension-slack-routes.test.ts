@@ -69,6 +69,18 @@ describe("extension Slack messages", () => {
     expect(deps.post).not.toHaveBeenCalled();
   });
 
+  it("treats credentials that do not decrypt as an unavailable channel", async () => {
+    const { send, deps } = setup({
+      decrypt: vi.fn(() => {
+        throw new Error("Unsupported state or unable to authenticate data");
+      }) as never,
+    });
+    const response = await send(message);
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "channel_unavailable" });
+    expect(deps.post).not.toHaveBeenCalled();
+  });
+
   it("posts with the workspace's token and returns the message timestamp", async () => {
     const { send, deps } = setup();
     const response = await send({
@@ -107,6 +119,16 @@ describe("extension Slack messages", () => {
       }),
     });
     expect(await (await limited.send(message)).json()).toEqual({ error: "ratelimited", retryable: true });
+
+    // A thread that no longer exists cannot be fixed by sending the same reply again.
+    for (const code of ["thread_not_found", "invalid_thread_ts"]) {
+      const threadGone = setup({
+        post: vi.fn(async () => {
+          throw new SlackApiError("chat.postMessage", code);
+        }),
+      });
+      expect(await (await threadGone.send(message)).json()).toEqual({ error: code, retryable: false });
+    }
 
     const down = setup({
       post: vi.fn(async () => {

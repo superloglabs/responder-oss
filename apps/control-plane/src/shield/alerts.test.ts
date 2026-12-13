@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentOptions } from "../agents-api";
-import { alertChannelAvailable, alertMention, slackAccountNames } from "./alerts";
+import { alertChannelAvailable, alertChannelDescription, alertMention, slackAccountNames } from "./alerts";
 
 const options: AgentOptions = {
   accounts: [
@@ -35,5 +35,18 @@ describe("Shield alert settings", () => {
     expect(alertChannelAvailable(options, { integrationAccountId: "acct-sentry", channelId: "C2" })).toBe(false);
     expect(alertChannelAvailable(options, null)).toBe(false);
     expect(alertChannelAvailable(null, { integrationAccountId: "acct-slack", channelId: "C1" })).toBe(false);
+  });
+
+  it("says alerts are off when no channel is chosen", () => {
+    const base = { refreshError: false, hasChannels: true, channelAvailable: false };
+    expect(alertChannelDescription({ ...base, slack: null })).toBe(
+      "Alerts are off. Choose a channel to get a message for every block.",
+    );
+    expect(
+      alertChannelDescription({ ...base, slack: { integrationAccountId: "a", channelId: "C1" }, channelAvailable: true }),
+    ).toBe("Every block is posted here. In Watch, every would-be block.");
+    expect(alertChannelDescription({ ...base, slack: { integrationAccountId: "a", channelId: "C9" } })).toContain(
+      "can no longer post",
+    );
   });
 });

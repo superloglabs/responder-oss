@@ -34,6 +34,8 @@ const permanentSlackErrors = new Set([
   "team_access_not_granted",
   "ekm_access_denied",
   "msg_too_long",
+  "thread_not_found",
+  "invalid_thread_ts",
 ]);
 
 function slackErrorCode(error: unknown): string | null {
@@ -76,9 +78,15 @@ export function createExtensionSlackRoutes(deps: Partial<typeof defaults> = {}) 
       integrationAccountId: message.integrationAccountId,
       channelId: message.channelId,
     });
-    const credentials = connection?.encryptedCredentials
-      ? credentialsSchema.safeParse(decrypt(connection.encryptedCredentials))
-      : null;
+    let credentials: ReturnType<typeof credentialsSchema.safeParse> | null = null;
+    try {
+      credentials = connection?.encryptedCredentials
+        ? credentialsSchema.safeParse(decrypt(connection.encryptedCredentials))
+        : null;
+    } catch {
+      // Credentials that no longer decrypt are as good as a missing connection.
+      credentials = null;
+    }
     if (!credentials?.success) return context.json({ error: "channel_unavailable" }, 404);
 
     try {

@@ -30,3 +30,21 @@ export function alertChannelAvailable(
       resource.externalId === slack.channelId,
   );
 }
+
+// What the alert channel row says under its title.
+export function alertChannelDescription(state: {
+  refreshError: boolean;
+  hasChannels: boolean;
+  slack: ShieldSlackChannel | null;
+  channelAvailable: boolean;
+}): string {
+  if (state.refreshError) return "Could not reload Slack's channels. Try again.";
+  if (!state.hasChannels) {
+    return "The Slack app is not in any channel yet. In Slack, open the channel and invite the app, then refresh.";
+  }
+  if (!state.slack) return "Alerts are off. Choose a channel to get a message for every block.";
+  if (!state.channelAvailable) {
+    return "Shield can no longer post in the saved channel. Choose another, or invite the app back.";
+  }
+  return "Every block is posted here. In Watch, every would-be block.";
+}

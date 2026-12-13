@@ -5,7 +5,7 @@ import { Button } from "../design-system";
 import { ChannelSelect } from "../signal/setup-shared";
 import { slackChannels } from "../signal/setup-data";
 import "../signal/signal.css";
-import { alertChannelAvailable, slackAccountNames } from "./alerts";
+import { alertChannelAvailable, alertChannelDescription, slackAccountNames } from "./alerts";
 import {
   sendShieldTestAlert,
   type ShieldAlertMention,
@@ -89,13 +89,7 @@ export function ShieldAlertSettingsRows({
     onSlack(next);
   }
 
-  const channelDescription = refreshError
-    ? "Could not reload Slack's channels. Try again."
-    : !hasChannels
-      ? "The Slack app is not in any channel yet. In Slack, open the channel and invite the app, then refresh."
-      : slack && !channelAvailable
-        ? "Shield can no longer post in the saved channel. Choose another, or invite the app back."
-        : "Every block is posted here. In Watch, every would-be block.";
+  const channelDescription = alertChannelDescription({ refreshError, hasChannels, slack, channelAvailable });
 
   return (
     <div className="shieldSettingsRows">
@@ -134,29 +128,35 @@ export function ShieldAlertSettingsRows({
           </div>
           <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
             {hasChannels && options ? (
-              <>
-                <ChannelSelect
-                  id="shield-alert-channel"
-                  label="Alert channel"
-                  onChange={chooseChannel}
-                  options={options}
-                  value={slack}
-                />
-                {slack && (
-                  <Button size="small" variant="secondary" onClick={() => chooseChannel(null)}>
-                    Turn off
-                  </Button>
-                )}
-                <Button
-                  disabled={!slack || !channelAvailable || test.kind === "sending"}
-                  loading={test.kind === "sending"}
-                  onClick={() => void sendTest()}
-                  size="small"
-                  variant="secondary"
-                >
-                  Send test message
-                </Button>
-              </>
+              <ChannelSelect
+                disabled={test.kind === "sending"}
+                id="shield-alert-channel"
+                label="Alert channel"
+                onChange={chooseChannel}
+                options={options}
+                value={slack}
+              />
+            ) : null}
+            {slack && (
+              <Button
+                disabled={test.kind === "sending"}
+                size="small"
+                variant="secondary"
+                onClick={() => chooseChannel(null)}
+              >
+                Turn off
+              </Button>
+            )}
+            {hasChannels && options ? (
+              <Button
+                disabled={!slack || !channelAvailable || test.kind === "sending"}
+                loading={test.kind === "sending"}
+                onClick={() => void sendTest()}
+                size="small"
+                variant="secondary"
+              >
+                Send test message
+              </Button>
             ) : null}
             <Button
               disabled={refreshing}
