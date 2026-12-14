@@ -1,5 +1,5 @@
 {
-  "id": "c94d67d7-0745-4923-96e7-d2cfa26e37b8",
+  "id": "2279fd36-0ba1-4fa4-abc8-e010ab612bb4",
   "prevId": "207589f2-9cc8-4eea-b3ae-cc5772b2dce5",
   "version": "7",
   "dialect": "postgresql",
@@ -13396,6 +13396,255 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.telemetry_archives": {
+      "name": "telemetry_archives",
+      "schema": "",
+      "columns": {
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'awaiting_stack'"
+        },
+        "region": {
+          "name": "region",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "bucket": {
+          "name": "bucket",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "prefix": {
+          "name": "prefix",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
+        },
+        "create_bucket": {
+          "name": "create_bucket",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "role_name": {
+          "name": "role_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "account_id": {
+          "name": "account_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "encrypted_external_id": {
+          "name": "encrypted_external_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "exported_through": {
+          "name": "exported_through",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "hour_plan": {
+          "name": "hour_plan",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_exported_at": {
+          "name": "last_exported_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_error": {
+          "name": "last_error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_error_at": {
+          "name": "last_error_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_gap": {
+          "name": "last_gap",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_gap_at": {
+          "name": "last_gap_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "failure_count": {
+          "name": "failure_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "lease_until": {
+          "name": "lease_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lease_token": {
+          "name": "lease_token",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_by": {
+          "name": "updated_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "telemetry_archives_bucket_prefix_idx": {
+          "name": "telemetry_archives_bucket_prefix_idx",
+          "columns": [
+            {
+              "expression": "bucket",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "prefix",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "telemetry_archives_due_idx": {
+          "name": "telemetry_archives_due_idx",
+          "columns": [
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "exported_through",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "telemetry_archives_organization_id_organization_id_fk": {
+          "name": "telemetry_archives_organization_id_organization_id_fk",
+          "tableFrom": "telemetry_archives",
+          "tableTo": "organization",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "telemetry_archives_created_by_user_id_fk": {
+          "name": "telemetry_archives_created_by_user_id_fk",
+          "tableFrom": "telemetry_archives",
+          "tableTo": "user",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "telemetry_archives_updated_by_user_id_fk": {
+          "name": "telemetry_archives_updated_by_user_id_fk",
+          "tableFrom": "telemetry_archives",
+          "tableTo": "user",
+          "columnsFrom": [
+            "updated_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "telemetry_archives_status_check": {
+          "name": "telemetry_archives_status_check",
+          "value": "\"telemetry_archives\".\"status\" IN ('awaiting_stack', 'checking', 'active', 'failed')"
+        },
+        "telemetry_archives_prefix_check": {
+          "name": "telemetry_archives_prefix_check",
+          "value": "\"telemetry_archives\".\"prefix\" = '' OR (right(\"telemetry_archives\".\"prefix\", 1) = '/' AND left(\"telemetry_archives\".\"prefix\", 1) <> '/')"
+        }
+      },
+      "isRLSEnabled": false
+    },
     "public.telemetry_cardless_trials": {
       "name": "telemetry_cardless_trials",
       "schema": "",
@@ -13758,79 +14007,6 @@
           "tableTo": "user",
           "columnsFrom": [
             "created_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.telemetry_log_masking": {
-      "name": "telemetry_log_masking",
-      "schema": "",
-      "columns": {
-        "organization_id": {
-          "name": "organization_id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "detectors": {
-          "name": "detectors",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'{}'::text[]"
-        },
-        "rules": {
-          "name": "rules",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'[]'::jsonb"
-        },
-        "updated_by": {
-          "name": "updated_by",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "telemetry_log_masking_organization_id_organization_id_fk": {
-          "name": "telemetry_log_masking_organization_id_organization_id_fk",
-          "tableFrom": "telemetry_log_masking",
-          "tableTo": "organization",
-          "columnsFrom": [
-            "organization_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "telemetry_log_masking_updated_by_user_id_fk": {
-          "name": "telemetry_log_masking_updated_by_user_id_fk",
-          "tableFrom": "telemetry_log_masking",
-          "tableTo": "user",
-          "columnsFrom": [
-            "updated_by"
           ],
           "columnsTo": [
             "id"

@@ -3,9 +3,11 @@ import { Link } from "react-router-dom";
 import { billingEnabled as loadBillingEnabled } from "../billing-api";
 import { navigationOptions, settingsInSidebar } from "../primary-navigation";
 import { useIngestAvailable } from "../use-ingest-available";
+import { useTelemetryArchiveAvailable } from "../use-telemetry-archive-available";
 
 export type SettingsSection =
   | "api-keys"
+  | "archive"
   | "billing"
   | "ingest-keys"
   | "integrations"
@@ -25,11 +27,31 @@ export function SettingsTabs({
   // Signal alone needs only workspace settings. With automations, the
   // workspace keeps the settings its automations use.
   if (capabilities.includes("signal") && !capabilities.includes("automations")) return (
-    <nav aria-label="Settings sections" className="settingsTabs">
-      <Link aria-current={active === "workspace" ? "page" : undefined} className={active === "workspace" ? "isActive" : undefined} to="/settings/workspace">Workspace</Link>
-    </nav>
+    <SignalSettingsTabs active={active} />
   );
   return <ProductSettingsTabs active={active} capabilities={capabilities} />;
+}
+
+function SignalSettingsTabs({ active }: { active: SettingsSection }) {
+  const archiveAvailable = useTelemetryArchiveAvailable();
+  return (
+    <nav aria-label="Settings sections" className="settingsTabs">
+      <Link aria-current={active === "workspace" ? "page" : undefined} className={active === "workspace" ? "isActive" : undefined} to="/settings/workspace">Workspace</Link>
+      {archiveAvailable || active === "archive" ? <ArchiveTab active={active} /> : null}
+    </nav>
+  );
+}
+
+function ArchiveTab({ active }: { active: SettingsSection }) {
+  return (
+    <Link
+      aria-current={active === "archive" ? "page" : undefined}
+      className={active === "archive" ? "isActive" : undefined}
+      to="/settings/archive"
+    >
+      Archive
+    </Link>
+  );
 }
 
 function ProductSettingsTabs({ active, capabilities }: {
@@ -38,6 +60,7 @@ function ProductSettingsTabs({ active, capabilities }: {
 }) {
   const [billingEnabled, setBillingEnabled] = useState(false);
   const ingestAvailable = useIngestAvailable();
+  const archiveAvailable = useTelemetryArchiveAvailable();
   const automationsEnabled = capabilities.includes("automations");
   const sidebarSections = settingsInSidebar(navigationOptions(capabilities));
 
@@ -111,6 +134,7 @@ function ProductSettingsTabs({ active, capabilities }: {
         </Link>
       ) : null}
       <LogMaskingTab active={active} available={ingestAvailable} />
+      {archiveAvailable || active === "archive" ? <ArchiveTab active={active} /> : null}
       {billingEnabled || active === "billing" ? (
         <Link
           aria-current={active === "billing" ? "page" : undefined}

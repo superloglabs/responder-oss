@@ -29,6 +29,7 @@ import type {
   StructuredInvestigationReport,
 } from "../investigations/report.js";
 import type { SuggestionCodeChange } from "../suggestions/model.js";
+import type { TelemetryArchiveHourPlan, TelemetryArchiveStatus } from "../telemetry/archive/archive.js";
 import type { MemoryType } from "../memories/config.js";
 import type {
   AlertAggregation,
@@ -1175,6 +1176,69 @@ export const telemetryLogMasking = pgTable("telemetry_log_masking", {
   updatedBy: uuid("updated_by").references(() => user.id, { onDelete: "set null" }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+// A workspace's telemetry archive: every finished hour of its telemetry,
+// written as Parquet files to an S3 bucket in the customer's AWS account
+// through a role the customer's CloudFormation stack creates.
+export const telemetryArchives = pgTable(
+  "telemetry_archives",
+  {
+    organizationId: uuid("organization_id")
+      .primaryKey()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    // awaiting_stack: saved, waiting for the customer's stack and account ID.
+    // checking: the worker is about to test access. active: exporting.
+    // failed: access was refused; exports wait for another check.
+    status: text("status").$type<TelemetryArchiveStatus>().notNull().default("awaiting_stack"),
+    region: text("region").notNull(),
+    bucket: text("bucket").notNull(),
+    // Empty, or ending in a slash without a leading one.
+    prefix: text("prefix").notNull().default(""),
+    createBucket: boolean("create_bucket").notNull().default(false),
+    roleName: text("role_name").notNull(),
+    // Null until someone enters the account that deployed the stack.
+    accountId: text("account_id"),
+    // The role's external ID, encrypted.
+    encryptedExternalId: text("encrypted_external_id").notNull(),
+    // Exclusive end of the last exported hour. Exports start at the hour the
+    // archive was first checked.
+    exportedThrough: timestamp("exported_through", { withTimezone: true }),
+    // The hour being exported: its files, decided before the first upload.
+    hourPlan: jsonb("hour_plan").$type<TelemetryArchiveHourPlan>(),
+    lastExportedAt: timestamp("last_exported_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    lastErrorAt: timestamp("last_error_at", { withTimezone: true }),
+    // Hours skipped because they were no longer stored. Kept until the next
+    // gap, so a later export does not hide it.
+    lastGap: text("last_gap"),
+    lastGapAt: timestamp("last_gap_at", { withTimezone: true }),
+    // Retryable failures in a row. Each one waits longer before the next try.
+    failureCount: integer("failure_count").notNull().default(0),
+    // Held by the worker exporting or checking the archive. After a retryable
+    // failure, the time the next try may start.
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    // Set by each claim. Worker writes match it, so a worker whose lease ran
+    // out cannot change the archive after another worker claims it.
+    leaseToken: uuid("lease_token"),
+    createdBy: uuid("created_by").references(() => user.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedBy: uuid("updated_by").references(() => user.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // Two workspaces writing the same keys would overwrite each other.
+    uniqueIndex("telemetry_archives_bucket_prefix_idx").on(table.bucket, table.prefix),
+    index("telemetry_archives_due_idx").on(table.status, table.exportedThrough),
+    check(
+      "telemetry_archives_status_check",
+      sql`${table.status} IN ('awaiting_stack', 'checking', 'active', 'failed')`,
+    ),
+    check(
+      "telemetry_archives_prefix_check",
+      sql`${table.prefix} = '' OR (right(${table.prefix}, 1) = '/' AND left(${table.prefix}, 1) <> '/')`,
+    ),
+  ],
+);
 
 // A cloud provider that sends telemetry to the workspace:
 // Vercel drains, an AWS CloudFormation stack that streams through Firehose,
