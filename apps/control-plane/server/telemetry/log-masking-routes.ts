@@ -53,9 +53,7 @@ function applyChange(config: LogMaskingConfig, change: z.infer<typeof changeSche
     case "detector":
       return {
         ...config,
-        detectors: change.enabled
-          ? [...config.detectors, change.id]
-          : config.detectors.filter((id) => id !== change.id),
+        detectors: [...config.detectors.filter((id) => id !== change.id), ...(change.enabled ? [change.id] : [])],
       };
     case "add_rule":
       return { ...config, rules: [...config.rules, change.rule] };

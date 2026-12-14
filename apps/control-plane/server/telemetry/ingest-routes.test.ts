@@ -539,14 +539,17 @@ describe("log masking at ingest", () => {
     }
   });
 
-  it("answers 413 for logs too large to mask once decompressed", async () => {
+  it("answers 413 for logs too large to mask, compressed or not", async () => {
     const { app, dependencies } = routes({ logMasking: async () => masker });
-    const response = await app.request("/v1/logs", {
-      body: gzipSync(Buffer.alloc(20 * 1024 * 1024, 0x20)),
-      headers: { authorization: `Bearer ${token}`, "content-encoding": "gzip", "content-type": "application/json" },
-      method: "POST",
-    });
-    expect(response.status).toBe(413);
+    const large = Buffer.alloc(20 * 1024 * 1024, 0x20);
+    for (const [body, encoding] of [[gzipSync(large), { "content-encoding": "gzip" }], [large, {}]] as const) {
+      const response = await app.request("/v1/logs", {
+        body,
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...encoding },
+        method: "POST",
+      });
+      expect(response.status).toBe(413);
+    }
     expect(dependencies.forward).not.toHaveBeenCalled();
   });
 

@@ -71,8 +71,9 @@ export function LogMaskingSettingsPage() {
 
   // Saves one change. The page then shows the rules as stored, including
   // changes made elsewhere meanwhile. On failure it keeps what was saved
-  // before, so a toggle flips back.
-  async function persist(change: LogMaskingChange, rowId: string): Promise<boolean> {
+  // before, so a toggle flips back, and returns why; the page shows it unless
+  // the caller does.
+  async function persist(change: LogMaskingChange, rowId: string, showError = true): Promise<string | null> {
     clearTimeout(savedTimer.current);
     setStatus({ id: rowId, state: "saving" });
     setError(null);
@@ -81,11 +82,12 @@ export function LogMaskingSettingsPage() {
       setState((current) => (current ? { ...current, settings } : current));
       setStatus({ id: rowId, state: "saved" });
       savedTimer.current = setTimeout(() => setStatus(null), 2_000);
-      return true;
+      return null;
     } catch (cause) {
       setStatus(null);
-      setError(cause instanceof Error ? cause.message : "Could not save log masking. Try again.");
-      return false;
+      const message = cause instanceof Error ? cause.message : "Could not save log masking. Try again.";
+      if (showError) setError(message);
+      return message;
     }
   }
 
@@ -100,9 +102,9 @@ export function LogMaskingSettingsPage() {
     void persist({ change: "remove_rule", id: rule.id }, rule.id);
   }
 
-  async function addRule(rule: LogMaskingRule): Promise<boolean> {
-    if (!config) return false;
-    return persist({ change: "add_rule", rule }, rule.id);
+  // The form shows why a rule was not saved.
+  async function addRule(rule: LogMaskingRule): Promise<string | null> {
+    return persist({ change: "add_rule", rule }, rule.id, false);
   }
 
   function rowStatus(id: string) {
@@ -270,7 +272,7 @@ export function LogMaskingSettingsPage() {
 // Save and Cancel.
 function RuleForm({ busy, onAdd, onClose }: {
   busy: boolean;
-  onAdd: (rule: LogMaskingRule) => Promise<boolean>;
+  onAdd: (rule: LogMaskingRule) => Promise<string | null>;
   onClose: () => void;
 }) {
   const [kind, setKind] = useState<RuleKind>("pattern");
@@ -288,7 +290,9 @@ function RuleForm({ busy, onAdd, onClose }: {
     const rule: LogMaskingRule = kind === "pattern"
       ? { ...base, kind, pattern: match }
       : { ...base, key: match.trim(), kind };
-    if (await onAdd(rule)) onClose();
+    const failure = await onAdd(rule);
+    if (failure) setProblem(failure);
+    else onClose();
   }
 
   return (

@@ -8,10 +8,14 @@ describe("salvage", () => {
     const config = salvage(
       "org-1",
       ["email", "retired_detector"],
-      [...Array.from({ length: 51 }, () => rule), { id: "7f1c2a4e-1b2d-4c3e-8f9a-0b1c2d3e4f51", kind: "pattern", name: "Broken", pattern: "(?=x)" }],
+      [
+        { id: "7f1c2a4e-1b2d-4c3e-8f9a-0b1c2d3e4f51", kind: "pattern", name: "Broken", pattern: "(?=x)" },
+        ...Array.from({ length: 51 }, (_, index) => ({ ...rule, id: `7f1c2a4e-1b2d-4c3e-8f9a-${String(index).padStart(12, "0")}` })),
+      ],
     );
     expect(config.detectors).toEqual(["email"]);
     expect(config.rules).toHaveLength(50);
+    expect(config.rules.map((kept) => kept.name)).not.toContain("Broken");
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("telemetry_log_masking_rules_dropped"));
     warn.mockRestore();
   });

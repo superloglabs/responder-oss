@@ -100,7 +100,10 @@ export const logMaskingConfigSchema = z.object({
     .transform((ids) => [...new Set(ids)]),
   rules: z.array(logMaskingRuleSchema).max(maxLogMaskingRules, `Use at most ${maxLogMaskingRules} rules`),
 }).superRefine((config, context) => {
+  const ids = new Set<string>();
   config.rules.forEach((rule, index) => {
+    if (ids.has(rule.id)) context.addIssue({ code: "custom", message: `${rule.name}: A rule with this ID already exists`, path: ["rules", index, "id"] });
+    ids.add(rule.id);
     if (rule.kind !== "pattern") return;
     const problem = patternProblem(rule.pattern);
     if (problem) context.addIssue({ code: "custom", message: `${rule.name}: ${problem}`, path: ["rules", index, "pattern"] });
@@ -504,7 +507,7 @@ export class LogMaskingError extends Error {
 const gunzipAsync = promisify(gunzip);
 
 // Masks an OTLP logs request body as received: JSON or protobuf, plain or
-// gzip. The result is uncompressed; `maxBytes` caps the decompressed size,
+// gzip. The result is uncompressed; `maxBytes` caps the uncompressed size,
 // and `receivedBytes` is the size of the request as received, uncompressed.
 export async function maskOtlpLogsBody(
   input: { body: ArrayBuffer | Uint8Array | string; contentEncoding?: string | null; contentType: string },
@@ -521,13 +524,14 @@ export async function maskOtlpLogsBody(
       bytes = new Uint8Array(await gunzipAsync(typeof bytes === "string" ? Buffer.from(bytes) : bytes, { maxOutputLength: maxBytes }));
     } catch (error) {
       if ((error as { code?: unknown } | null)?.code === "ERR_BUFFER_TOO_LARGE") {
-        throw new LogMaskingError(`The decompressed request body is larger than ${maxBytes} bytes`, 413);
+        throw new LogMaskingError(`The request body is larger than ${maxBytes} bytes`, 413);
       }
       throw new LogMaskingError("Could not decompress the request body");
     }
   }
   const mediaType = input.contentType.split(";")[0]!.trim().toLowerCase();
   const receivedBytes = typeof bytes === "string" ? Buffer.byteLength(bytes) : bytes.byteLength;
+  if (receivedBytes > maxBytes) throw new LogMaskingError(`The request body is larger than ${maxBytes} bytes`, 413);
   try {
     if (mediaType === "application/json") {
       const text = typeof bytes === "string" ? bytes : strictUtf8.decode(bytes);

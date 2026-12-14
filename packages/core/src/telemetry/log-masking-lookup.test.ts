@@ -8,7 +8,7 @@ describe("createLogMaskingLookup", () => {
   it("caches rules, reloads after the TTL, and keeps the last rules when loading fails", async () => {
     let time = 0;
     const load = vi.fn().mockResolvedValue({ detectors: ["email"], rules: [] });
-    const lookup = createLogMaskingLookup({ load, now: () => time, ttlMs: 1_000 });
+    const lookup = createLogMaskingLookup({ load, maxStaleMs: 10_000, now: () => time, ttlMs: 1_000 });
 
     const first = await lookup.masker("org-1");
     expect(first?.text("a@example.com")).toBe("[EMAIL]");
@@ -28,6 +28,11 @@ describe("createLogMaskingLookup", () => {
     // The failed read is not retried on every request.
     await lookup.masker("org-1");
     expect(load).toHaveBeenCalledTimes(3);
+
+    // Rules read too long ago are not trusted while the database is failing.
+    time = 2_000 + 10_000;
+    load.mockRejectedValueOnce(new Error("db down"));
+    await expect(lookup.masker("org-1")).rejects.toThrow("db down");
     warn.mockRestore();
 
     load.mockResolvedValueOnce({ detectors: [], rules: [] });

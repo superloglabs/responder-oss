@@ -51,6 +51,10 @@ describe("log masking settings", () => {
     });
     expect(dependencies.forget).toHaveBeenCalledWith(organizationId);
 
+    // Turning on a detector that is already on changes nothing.
+    await patch(app, { change: "detector", enabled: true, id: "ip_address" });
+    expect(vi.mocked(dependencies.save).mock.lastCall![0].config.detectors).toEqual(["ip_address"]);
+
     await patch(app, { change: "detector", enabled: false, id: "ip_address" });
     expect(vi.mocked(dependencies.save).mock.lastCall![0].config).toEqual({ detectors: [], rules: [savedRule] });
 
@@ -70,7 +74,11 @@ describe("log masking settings", () => {
     expect(((await bad.json()) as { error: string }).error).toMatch(/^Bad: Invalid pattern/u);
     expect((await patch(app, { change: "detector", enabled: true, id: "phone" })).status).toBe(400);
     expect((await patch(app, { detectors: [], rules: [] })).status).toBe(400);
+    const existing = routes("owner", { load: vi.fn(async () => stored) });
+    const duplicate = await patch(existing.app, { change: "add_rule", rule: { ...savedRule, name: "Again" } });
+    expect(duplicate.status).toBe(400);
     expect(dependencies.save).not.toHaveBeenCalled();
+    expect(existing.dependencies.save).not.toHaveBeenCalled();
   });
 
   it("masks sample text with unsaved rules", async () => {
