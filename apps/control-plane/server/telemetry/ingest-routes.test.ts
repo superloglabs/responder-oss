@@ -1,5 +1,6 @@
 import { gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
+import { compileLogMasking } from "../../../../packages/core/src/telemetry/log-masking.js";
 import { createIngestRoutes, type IngestRouteDependencies } from "./ingest-routes.js";
 
 const token = `sl_ingest_${"a".repeat(43)}`;
@@ -10,6 +11,7 @@ function routes(overrides: Partial<IngestRouteDependencies> = {}) {
   const dependencies: IngestRouteDependencies = {
     collectorUrl: () => "http://collector.telemetry.internal:4318",
     findKey: vi.fn(async () => ({ keyId: "key-1", lastUsedAt: null, organizationId })),
+    logMasking: async () => null,
     forward: vi.fn(async () => new Response("{}", { headers: { "content-type": "application/json" }, status: 200 })),
     now: () => now,
     recordUse: vi.fn(async () => undefined),
@@ -482,5 +484,56 @@ describe("ingest for a workspace billed per GB", () => {
 
     const [, init] = vi.mocked(dependencies.forward).mock.calls[0]!;
     expect(meter.record).toHaveBeenCalledWith(organizationId, "logs", Buffer.byteLength(init!.body as string));
+  });
+});
+
+describe("log masking at ingest", () => {
+  const masker = compileLogMasking({ detectors: ["email"], rules: [] });
+  const logs = { resourceLogs: [{ scopeLogs: [{ logRecords: [{ body: { stringValue: "signup jane@example.com" } }] }] }] };
+
+  it("masks a workspace's gzip logs and forwards them uncompressed", async () => {
+    const { app, dependencies } = routes({ logMasking: async () => masker });
+    const response = await app.request("/v1/logs", {
+      body: gzipSync(JSON.stringify(logs)),
+      headers: { authorization: `Bearer ${token}`, "content-encoding": "gzip", "content-type": "application/json" },
+      method: "POST",
+    });
+    expect(response.status).toBe(200);
+    const [, init] = vi.mocked(dependencies.forward).mock.calls[0]!;
+    expect((init!.headers as Headers).get("content-encoding")).toBeNull();
+    expect(JSON.parse(init!.body as string)).toEqual({
+      resourceLogs: [{ scopeLogs: [{ logRecords: [{ body: { stringValue: "signup [EMAIL]" } }] }] }],
+    });
+  });
+
+  it("masks logs converted from Vercel drains", async () => {
+    const { app, dependencies } = routes({ logMasking: async () => masker });
+    await app.request("/vercel/logs", {
+      body: JSON.stringify([{ id: "1", message: "to bob@example.com", source: "lambda", timestamp: 1_700_000_000_000 }]),
+      headers: { "content-type": "application/json", "x-api-key": token },
+      method: "POST",
+    });
+    const [, init] = vi.mocked(dependencies.forward).mock.calls[0]!;
+    expect(init!.body as string).toContain("to [EMAIL]");
+    expect(init!.body as string).not.toContain("bob@example.com");
+  });
+
+  it("refuses logs it cannot mask, and asks for a retry when the rules cannot be read", async () => {
+    const masked = routes({ logMasking: async () => masker });
+    expect((await send(masked.app, "/v1/logs")).status).toBe(400);
+    expect(masked.dependencies.forward).not.toHaveBeenCalled();
+
+    const unreadable = routes({ logMasking: async () => { throw new Error("db down"); } });
+    expect((await send(unreadable.app, "/v1/logs")).status).toBe(503);
+    expect(unreadable.dependencies.forward).not.toHaveBeenCalled();
+  });
+
+  it("leaves traces and metrics alone", async () => {
+    const lookup = vi.fn(async () => masker);
+    const { app, dependencies } = routes({ logMasking: lookup });
+    expect((await send(app, "/v1/traces")).status).toBe(200);
+    expect(lookup).not.toHaveBeenCalled();
+    const [, init] = vi.mocked(dependencies.forward).mock.calls[0]!;
+    expect((init!.headers as Headers).get("content-encoding")).toBe("gzip");
   });
 });

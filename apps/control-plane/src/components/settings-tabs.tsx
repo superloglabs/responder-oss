@@ -9,6 +9,7 @@ export type SettingsSection =
   | "billing"
   | "ingest-keys"
   | "integrations"
+  | "log-masking"
   | "mcp"
   | "models"
   | "tag-mode"
@@ -23,12 +24,18 @@ export function SettingsTabs({
 }) {
   // Signal alone needs only workspace settings. With automations, the
   // workspace keeps the settings its automations use.
-  if (capabilities.includes("signal") && !capabilities.includes("automations")) return (
+  if (capabilities.includes("signal") && !capabilities.includes("automations")) return <SignalSettingsTabs active={active} />;
+  return <ProductSettingsTabs active={active} capabilities={capabilities} />;
+}
+
+function SignalSettingsTabs({ active }: { active: SettingsSection }) {
+  const ingestAvailable = useIngestAvailable();
+  return (
     <nav aria-label="Settings sections" className="settingsTabs">
       <Link aria-current={active === "workspace" ? "page" : undefined} className={active === "workspace" ? "isActive" : undefined} to="/settings/workspace">Workspace</Link>
+      <LogMaskingTab active={active} available={ingestAvailable} />
     </nav>
   );
-  return <ProductSettingsTabs active={active} capabilities={capabilities} />;
 }
 
 function ProductSettingsTabs({ active, capabilities }: {
@@ -109,6 +116,7 @@ function ProductSettingsTabs({ active, capabilities }: {
           Ingest keys
         </Link>
       ) : null}
+      <LogMaskingTab active={active} available={ingestAvailable} />
       {billingEnabled || active === "billing" ? (
         <Link
           aria-current={active === "billing" ? "page" : undefined}
@@ -119,5 +127,19 @@ function ProductSettingsTabs({ active, capabilities }: {
         </Link>
       ) : null}
     </nav>
+  );
+}
+
+// Shown where the workspace can send telemetry to this cell.
+function LogMaskingTab({ active, available }: { active: SettingsSection; available: boolean }) {
+  if (!available && active !== "log-masking") return null;
+  return (
+    <Link
+      aria-current={active === "log-masking" ? "page" : undefined}
+      className={active === "log-masking" ? "isActive" : undefined}
+      to="/settings/log-masking"
+    >
+      Log masking
+    </Link>
   );
 }
