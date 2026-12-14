@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ allowed: vi.fn(), record: vi.fn() }));
+const mocks = vi.hoisted(() => ({ allowed: vi.fn(), masker: vi.fn(async (): Promise<unknown> => null), record: vi.fn() }));
+vi.mock("./log-masking-lookup.js", () => ({ workspaceLogMasking: { masker: mocks.masker } }));
 vi.mock("../billing/telemetry-billing.js", () => ({ telemetryIngestAllowed: mocks.allowed }));
 vi.mock("./usage-meter.js", () => ({ recordTelemetryUsage: mocks.record }));
 
 const { forwardToCollector } = await import("./forward.js");
+const { compileLogMasking } = await import("./log-masking.js");
 
 const input = {
   // Multi-byte characters, so a character count would not match the bytes.
@@ -68,6 +70,25 @@ describe("forwardToCollector", () => {
     const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
 
     expect((await forwardToCollector(input, fetchImpl)).status).toBe(402);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("masks a workspace's logs and still bills the bytes received", async () => {
+    mocks.allowed.mockResolvedValue(true);
+    mocks.record.mockResolvedValue(undefined);
+    mocks.masker.mockResolvedValueOnce(compileLogMasking({ detectors: ["email"], rules: [] }));
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}", { status: 200 }));
+    const body = JSON.stringify({ resourceLogs: [{ scopeLogs: [{ logRecords: [{ body: { stringValue: "a@example.com" } }] }] }] });
+
+    await forwardToCollector({ ...input, body }, fetchImpl);
+    expect(fetchImpl.mock.calls[0]![1]!.body).toContain("[EMAIL]");
+    expect(fetchImpl.mock.calls[0]![1]!.body).not.toContain("a@example.com");
+    expect(mocks.record).toHaveBeenCalledWith("org-1", "logs", Buffer.byteLength(body));
+
+
+    mocks.masker.mockResolvedValueOnce(compileLogMasking({ detectors: ["email"], rules: [] }));
+    fetchImpl.mockClear();
+    expect((await forwardToCollector({ ...input, body: "{" }, fetchImpl)).status).toBe(400);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

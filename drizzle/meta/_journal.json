@@ -946,6 +946,13 @@
       "when": 1797255281865,
       "tag": "0134_telemetry_archives",
       "breakpoints": true
+    },
+    {
+      "idx": 135,
+      "version": "7",
+      "when": 1797259812841,
+      "tag": "0135_telemetry_log_masking",
+      "breakpoints": true
     }
   ]
 }

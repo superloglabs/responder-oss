@@ -62,6 +62,7 @@ import type {
   AutomationTrigger,
 } from "../automations/config.js";
 import type { SuggestedAutomationTemplate } from "../automations/suggested-templates.js";
+import type { LogMaskingDetectorId, LogMaskingRule } from "../telemetry/log-masking.js";
 import type {
   SyntheticAssertion,
   SyntheticAssertionResult,
@@ -1162,6 +1163,19 @@ export const telemetryWorkspaceSettings = pgTable(
     check("telemetry_workspace_settings_spend_limit_check", sql`${table.spendLimitCents} IS NULL OR ${table.spendLimitCents} > 0`),
   ],
 );
+
+// A workspace's log masking: the built-in detectors it turned on and its own
+// rules. Ingest replaces what they match in log bodies and attributes before
+// the logs are stored. See telemetry/log-masking.ts.
+export const telemetryLogMasking = pgTable("telemetry_log_masking", {
+  organizationId: uuid("organization_id")
+    .primaryKey()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  detectors: text("detectors").array().$type<LogMaskingDetectorId[]>().notNull().default(sql`'{}'::text[]`),
+  rules: jsonb("rules").$type<LogMaskingRule[]>().notNull().default(sql`'[]'::jsonb`),
+  updatedBy: uuid("updated_by").references(() => user.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 // A workspace's telemetry archive: every finished hour of its telemetry,
 // written as Parquet files to an S3 bucket in the customer's AWS account

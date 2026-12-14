@@ -65,6 +65,7 @@ import { createSandboxImageRoutes } from "./agents/sandbox-image-routes.js";
 import { createErrorIssueRoutes } from "./telemetry/error-issue-routes.js";
 import { createDashboardRoutes } from "./telemetry/dashboard-routes.js";
 import { createIngestKeyRoutes } from "./telemetry/ingest-key-routes.js";
+import { createLogMaskingRoutes } from "./telemetry/log-masking-routes.js";
 import { createArchiveRoutes } from "./telemetry/archive-routes.js";
 import { createHomeRoutes } from "./telemetry/home-routes.js";
 import { createIngestRoutes } from "./telemetry/ingest-routes.js";
@@ -638,6 +639,7 @@ export const app = instrumentedApp
   .route("/api/suggestions", suggestionRoutes)
   .route("/api/ingest", createIngestRoutes())
   .route("/api/telemetry/ingest-keys", createIngestKeyRoutes())
+  .route("/api/telemetry/log-masking", createLogMaskingRoutes())
   .route("/api/telemetry/archive", createArchiveRoutes())
   .route("/api/telemetry/sources", createSourceRoutes())
   .route("/api/telemetry/alerts", createAlertRoutes())

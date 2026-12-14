@@ -11,6 +11,7 @@ export type SettingsSection =
   | "billing"
   | "ingest-keys"
   | "integrations"
+  | "log-masking"
   | "mcp"
   | "models"
   | "tag-mode"
@@ -132,6 +133,7 @@ function ProductSettingsTabs({ active, capabilities }: {
           Ingest keys
         </Link>
       ) : null}
+      <LogMaskingTab active={active} available={ingestAvailable} />
       {archiveAvailable || active === "archive" ? <ArchiveTab active={active} /> : null}
       {billingEnabled || active === "billing" ? (
         <Link
@@ -143,5 +145,19 @@ function ProductSettingsTabs({ active, capabilities }: {
         </Link>
       ) : null}
     </nav>
+  );
+}
+
+// Shown where the workspace can send telemetry to this cell.
+function LogMaskingTab({ active, available }: { active: SettingsSection; available: boolean }) {
+  if (!available && active !== "log-masking") return null;
+  return (
+    <Link
+      aria-current={active === "log-masking" ? "page" : undefined}
+      className={active === "log-masking" ? "isActive" : undefined}
+      to="/settings/log-masking"
+    >
+      Log masking
+    </Link>
   );
 }

@@ -15,6 +15,8 @@ import {
 } from "../../../../packages/core/src/billing/telemetry-billing.js";
 import { telemetryCollectorUrl } from "../../../../packages/core/src/telemetry/client.js";
 import { telemetryUsageMeter } from "../../../../packages/core/src/telemetry/usage-meter.js";
+import { type LogMasker, LogMaskingError, maskOtlpLogsBody } from "../../../../packages/core/src/telemetry/log-masking.js";
+import { workspaceLogMasking } from "../../../../packages/core/src/telemetry/log-masking-lookup.js";
 import { findAwsLogSubscriptionWorkspace } from "../../../../packages/core/src/db/aws-log-subscriptions.js";
 import { regionFromAwsLogSubscriptionPolicyName } from "../../../../packages/core/src/integrations/aws-log-subscriptions.js";
 import {
@@ -49,6 +51,10 @@ import { workspaceIngestRequests } from "../workspace-limits.js";
 // cell secret instead of an ingest key. Each record's owner and subscription
 // name decide the workspace.
 //
+// Logs of a workspace with log masking turned on are decoded and masked
+// before they are forwarded (see log-masking.ts). Logs that cannot be masked
+// are refused with 400 rather than stored unmasked.
+//
 // A workspace billed per GB (see telemetry-billing.ts) is refused with 402
 // until its trial has started, and the uncompressed OTLP bytes the collector
 // accepts for it are counted.
@@ -67,6 +73,8 @@ export type IngestRouteDependencies = {
   // Requests one workspace may have in flight; see workspace-limits.ts.
   inFlight?: { tryAcquire(organizationId: string): (() => void) | null };
   logSubscriptionWorkspace?: (awsAccountId: string, region: string) => Promise<string | null>;
+  // The workspace's log masking, or null when it has none.
+  logMasking?: (organizationId: string) => Promise<LogMasker | null>;
   now: () => number;
   recordUse: (keyId: string) => Promise<void>;
 };
@@ -149,6 +157,7 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
   const cloudWatchLogsToken = dependencies.cloudWatchLogsToken ?? cloudWatchLogsIngestToken;
   const inFlight = dependencies.inFlight ?? workspaceIngestRequests;
   const billing = dependencies.billing ?? defaultBilling;
+  const logMasking = dependencies.logMasking ?? workspaceLogMasking.masker;
 
   // Whether the workspace may send telemetry. A failed billing check lets it
   // through, as telemetry-billing.ts documents.
@@ -225,11 +234,30 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
     organizationId: string;
     signal: string;
   }): Promise<Response | null> {
+    let body: ArrayBuffer | Uint8Array | string = input.body;
+    let contentEncoding = input.contentEncoding;
+    if (input.signal === "logs") {
+      try {
+        const masker = await logMasking(input.organizationId);
+        if (masker) {
+          body = (await maskOtlpLogsBody({ body, contentEncoding, contentType: input.contentType }, masker, maxDecompressedBytes)).body;
+          contentEncoding = null;
+        }
+      } catch (error) {
+        if (error instanceof LogMaskingError) return Response.json({ error: error.message }, { status: error.status });
+        console.warn(JSON.stringify({
+          errorMessage: error instanceof Error ? error.message : String(error),
+          event: "telemetry_log_masking_failed",
+          organizationId: input.organizationId,
+        }));
+        return null;
+      }
+    }
     const headers = new Headers({ "content-type": input.contentType, "x-superlog-project-id": input.organizationId });
-    if (input.contentEncoding) headers.set("content-encoding", input.contentEncoding);
+    if (contentEncoding) headers.set("content-encoding", contentEncoding);
     try {
       return await dependencies.forward(`${input.collector}/v1/${input.signal}`, {
-        body: input.body,
+        body: body as BodyInit,
         headers,
         method: "POST",
       });
@@ -359,7 +387,12 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
         if (payload.resourceLogs.length > 0) {
           const body = JSON.stringify(payload);
           const response = await forward({ body, collector, contentType: "application/json", organizationId: key.organizationId, signal: "logs" });
-          if (!response?.ok) return context.json({ error: "Telemetry ingest is unavailable" }, 503);
+          if (!response || response.status >= 500 || response.status === 429) {
+            return context.json({ error: "Telemetry ingest is unavailable" }, 503);
+          }
+          // A rejected batch, such as logs that could not be masked, will not
+          // succeed on retry.
+          if (!response.ok) return new Response(response.body, { headers: response.headers, status: response.status });
           await meter(key.organizationId, "logs", () => Buffer.byteLength(body));
         }
       } finally {
