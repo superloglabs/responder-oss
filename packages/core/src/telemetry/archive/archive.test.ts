@@ -43,12 +43,17 @@ describe("telemetry archive configuration", () => {
     expect(telemetryArchiveBucketSchema.safeParse("acme-archive").success).toBe(true);
     expect(telemetryArchiveBucketSchema.safeParse("Acme").success).toBe(false);
     expect(telemetryArchiveBucketSchema.safeParse("a..b").success).toBe(false);
+    expect(telemetryArchiveBucketSchema.safeParse("192.168.5.4").success).toBe(false);
+    expect(telemetryArchiveBucketSchema.safeParse("archive.2026.eu").success).toBe(true);
     expect(telemetryArchivePrefixSchema.parse("")).toBe("");
     expect(telemetryArchivePrefixSchema.parse("/superlog")).toBe("superlog/");
     expect(telemetryArchivePrefixSchema.parse("team/prod/")).toBe("team/prod/");
     expect(telemetryArchivePrefixSchema.safeParse("a//b").success).toBe(false);
     expect(telemetryArchivePrefixSchema.safeParse("a/../b").success).toBe(false);
     expect(telemetryArchivePrefixSchema.safeParse("a b").success).toBe(false);
+    // IAM reads these as wildcards in the role's resource ARN.
+    expect(telemetryArchivePrefixSchema.safeParse("a*").success).toBe(false);
+    expect(telemetryArchivePrefixSchema.safeParse("a?").success).toBe(false);
   });
 
   it("builds the quick-create link and CLI command with the stack parameters", () => {
@@ -75,7 +80,17 @@ describe("telemetry archive configuration", () => {
     expect(query.get("param_RoleName")).toBe("SuperlogTelemetryArchive-abc");
     const command = telemetryArchiveDeployCommand({ parameters, region: "eu-west-1", stackName: "SuperlogTelemetryArchive-abc" });
     expect(command).toContain("CAPABILITY_NAMED_IAM");
-    expect(command).toContain('Prefix=""');
+    expect(command).toContain("'Prefix=' \\");
+  });
+
+  it("quotes CLI parameter values for the shell", () => {
+    const command = telemetryArchiveDeployCommand({
+      parameters: { BucketName: "acme-archive", Prefix: "archive(1)/it's/" },
+      region: "eu-west-1",
+      stackName: "SuperlogTelemetryArchive-abc",
+    });
+    expect(command).toContain("'BucketName=acme-archive' \\");
+    expect(command.endsWith(`'Prefix=archive(1)/it'\\''s/'`)).toBe(true);
   });
 
   it("ships a template whose role can only put objects under the prefix", () => {
@@ -85,6 +100,10 @@ describe("telemetry archive configuration", () => {
     expect(template).toContain("sts:ExternalId");
     expect(template).toContain("^SuperlogTelemetryArchive-");
     expect(template).toContain("DeletionPolicy: Retain");
+    // The KMS key is usable only through S3, and the prefix pattern has no
+    // IAM wildcards.
+    expect(template).toContain("kms:ViaService");
+    expect(template).toContain("^$|^[A-Za-z0-9!_.()/-]{0,200}/$");
   });
 });
 
@@ -144,12 +163,16 @@ describe("telemetry archive slicing", () => {
   });
 
   it("splits by total into equal contiguous ranges, at most one per minute", () => {
-    expect(sliceHourByTotal(250, 100)).toEqual([
+    const ranges = sliceHourByTotal(250, 100);
+    expect(ranges).toEqual([
       { endMinute: 20, rows: 83, startMinute: 0 },
-      { endMinute: 40, rows: 83, startMinute: 20 },
+      { endMinute: 40, rows: 84, startMinute: 20 },
       { endMinute: 60, rows: 83, startMinute: 40 },
     ]);
-    expect(sliceHourByTotal(10_000, 1)).toHaveLength(60);
+    expect(ranges.reduce((sum, range) => sum + range.rows, 0)).toBe(250);
+    const many = sliceHourByTotal(10_007, 1);
+    expect(many).toHaveLength(60);
+    expect(many.reduce((sum, range) => sum + range.rows, 0)).toBe(10_007);
   });
 
   it("plans files per signal with stable keys and a manifest", () => {
@@ -167,8 +190,14 @@ describe("telemetry archive slicing", () => {
       ["logs", "p/logs/date=2026-03-05/hour=07/part-001.parquet", "2026-03-05T07:30:00.000Z", "2026-03-05T08:00:00.000Z"],
       ["traces", "p/traces/date=2026-03-05/hour=07/part-000.parquet", "2026-03-05T07:00:00.000Z", "2026-03-05T08:00:00.000Z"],
     ]);
-    const manifest = JSON.parse(telemetryArchiveManifest(plan)) as { files: unknown[]; format: string; version: number };
+    plan.files[0] = { ...plan.files[0]!, bytes: 100, done: true, rows: 7 };
+    const manifest = JSON.parse(telemetryArchiveManifest(plan)) as {
+      files: Array<{ rows: number | null }>;
+      format: string;
+      version: number;
+    };
     expect(manifest).toMatchObject({ format: "parquet", version: 1 });
-    expect(manifest.files).toHaveLength(3);
+    // Rows as written, not as planned; unknown until a file is written.
+    expect(manifest.files.map((file) => file.rows)).toEqual([7, null, null]);
   });
 });

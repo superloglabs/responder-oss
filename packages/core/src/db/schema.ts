@@ -1178,7 +1178,7 @@ export const telemetryArchives = pgTable(
     status: text("status").$type<TelemetryArchiveStatus>().notNull().default("awaiting_stack"),
     region: text("region").notNull(),
     bucket: text("bucket").notNull(),
-    // Empty, or ending in a slash.
+    // Empty, or ending in a slash without a leading one.
     prefix: text("prefix").notNull().default(""),
     createBucket: boolean("create_bucket").notNull().default(false),
     roleName: text("role_name").notNull(),
@@ -1194,8 +1194,18 @@ export const telemetryArchives = pgTable(
     lastExportedAt: timestamp("last_exported_at", { withTimezone: true }),
     lastError: text("last_error"),
     lastErrorAt: timestamp("last_error_at", { withTimezone: true }),
-    // Held by the worker exporting or checking the archive.
+    // Hours skipped because they were no longer stored. Kept until the next
+    // gap, so a later export does not hide it.
+    lastGap: text("last_gap"),
+    lastGapAt: timestamp("last_gap_at", { withTimezone: true }),
+    // Retryable failures in a row. Each one waits longer before the next try.
+    failureCount: integer("failure_count").notNull().default(0),
+    // Held by the worker exporting or checking the archive. After a retryable
+    // failure, the time the next try may start.
     leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    // Set by each claim. Worker writes match it, so a worker whose lease ran
+    // out cannot change the archive after another worker claims it.
+    leaseToken: uuid("lease_token"),
     createdBy: uuid("created_by").references(() => user.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedBy: uuid("updated_by").references(() => user.id, { onDelete: "set null" }),
@@ -1208,6 +1218,10 @@ export const telemetryArchives = pgTable(
     check(
       "telemetry_archives_status_check",
       sql`${table.status} IN ('awaiting_stack', 'checking', 'active', 'failed')`,
+    ),
+    check(
+      "telemetry_archives_prefix_check",
+      sql`${table.prefix} = '' OR (right(${table.prefix}, 1) = '/' AND left(${table.prefix}, 1) <> '/')`,
     ),
   ],
 );

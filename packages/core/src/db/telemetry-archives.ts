@@ -21,6 +21,8 @@ export interface TelemetryArchive {
   lastError: string | null;
   lastErrorAt: string | null;
   lastExportedAt: string | null;
+  lastGap: string | null;
+  lastGapAt: string | null;
   organizationId: string;
   prefix: string;
   region: string;
@@ -47,6 +49,8 @@ function toArchive(row: Row): TelemetryArchive {
     lastError: row.lastError,
     lastErrorAt: iso(row.lastErrorAt),
     lastExportedAt: iso(row.lastExportedAt),
+    lastGap: row.lastGap,
+    lastGapAt: iso(row.lastGapAt),
     organizationId: row.organizationId,
     prefix: row.prefix,
     region: row.region,
@@ -75,8 +79,8 @@ function isUniqueViolation(error: unknown): boolean {
 
 // Saves where the archive goes. The role name and external ID stay the same
 // across changes, so the customer updates the same stack. A changed
-// destination waits for the stack update and a new check; exports continue
-// from where they stopped.
+// destination, including whether the stack creates the bucket, waits for the
+// stack update and a new check; exports continue from where they stopped.
 export async function saveTelemetryArchiveDestination(input: {
   bucket: string;
   createBucket: boolean;
@@ -87,7 +91,7 @@ export async function saveTelemetryArchiveDestination(input: {
 }): Promise<TelemetryArchive> {
   const now = new Date();
   const table = telemetryArchives;
-  const unchanged = sql`${table.bucket} = ${input.bucket} AND ${table.prefix} = ${input.prefix} AND ${table.region} = ${input.region}`;
+  const unchanged = sql`${table.bucket} = ${input.bucket} AND ${table.prefix} = ${input.prefix} AND ${table.region} = ${input.region} AND ${table.createBucket} = ${input.createBucket}`;
   try {
     const [row] = await getDatabase()
       .insert(table)
@@ -107,6 +111,7 @@ export async function saveTelemetryArchiveDestination(input: {
           bucket: input.bucket,
           createBucket: input.createBucket,
           hourPlan: sql`CASE WHEN ${unchanged} THEN ${table.hourPlan} ELSE NULL END`,
+          leaseToken: sql`CASE WHEN ${unchanged} THEN ${table.leaseToken} ELSE NULL END`,
           prefix: input.prefix,
           region: input.region,
           status: sql`CASE WHEN ${unchanged} THEN ${table.status} ELSE 'awaiting_stack' END`,
@@ -137,6 +142,8 @@ export async function requestTelemetryArchiveCheck(input: {
     .update(telemetryArchives)
     .set({
       ...(input.accountId ? { accountId: input.accountId } : {}),
+      failureCount: 0,
+      leaseToken: null,
       leaseUntil: null,
       status: "checking",
       updatedAt: new Date(),
@@ -163,6 +170,20 @@ export async function deleteTelemetryArchive(organizationId: string): Promise<bo
 export interface ClaimedTelemetryArchive extends TelemetryArchive {
   accountId: string;
   hourPlan: TelemetryArchiveHourPlan | null;
+  leaseToken: string;
+}
+
+// Identifies one claim of an archive. Writes from an older claim do nothing.
+export interface TelemetryArchiveLease {
+  leaseToken: string;
+  organizationId: string;
+}
+
+function leased(lease: TelemetryArchiveLease) {
+  return and(
+    eq(telemetryArchives.organizationId, lease.organizationId),
+    eq(telemetryArchives.leaseToken, lease.leaseToken),
+  );
 }
 
 function toClaimed(row: Record<string, unknown>): ClaimedTelemetryArchive | null {
@@ -174,10 +195,14 @@ function toClaimed(row: Record<string, unknown>): ClaimedTelemetryArchive | null
     createdBy: row.created_by as string | null,
     encryptedExternalId: row.encrypted_external_id as string,
     exportedThrough: row.exported_through as Date | null,
+    failureCount: row.failure_count as number,
     hourPlan: null,
     lastError: row.last_error as string | null,
     lastErrorAt: row.last_error_at as Date | null,
     lastExportedAt: row.last_exported_at as Date | null,
+    lastGap: row.last_gap as string | null,
+    lastGapAt: row.last_gap_at as Date | null,
+    leaseToken: row.lease_token as string | null,
     leaseUntil: row.lease_until as Date | null,
     organizationId: row.organization_id as string,
     prefix: row.prefix as string,
@@ -187,9 +212,14 @@ function toClaimed(row: Record<string, unknown>): ClaimedTelemetryArchive | null
     updatedAt: row.updated_at as Date,
     updatedBy: row.updated_by as string | null,
   });
-  if (!archive.accountId) return null;
+  if (!archive.accountId || typeof row.lease_token !== "string") return null;
   const plan = telemetryArchiveHourPlanSchema.safeParse(row.hour_plan);
-  return { ...archive, accountId: archive.accountId, hourPlan: plan.success ? plan.data : null };
+  return {
+    ...archive,
+    accountId: archive.accountId,
+    hourPlan: plan.success ? plan.data : null,
+    leaseToken: row.lease_token,
+  };
 }
 
 const receivesTelemetry = sql`exists (
@@ -205,7 +235,8 @@ const receivesTelemetry = sql`exists (
 // Archives waiting for an access check, leased to this worker.
 export async function claimTelemetryArchivesToCheck(input: { leaseMs: number; limit: number }): Promise<ClaimedTelemetryArchive[]> {
   const result = await getDatabase().execute(sql`
-    update ${telemetryArchives} set lease_until = now() + make_interval(secs => ${input.leaseMs / 1000})
+    update ${telemetryArchives}
+    set lease_until = now() + make_interval(secs => ${input.leaseMs / 1000}), lease_token = gen_random_uuid()
     where ${telemetryArchives.organizationId} in (
       select archive.organization_id from ${telemetryArchives} archive
       where archive.status = 'checking'
@@ -227,7 +258,8 @@ export async function claimDueTelemetryArchives(input: {
   settleMs: number;
 }): Promise<ClaimedTelemetryArchive[]> {
   const result = await getDatabase().execute(sql`
-    update ${telemetryArchives} set lease_until = now() + make_interval(secs => ${input.leaseMs / 1000})
+    update ${telemetryArchives}
+    set lease_until = now() + make_interval(secs => ${input.leaseMs / 1000}), lease_token = gen_random_uuid()
     where ${telemetryArchives.organizationId} in (
       select archive.organization_id from ${telemetryArchives} archive
       where archive.status = 'active'
@@ -247,71 +279,74 @@ export async function claimDueTelemetryArchives(input: {
 
 // Access works: exports start with the current hour, or resume where they
 // stopped.
-export async function markTelemetryArchiveChecked(input: { organizationId: string; startHour: Date }): Promise<void> {
+export async function markTelemetryArchiveChecked(input: TelemetryArchiveLease & { startHour: Date }): Promise<void> {
   await getDatabase()
     .update(telemetryArchives)
     .set({
       exportedThrough: sql`coalesce(${telemetryArchives.exportedThrough}, ${input.startHour.toISOString()}::timestamptz)`,
+      failureCount: 0,
       lastError: null,
       lastErrorAt: null,
+      leaseToken: null,
       leaseUntil: null,
       status: "active",
     })
-    .where(and(eq(telemetryArchives.organizationId, input.organizationId), eq(telemetryArchives.status, "checking")));
+    .where(and(leased(input), eq(telemetryArchives.status, "checking")));
 }
 
 // Access was refused. Exports wait until someone fixes the stack and checks
 // again.
-export async function markTelemetryArchiveFailed(input: { message: string; organizationId: string }): Promise<void> {
+export async function markTelemetryArchiveFailed(input: TelemetryArchiveLease & { message: string }): Promise<void> {
   await getDatabase()
     .update(telemetryArchives)
-    .set({ lastError: input.message, lastErrorAt: new Date(), leaseUntil: null, status: "failed" })
-    .where(
-      and(
-        eq(telemetryArchives.organizationId, input.organizationId),
-        sql`${telemetryArchives.status} IN ('checking', 'active')`,
-      ),
-    );
+    .set({ lastError: input.message, lastErrorAt: new Date(), leaseToken: null, leaseUntil: null, status: "failed" })
+    .where(and(leased(input), sql`${telemetryArchives.status} IN ('checking', 'active')`));
 }
 
-// A retryable failure: the archive stays active and the hour is retried.
-export async function recordTelemetryArchiveError(input: { message: string; organizationId: string }): Promise<void> {
+// A retryable failure. The archive keeps its status and is tried again after
+// a delay that doubles with each failure in a row, from one minute up to an
+// hour, so failing archives do not take every pass's slots.
+export async function recordTelemetryArchiveError(input: TelemetryArchiveLease & { message: string }): Promise<void> {
+  const table = telemetryArchives;
   await getDatabase()
-    .update(telemetryArchives)
-    .set({ lastError: input.message, lastErrorAt: new Date(), leaseUntil: null })
-    .where(eq(telemetryArchives.organizationId, input.organizationId));
+    .update(table)
+    .set({
+      failureCount: sql`${table.failureCount} + 1`,
+      lastError: input.message,
+      lastErrorAt: new Date(),
+      leaseToken: null,
+      leaseUntil: sql`now() + make_interval(secs => least(3600, 60 * power(2, least(${table.failureCount}, 6))))`,
+    })
+    .where(and(leased(input), sql`${table.status} IN ('checking', 'active')`));
 }
 
-export async function saveTelemetryArchiveHourPlan(input: {
-  organizationId: string;
-  plan: TelemetryArchiveHourPlan;
-}): Promise<void> {
+export async function saveTelemetryArchiveHourPlan(
+  input: TelemetryArchiveLease & { plan: TelemetryArchiveHourPlan },
+): Promise<void> {
   await getDatabase()
     .update(telemetryArchives)
     .set({ hourPlan: input.plan })
-    .where(and(eq(telemetryArchives.organizationId, input.organizationId), eq(telemetryArchives.status, "active")));
+    .where(and(leased(input), eq(telemetryArchives.status, "active")));
 }
 
 // Moves the cursor past an exported hour, or past hours that are no longer
 // stored. Returns false when the archive changed meanwhile.
-export async function advanceTelemetryArchive(input: {
-  exportedThrough: Date;
-  gapMessage?: string;
-  organizationId: string;
-  previous: Date;
-}): Promise<boolean> {
+export async function advanceTelemetryArchive(
+  input: TelemetryArchiveLease & { exportedThrough: Date; gapMessage?: string; previous: Date },
+): Promise<boolean> {
+  const now = new Date();
   const rows = await getDatabase()
     .update(telemetryArchives)
     .set({
       exportedThrough: input.exportedThrough,
       hourPlan: null,
       ...(input.gapMessage
-        ? { lastError: input.gapMessage, lastErrorAt: new Date() }
-        : { lastError: null, lastErrorAt: null, lastExportedAt: new Date() }),
+        ? { lastGap: input.gapMessage, lastGapAt: now }
+        : { failureCount: 0, lastError: null, lastErrorAt: null, lastExportedAt: now }),
     })
     .where(
       and(
-        eq(telemetryArchives.organizationId, input.organizationId),
+        leased(input),
         eq(telemetryArchives.status, "active"),
         eq(telemetryArchives.exportedThrough, input.previous),
       ),
@@ -320,9 +355,9 @@ export async function advanceTelemetryArchive(input: {
   return rows.length > 0;
 }
 
-export async function releaseTelemetryArchive(organizationId: string): Promise<void> {
+export async function releaseTelemetryArchive(lease: TelemetryArchiveLease): Promise<void> {
   await getDatabase()
     .update(telemetryArchives)
-    .set({ leaseUntil: null })
-    .where(eq(telemetryArchives.organizationId, organizationId));
+    .set({ leaseToken: null, leaseUntil: null })
+    .where(leased(lease));
 }

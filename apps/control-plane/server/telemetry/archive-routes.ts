@@ -76,7 +76,7 @@ export type TelemetryArchiveView = Omit<TelemetryArchive, "externalId" | "organi
 };
 
 function canManage(role: string): boolean {
-  return role.split(",").some((value) => value === "owner" || value === "admin");
+  return role.split(",").some((value) => ["owner", "admin"].includes(value.trim()));
 }
 
 export function createArchiveRoutes(dependencies: ArchiveRouteDependencies = defaultDependencies) {
@@ -113,6 +113,8 @@ export function createArchiveRoutes(dependencies: ArchiveRouteDependencies = def
       lastError: archive.lastError,
       lastErrorAt: archive.lastErrorAt,
       lastExportedAt: archive.lastExportedAt,
+      lastGap: archive.lastGap,
+      lastGapAt: archive.lastGapAt,
       prefix: archive.prefix,
       region: archive.region,
       roleName: archive.roleName,

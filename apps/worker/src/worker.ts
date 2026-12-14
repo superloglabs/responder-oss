@@ -288,14 +288,23 @@ function checkLogWatches(): Promise<void> {
 }
 
 let telemetryArchivePass: Promise<void> | undefined;
+const telemetryArchiveShutdown = new AbortController();
 
 // Runs at most one archive pass at a time. Each hour's files are saved before
 // they are written, so a pass cut off by a restart resumes on the next one.
+// Access refusals are the customer's to fix and only shown to them; other
+// failures are reported.
 function exportTelemetryArchives(): Promise<void> {
-  telemetryArchivePass ??= runTelemetryArchivePass()
-    .then((result) => {
-      if (result.checked || result.failed || result.files || result.hours) {
+  telemetryArchivePass ??= runTelemetryArchivePass(undefined, telemetryArchiveShutdown.signal)
+    .then(async (result) => {
+      if (result.checked || result.errors || result.failed || result.files || result.hours) {
         console.log(JSON.stringify({ ...result, event: "telemetry_archive_pass" }));
+      }
+      if (result.errors > 0) {
+        await reportWorkerException(
+          new Error(`${result.errors} telemetry archives could not be exported or checked and will be retried`),
+          { operation: "telemetry_archives" },
+        ).catch(() => undefined);
       }
     })
     .catch((error: unknown) => {
@@ -861,6 +870,9 @@ async function shutdown(signal: string): Promise<void> {
   ]);
   if (pollers.telemetryAlerts) clearInterval(pollers.telemetryAlerts);
   if (pollers.telemetryArchives) clearInterval(pollers.telemetryArchives);
+  // The archive pass stops after its current file and releases its archives.
+  // A file still running after this wait is exported again by the next worker.
+  telemetryArchiveShutdown.abort();
   if (pollers.logWatches) clearInterval(pollers.logWatches);
   if (pollers.logWatchPurge) clearInterval(pollers.logWatchPurge);
   if (pollers.errorIssues) clearInterval(pollers.errorIssues);
@@ -879,6 +891,10 @@ async function shutdown(signal: string): Promise<void> {
   await linearTicketDrain;
   await remediationRecoveryDrain;
   await telemetryAlertPass;
+  await Promise.race([
+    telemetryArchivePass,
+    new Promise((resolve) => setTimeout(resolve, 60_000).unref()),
+  ]);
   await logWatchPass;
   await errorIssuePass;
   // An email being sent finishes, so it isn't sent again after a restart.

@@ -26,8 +26,8 @@ Parameters:
   Prefix:
     Type: String
     Default: ""
-    Description: Key prefix for archive objects, ending in a slash, or empty for the bucket root.
-    AllowedPattern: '^$|^[A-Za-z0-9!_.*()/-]{0,200}/$'
+    Description: Key prefix for archive objects, ending in a slash, or empty for the bucket root. No * or ?, which IAM reads as wildcards.
+    AllowedPattern: '^$|^[A-Za-z0-9!_.()/-]{0,200}/$'
   CreateBucket:
     Type: String
     Default: "false"
@@ -91,6 +91,10 @@ Resources:
                     - kms:GenerateDataKey
                     - kms:Decrypt
                   Resource: !Ref KmsKeyArn
+                  # Only for S3 writes to the bucket, not direct key use.
+                  Condition:
+                    StringEquals:
+                      kms:ViaService: !Sub 's3.${AWS::Region}.amazonaws.com'
                 - !Ref AWS::NoValue
       AssumeRolePolicyDocument:
         Version: "2012-10-17"

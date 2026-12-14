@@ -75,8 +75,10 @@ const defaultSts: StsFactory = (credentials) =>
   new STSClient({ region: AWS_MCP_SIGNING_REGION, ...(credentials ? { credentials } : {}) });
 
 // Limits the session to putting objects under the archive prefix, whatever
-// else the customer's role was given.
-export function telemetryArchiveSessionPolicy(target: Pick<TelemetryArchiveTarget, "bucket" | "prefix">): string {
+// else the customer's role was given. KMS keys can be used only through S3.
+export function telemetryArchiveSessionPolicy(
+  target: Pick<TelemetryArchiveTarget, "bucket" | "prefix" | "region">,
+): string {
   return JSON.stringify({
     Statement: [
       {
@@ -84,7 +86,12 @@ export function telemetryArchiveSessionPolicy(target: Pick<TelemetryArchiveTarge
         Effect: "Allow",
         Resource: `arn:aws:s3:::${target.bucket}/${target.prefix}*`,
       },
-      { Action: ["kms:GenerateDataKey", "kms:Decrypt"], Effect: "Allow", Resource: "*" },
+      {
+        Action: ["kms:GenerateDataKey", "kms:Decrypt"],
+        Condition: { StringEquals: { "kms:ViaService": `s3.${target.region}.amazonaws.com` } },
+        Effect: "Allow",
+        Resource: "*",
+      },
     ],
     Version: "2012-10-17",
   });
@@ -305,18 +312,18 @@ export function s3TelemetryArchiveUploader(s3: S3Client): TelemetryArchiveUpload
   };
 }
 
-// Streams one file from ClickHouse to S3 and returns its size. The server
-// finishes the query before it answers, so a failed query returns an error
-// instead of a truncated file.
+// Streams one file from ClickHouse to S3 and returns its size and row count.
+// The server finishes the query before it answers, so a failed query returns
+// an error instead of a truncated file, and its summary has the final count.
 export async function exportTelemetryArchiveFile(input: {
   bucket: string;
   client: ClickHouseClient;
   file: TelemetryArchiveFile;
   organizationId: string;
   uploader: TelemetryArchiveUploader;
-}): Promise<number> {
+}): Promise<{ bytes: number; rows: number | undefined }> {
   const table = telemetryArchiveTable(input.file.signal);
-  const { stream } = await input.client.exec({
+  const { stream, summary } = await input.client.exec({
     clickhouse_settings: {
       max_execution_time: 60,
       output_format_parquet_compression_method: "zstd",
@@ -337,7 +344,8 @@ export async function exportTelemetryArchiveFile(input: {
     contentType: "application/vnd.apache.parquet",
     key: input.file.key,
   });
-  return counter.bytes();
+  const rows = Number(summary?.result_rows);
+  return { bytes: counter.bytes(), rows: Number.isSafeInteger(rows) && rows >= 0 ? rows : undefined };
 }
 
 export async function writeTelemetryArchiveManifest(input: {

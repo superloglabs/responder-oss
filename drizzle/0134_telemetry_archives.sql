@@ -13,12 +13,17 @@ CREATE TABLE "telemetry_archives" (
 	"last_exported_at" timestamp with time zone,
 	"last_error" text,
 	"last_error_at" timestamp with time zone,
+	"last_gap" text,
+	"last_gap_at" timestamp with time zone,
+	"failure_count" integer DEFAULT 0 NOT NULL,
 	"lease_until" timestamp with time zone,
+	"lease_token" uuid,
 	"created_by" uuid,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_by" uuid,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "telemetry_archives_status_check" CHECK ("telemetry_archives"."status" IN ('awaiting_stack', 'checking', 'active', 'failed'))
+	CONSTRAINT "telemetry_archives_status_check" CHECK ("telemetry_archives"."status" IN ('awaiting_stack', 'checking', 'active', 'failed')),
+	CONSTRAINT "telemetry_archives_prefix_check" CHECK ("telemetry_archives"."prefix" = '' OR (right("telemetry_archives"."prefix", 1) = '/' AND left("telemetry_archives"."prefix", 1) <> '/'))
 );
 --> statement-breakpoint
 ALTER TABLE "telemetry_archives" ADD CONSTRAINT "telemetry_archives_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint

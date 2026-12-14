@@ -55,6 +55,10 @@ describe("archive role", () => {
       Resource: "arn:aws:s3:::acme-archive/superlog/*",
     });
     expect(telemetryArchiveSessionPolicy(target)).not.toContain("s3:GetObject");
+    // KMS keys work only through S3 in the bucket's region.
+    expect(policy.Statement[1]).toMatchObject({
+      Condition: { StringEquals: { "kms:ViaService": "s3.eu-west-1.amazonaws.com" } },
+    });
   });
 
   it("reports a refused role as an access error", async () => {
@@ -108,6 +112,10 @@ describe("parquet byte counter", () => {
     await expect(buffer(Readable.from([Buffer.from("Code: 241. DB::Exception")]).pipe(parquetByteCounter()))).rejects.toThrow(
       /complete Parquet/u,
     );
+    // A whole header but no footer.
+    await expect(buffer(Readable.from([Buffer.from("PAR1abcdefgh")]).pipe(parquetByteCounter()))).rejects.toThrow(
+      /complete Parquet/u,
+    );
   });
 });
 
@@ -115,9 +123,14 @@ describe("archive export", () => {
   it("streams one file's query as Parquet to its key", async () => {
     const exec = vi.fn<
       (params: { clickhouse_settings: Record<string, unknown>; query: string; query_params: Record<string, unknown> }) => Promise<object>
-    >(async () => ({ query_id: "q", response_headers: {}, stream: Readable.from([parquet()]) }));
+    >(async () => ({
+      query_id: "q",
+      response_headers: {},
+      stream: Readable.from([parquet()]),
+      summary: { result_rows: "10" },
+    }));
     const uploaded: Array<{ body: Buffer; key: string }> = [];
-    const bytes = await exportTelemetryArchiveFile({
+    const written = await exportTelemetryArchiveFile({
       bucket: "acme-archive",
       client: { exec } as unknown as ClickHouseClient,
       file: {
@@ -136,7 +149,7 @@ describe("archive export", () => {
         },
       },
     });
-    expect(bytes).toBe(12);
+    expect(written).toEqual({ bytes: 12, rows: 10 });
     expect(uploaded).toEqual([{ body: parquet(), key: "superlog/logs/date=2026-03-05/hour=07/part-000.parquet" }]);
     const params = exec.mock.calls[0]![0];
     expect(params.query).toMatch(/FROM otel_logs WHERE .* FORMAT Parquet$/u);

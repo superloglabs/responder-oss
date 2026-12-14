@@ -15,6 +15,8 @@ const archive: TelemetryArchive = {
   lastError: null,
   lastErrorAt: null,
   lastExportedAt: null,
+  lastGap: null,
+  lastGapAt: null,
   organizationId,
   prefix: "superlog/",
   region: "eu-west-1",
@@ -105,6 +107,7 @@ describe("telemetry archive routes", () => {
     expect(dependencies.save).not.toHaveBeenCalled();
     expect(dependencies.delete).not.toHaveBeenCalled();
     expect((await routes({}, "member,admin").app.request("/", { method: "DELETE" })).status).toBe(204);
+    expect((await routes({}, "member, admin").app.request("/", { method: "DELETE" })).status).toBe(204);
   });
 
   it("serves the template for manual deploys", async () => {

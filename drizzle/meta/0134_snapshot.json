@@ -1,5 +1,5 @@
 {
-  "id": "ea0773d8-d57b-4f07-b758-f45916f1b616",
+  "id": "2279fd36-0ba1-4fa4-abc8-e010ab612bb4",
   "prevId": "207589f2-9cc8-4eea-b3ae-cc5772b2dce5",
   "version": "7",
   "dialect": "postgresql",
@@ -13487,9 +13487,34 @@
           "primaryKey": false,
           "notNull": false
         },
+        "last_gap": {
+          "name": "last_gap",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_gap_at": {
+          "name": "last_gap_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "failure_count": {
+          "name": "failure_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "lease_until": {
           "name": "lease_until",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lease_token": {
+          "name": "lease_token",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": false
         },
@@ -13612,6 +13637,10 @@
         "telemetry_archives_status_check": {
           "name": "telemetry_archives_status_check",
           "value": "\"telemetry_archives\".\"status\" IN ('awaiting_stack', 'checking', 'active', 'failed')"
+        },
+        "telemetry_archives_prefix_check": {
+          "name": "telemetry_archives_prefix_check",
+          "value": "\"telemetry_archives\".\"prefix\" = '' OR (right(\"telemetry_archives\".\"prefix\", 1) = '/' AND left(\"telemetry_archives\".\"prefix\", 1) <> '/')"
         }
       },
       "isRLSEnabled": false

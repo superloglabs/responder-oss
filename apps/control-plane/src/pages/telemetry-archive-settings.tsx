@@ -34,6 +34,7 @@ export function TelemetryArchiveSettingsPage() {
   useDocumentTitle("Archive");
   // Undefined while loading; null when this workspace cannot archive here.
   const [state, setState] = useState<TelemetryArchiveState | null | undefined>(undefined);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const loadGeneration = useRef(0);
@@ -46,8 +47,7 @@ export function TelemetryArchiveSettingsPage() {
 
   useEffect(() => {
     reload().catch((cause: unknown) => {
-      setState(null);
-      setError(cause instanceof Error ? cause.message : "Unable to load the archive");
+      setLoadError(cause instanceof Error ? cause.message : "Unable to load the archive");
     });
   }, []);
 
@@ -81,7 +81,9 @@ export function TelemetryArchiveSettingsPage() {
 
         {error ? <p className="settingsNotice settingsNotice--error">{error}</p> : null}
 
-        {state === undefined ? <MemberListSkeleton /> : state === null ? (
+        {loadError ? (
+          <p className="settingsNotice settingsNotice--error">{loadError}</p>
+        ) : state === undefined ? <MemberListSkeleton /> : state === null ? (
           <p className="settingsEmpty">Archives are not available for this workspace in this region.</p>
         ) : !archive || editing ? (
           canManage ? (
@@ -253,6 +255,12 @@ function ArchiveDetails({
           <p className="settingsNotice settingsNotice--error">
             {archive.lastError}
             {archive.lastErrorAt ? ` (${formatUtc(archive.lastErrorAt)})` : null}
+          </p>
+        ) : null}
+        {archive.lastGap ? (
+          <p className="settingsNotice">
+            {archive.lastGap}
+            {archive.lastGapAt ? ` (${formatUtc(archive.lastGapAt)})` : null}
           </p>
         ) : null}
         <div className="memberList">

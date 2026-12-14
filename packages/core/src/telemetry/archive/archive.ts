@@ -52,23 +52,25 @@ export function createTelemetryArchiveExternalId(): string {
   return randomBytes(24).toString("hex");
 }
 
-// S3 bucket naming rules, without the dotted IP form, which S3 refuses anyway.
+// S3 bucket naming rules.
 export const telemetryArchiveBucketSchema = z
   .string()
   .trim()
   .min(3)
   .max(63)
   .regex(/^[a-z0-9][a-z0-9.-]*[a-z0-9]$/u, "Use lowercase letters, numbers, dots, and hyphens")
-  .refine((value) => !value.includes(".."), "Bucket names cannot contain two dots in a row");
+  .refine((value) => !value.includes(".."), "Bucket names cannot contain two dots in a row")
+  .refine((value) => !/^\d+\.\d+\.\d+\.\d+$/u.test(value), "Bucket names cannot look like an IP address");
 
 // Stored without a leading slash and with a trailing one, or empty for the
-// bucket root, so keys join without doubled slashes.
+// bucket root, so keys join without doubled slashes. No `*` or `?`: IAM reads
+// them as wildcards in the role's resource ARN.
 export const telemetryArchivePrefixSchema = z
   .string()
   .trim()
   .max(200)
   .transform((value) => value.replace(/^\/+/u, "").replace(/\/+$/u, ""))
-  .refine((value) => /^[A-Za-z0-9!_.*()/-]*$/u.test(value), "Use letters, numbers, and ! _ . * ( ) / -")
+  .refine((value) => /^[A-Za-z0-9!_.()/-]*$/u.test(value), "Use letters, numbers, and ! _ . ( ) / -")
   .refine((value) => !value || !value.split("/").some((part) => part === "" || part === "." || part === ".."), {
     message: "Remove empty, . or .. path segments",
   })
@@ -124,7 +126,13 @@ export function telemetryArchiveQuickCreateUrl(input: {
   return `https://${input.region}.console.aws.amazon.com/cloudformation/home?region=${input.region}#/stacks/quickcreate?${query}`;
 }
 
-// The same stack for people who deploy with the AWS CLI.
+// Quotes a value for a POSIX shell.
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+// The same stack for people who deploy with the AWS CLI. Values are quoted,
+// since a prefix can hold characters the shell would read.
 export function telemetryArchiveDeployCommand(input: {
   parameters: Record<string, string>;
   region: string;
@@ -138,7 +146,7 @@ export function telemetryArchiveDeployCommand(input: {
     "  --capabilities CAPABILITY_NAMED_IAM \\",
     "  --parameter-overrides \\",
     ...Object.entries(input.parameters).map(
-      ([name, value], index, all) => `    ${name}=${value === "" ? '""' : value}${index === all.length - 1 ? "" : " \\"}`,
+      ([name, value], index, all) => `    ${shellQuote(`${name}=${value}`)}${index === all.length - 1 ? "" : " \\"}`,
     ),
   ].join("\n");
 }
@@ -264,10 +272,12 @@ export interface TelemetryArchiveFile {
   // Exclusive end and inclusive start, as ISO strings.
   end: string;
   key: string;
-  // Rows the rollups counted when the hour was planned.
+  // Rows the rollups counted when the hour was planned. For exponential
+  // histograms, which are counted for the whole hour, an even share of it.
   plannedRows: number;
-  // Bytes written, once done.
+  // Bytes and rows written, once done.
   bytes?: number;
+  rows?: number;
   signal: TelemetryArchiveSignal;
   start: string;
 }
@@ -288,6 +298,7 @@ export const telemetryArchiveHourPlanSchema: z.ZodType<TelemetryArchiveHourPlan>
       end: z.string(),
       key: z.string(),
       plannedRows: z.number().int().nonnegative(),
+      rows: z.number().int().nonnegative().optional(),
       signal: z.enum([
         "logs",
         "traces",
@@ -362,17 +373,19 @@ export function sliceHourByMinuteCounts(
   return ranges;
 }
 
-// Splits an hour into equal minute ranges from its total row count.
+// Splits an hour into equal minute ranges from its total row count. Each
+// range gets its share of the total, rounded so the shares add up to it.
 export function sliceHourByTotal(
   total: number,
   maxRows: number,
 ): ArchiveMinuteRange[] {
   if (total <= 0) return [];
   const parts = Math.min(60, Math.max(1, Math.ceil(total / maxRows)));
+  const share = (minute: number) => Math.round((total * minute) / 60);
   return Array.from({ length: parts }, (_, index) => {
     const startMinute = Math.round((index * 60) / parts);
     const endMinute = Math.round(((index + 1) * 60) / parts);
-    return { endMinute, rows: Math.round((total * (endMinute - startMinute)) / 60), startMinute };
+    return { endMinute, rows: share(endMinute) - share(startMinute), startMinute };
   });
 }
 
@@ -405,7 +418,8 @@ export function telemetryArchiveManifest(plan: TelemetryArchiveHourPlan): string
         bytes: file.bytes ?? null,
         end: file.end,
         key: file.key,
-        rows: file.plannedRows,
+        // As ClickHouse reported when it wrote the file.
+        rows: file.rows ?? null,
         signal: file.signal,
         start: file.start,
       })),

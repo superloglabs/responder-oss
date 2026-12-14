@@ -88,9 +88,34 @@ export const defaultTelemetryArchiveDependencies: TelemetryArchiveDependencies =
 
 export interface TelemetryArchivePassResult {
   checked: number;
+  // Retryable failures, such as a slow query or S3 throttling. These are ours
+  // to look at.
+  errors: number;
+  // Archives whose customer refused access. These wait for the customer.
   failed: number;
   files: number;
   hours: number;
+}
+
+function lease(archive: ClaimedTelemetryArchive) {
+  return { leaseToken: archive.leaseToken, organizationId: archive.organizationId };
+}
+
+// Access refusals stop the archive until someone checks it again; anything
+// else is retried after a delay.
+async function recordFailure(
+  dependencies: TelemetryArchiveDependencies,
+  archive: ClaimedTelemetryArchive,
+  error: unknown,
+  result: TelemetryArchivePassResult,
+): Promise<void> {
+  if (isTelemetryArchiveAccessError(error)) {
+    await dependencies.markFailed({ ...lease(archive), message: message(error) });
+    result.failed += 1;
+  } else {
+    await dependencies.recordError({ ...lease(archive), message: message(error) });
+    result.errors += 1;
+  }
 }
 
 function target(archive: ClaimedTelemetryArchive): TelemetryArchiveTarget {
@@ -126,18 +151,17 @@ async function checkArchives(
   for (const archive of archives) {
     try {
       await dependencies.check(target(archive), config);
-      await dependencies.markChecked({ organizationId: archive.organizationId, startHour: startOfHour(dependencies.now()) });
-      result.checked += 1;
     } catch (error) {
-      // Any failure here is shown to the person who asked for the check.
-      await dependencies.markFailed({ message: message(error), organizationId: archive.organizationId });
-      result.failed += 1;
+      await recordFailure(dependencies, archive, error, result);
+      continue;
     }
+    await dependencies.markChecked({ ...lease(archive), startHour: startOfHour(dependencies.now()) });
+    result.checked += 1;
   }
 }
 
-// Exports the archive's settled hours in order until it catches up or the
-// pass runs out of time. Each hour's files are planned and saved first, so a
+// Exports the archive's settled hours in order until it catches up, the pass
+// runs out of time, or the worker stops. Each hour's files are planned and saved first, so a
 // retry writes the same keys and skips files already written.
 async function exportArchive(
   dependencies: TelemetryArchiveDependencies,
@@ -145,19 +169,20 @@ async function exportArchive(
   client: ClickHouseClient,
   archive: ClaimedTelemetryArchive,
   deadline: number,
+  signal: AbortSignal | undefined,
   result: TelemetryArchivePassResult,
 ): Promise<void> {
   let exportedThrough = new Date(archive.exportedThrough!);
   let plan = archive.hourPlan;
   let uploader: TelemetryArchiveUploader | undefined;
-  while (dependencies.now().getTime() < deadline) {
+  while (dependencies.now().getTime() < deadline && !signal?.aborted) {
     const now = dependencies.now();
     const oldest = startOfHour(new Date(now.getTime() - retentionMs));
     if (exportedThrough < oldest) {
       const advanced = await dependencies.advance({
+        ...lease(archive),
         exportedThrough: oldest,
         gapMessage: `Hours from ${exportedThrough.toISOString()} to ${oldest.toISOString()} were no longer stored and were not archived.`,
-        organizationId: archive.organizationId,
         previous: exportedThrough,
       });
       if (!advanced) return;
@@ -175,15 +200,17 @@ async function exportArchive(
         organizationId: archive.organizationId,
         prefix: archive.prefix,
       });
-      await dependencies.savePlan({ organizationId: archive.organizationId, plan });
+      await dependencies.savePlan({ ...lease(archive), plan });
     }
     uploader ??= await dependencies.uploader(target(archive), config);
-    plan = await exportPlannedFiles(dependencies, client, archive, plan, uploader, result);
+    const exported = await exportPlannedFiles(dependencies, client, archive, plan, uploader, signal, result);
+    if (!exported) return;
+    plan = exported;
     // Written for empty hours too, so a reader can tell an hour without
     // telemetry from one not exported yet.
     await dependencies.writeManifest({ bucket: archive.bucket, plan, prefix: archive.prefix, uploader });
     const next = new Date(hour.getTime() + hourMs);
-    if (!(await dependencies.advance({ exportedThrough: next, organizationId: archive.organizationId, previous: exportedThrough }))) {
+    if (!(await dependencies.advance({ ...lease(archive), exportedThrough: next, previous: exportedThrough }))) {
       return;
     }
     exportedThrough = next;
@@ -198,50 +225,53 @@ async function exportPlannedFiles(
   archive: ClaimedTelemetryArchive,
   plan: TelemetryArchiveHourPlan,
   uploader: TelemetryArchiveUploader,
+  signal: AbortSignal | undefined,
   result: TelemetryArchivePassResult,
-): Promise<TelemetryArchiveHourPlan> {
+): Promise<TelemetryArchiveHourPlan | null> {
   const files = [...plan.files];
   for (const [index, file] of files.entries()) {
     if (file.done) continue;
-    const bytes = await dependencies.exportFile({
+    // The saved plan lets the next pass pick up from here.
+    if (signal?.aborted) return null;
+    const { bytes, rows } = await dependencies.exportFile({
       bucket: archive.bucket,
       client,
       file,
       organizationId: archive.organizationId,
       uploader,
     });
-    files[index] = { ...file, bytes, done: true };
+    files[index] = { ...file, bytes, done: true, ...(rows === undefined ? {} : { rows }) };
     // Saved after every file, so a retry resumes after it.
-    await dependencies.savePlan({ organizationId: archive.organizationId, plan: { ...plan, files } });
+    await dependencies.savePlan({ ...lease(archive), plan: { ...plan, files } });
     result.files += 1;
   }
   return { ...plan, files };
 }
 
-// One pass: access checks first, then exports of settled hours.
+// One pass: access checks first, then exports of settled hours. When the
+// signal aborts, the pass stops after the file in progress and releases its
+// archives for the next worker.
 export async function runTelemetryArchivePass(
   dependencies: TelemetryArchiveDependencies = defaultTelemetryArchiveDependencies,
+  signal?: AbortSignal,
 ): Promise<TelemetryArchivePassResult> {
-  const result: TelemetryArchivePassResult = { checked: 0, failed: 0, files: 0, hours: 0 };
+  const result: TelemetryArchivePassResult = { checked: 0, errors: 0, failed: 0, files: 0, hours: 0 };
   const config = dependencies.config();
   if (!config) return result;
   await checkArchives(dependencies, config, result);
   const client = dependencies.client();
   if (!client) return result;
+  if (signal?.aborted) return result;
   const deadline = dependencies.now().getTime() + passBudgetMs;
   const archives = await dependencies.claimDue({ leaseMs, limit: archivesPerPass, settleMs: telemetryArchiveSettleMs });
   for (const archive of archives) {
     try {
-      await exportArchive(dependencies, config, client, archive, deadline, result);
-      await dependencies.release(archive.organizationId);
+      await exportArchive(dependencies, config, client, archive, deadline, signal, result);
     } catch (error) {
-      if (isTelemetryArchiveAccessError(error)) {
-        await dependencies.markFailed({ message: message(error), organizationId: archive.organizationId });
-      } else {
-        await dependencies.recordError({ message: message(error), organizationId: archive.organizationId });
-      }
-      result.failed += 1;
+      await recordFailure(dependencies, archive, error, result);
+      continue;
     }
+    await dependencies.release(lease(archive));
   }
   return result;
 }
