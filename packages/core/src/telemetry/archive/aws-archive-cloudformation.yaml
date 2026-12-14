@@ -22,7 +22,11 @@ Parameters:
   BucketName:
     Type: String
     Description: The S3 bucket the archive is written to.
-    AllowedPattern: '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+    MinLength: 3
+    MaxLength: 63
+    # Lowercase letters, numbers, dots, and hyphens; starts and ends with a
+    # letter or number; no two dots in a row.
+    AllowedPattern: '^[a-z0-9]((\.?[a-z0-9-])*\.?[a-z0-9])?$'
   Prefix:
     Type: String
     Default: ""

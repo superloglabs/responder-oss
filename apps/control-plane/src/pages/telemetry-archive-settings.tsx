@@ -45,11 +45,18 @@ export function TelemetryArchiveSettingsPage() {
     if (generation === loadGeneration.current) setState(loaded);
   }
 
+  function showLoadError(cause: unknown) {
+    setLoadError(cause instanceof Error ? cause.message : "Unable to load the archive");
+  }
+
   useEffect(() => {
-    reload().catch((cause: unknown) => {
-      setLoadError(cause instanceof Error ? cause.message : "Unable to load the archive");
-    });
+    reload().catch(showLoadError);
   }, []);
+
+  function retryLoad() {
+    setLoadError(null);
+    reload().catch(showLoadError);
+  }
 
   // The worker checks access within a minute or so.
   const checking = state?.archive?.status === "checking";
@@ -82,7 +89,12 @@ export function TelemetryArchiveSettingsPage() {
         {error ? <p className="settingsNotice settingsNotice--error">{error}</p> : null}
 
         {loadError ? (
-          <p className="settingsNotice settingsNotice--error">{loadError}</p>
+          <>
+            <p className="settingsNotice settingsNotice--error">{loadError}</p>
+            <button className="button button--secondary" onClick={retryLoad} type="button">
+              Try again
+            </button>
+          </>
         ) : state === undefined ? <MemberListSkeleton /> : state === null ? (
           <p className="settingsEmpty">Archives are not available for this workspace in this region.</p>
         ) : !archive || editing ? (

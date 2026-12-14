@@ -143,9 +143,15 @@ describe.skipIf(!testUrl)("telemetry archives (PostgreSQL)", () => {
     expect(advanced?.lastExportedAt).not.toBeNull();
     expect((await row()).hourPlan).toBeNull();
 
-    // A gap stays on record after the next hour is exported.
+    // A gap clears an earlier error and stays on record after the next hour
+    // is exported.
+    await getDatabase()
+      .update(telemetryArchives)
+      .set({ failureCount: 3, lastError: "Timeout exceeded" })
+      .where(eq(telemetryArchives.organizationId, organizationId));
     const later = new Date(next.getTime() + 3_600_000);
     expect(await advanceTelemetryArchive({ ...lease, exportedThrough: later, gapMessage: "Hours were skipped", previous: next })).toBe(true);
+    expect(await row()).toMatchObject({ failureCount: 0, lastError: null, lastGap: "Hours were skipped" });
     expect(await advanceTelemetryArchive({ ...lease, exportedThrough: new Date(later.getTime() + 3_600_000), previous: later })).toBe(true);
     expect(await getTelemetryArchive(organizationId)).toMatchObject({ lastError: null, lastGap: "Hours were skipped" });
     await releaseTelemetryArchive(lease);

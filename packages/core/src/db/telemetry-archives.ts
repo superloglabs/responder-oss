@@ -340,9 +340,11 @@ export async function advanceTelemetryArchive(
     .set({
       exportedThrough: input.exportedThrough,
       hourPlan: null,
-      ...(input.gapMessage
-        ? { lastGap: input.gapMessage, lastGapAt: now }
-        : { failureCount: 0, lastError: null, lastErrorAt: null, lastExportedAt: now }),
+      // Either way the archive made progress, so earlier errors are cleared.
+      failureCount: 0,
+      lastError: null,
+      lastErrorAt: null,
+      ...(input.gapMessage ? { lastGap: input.gapMessage, lastGapAt: now } : { lastExportedAt: now }),
     })
     .where(
       and(

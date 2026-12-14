@@ -48,6 +48,13 @@ describe("saving and checking", () => {
       "/api/telemetry/archive",
       expect.objectContaining({ method: "PUT" }),
     );
+    const init = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1];
+    expect(JSON.parse(init.body as string)).toEqual({
+      bucket: "example-archive",
+      createBucket: false,
+      prefix: "",
+      region: "eu-west-1",
+    });
   });
 
   it("throws the server's message when a save or check is refused", async () => {
