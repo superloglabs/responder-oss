@@ -1,65 +1,57 @@
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { AppShell } from "../components/app-shell";
 import { MemberListSkeleton } from "../components/screen-skeletons";
 import { SettingsHeading } from "../components/settings-heading";
-import { SelectField, Switch, TextAreaField, TextField } from "../design-system";
 import {
   fetchLogMasking,
   type LogMaskingConfig,
   type LogMaskingDetectorId,
   type LogMaskingRule,
   type LogMaskingState,
-  maskingChanged,
   previewLogMasking,
-  ruleSummary,
   saveLogMasking,
 } from "../log-masking-api";
 import { useDocumentTitle } from "../use-document-title";
+import "./log-masking-settings.css";
 
 type RuleKind = LogMaskingRule["kind"];
 
-const kindOptions = [
-  { description: "Replaces each match in log text and attribute values.", label: "Text pattern", value: "pattern" as const },
-  { description: "Replaces the whole value of matching attributes.", label: "Attribute key", value: "attribute" as const },
-];
-
 const defaultReplacement = "[REDACTED]";
-
 const sampleText = "User jane@example.com signed in from 203.0.113.7 with password=hunter2";
+
+// Which row is saving, or saved a moment ago. Toggles and rule changes save
+// as soon as they are made.
+type RowStatus = { id: string; state: "saved" | "saving" } | null;
 
 export function LogMaskingSettingsPage() {
   useDocumentTitle("Log masking");
   // Undefined while loading; null when this workspace cannot send telemetry to this cell.
   const [state, setState] = useState<LogMaskingState | null | undefined>(undefined);
-  const [draft, setDraft] = useState<LogMaskingConfig>({ detectors: [], rules: [] });
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [kind, setKind] = useState<RuleKind>("pattern");
-  const [name, setName] = useState("");
-  const [match, setMatch] = useState("");
-  const [replacement, setReplacement] = useState("");
+  const [status, setStatus] = useState<RowStatus>(null);
+  const [adding, setAdding] = useState(false);
   const [sample, setSample] = useState(sampleText);
   const [preview, setPreview] = useState<{ error: string | null; masked: string } | null>(null);
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => {
     fetchLogMasking()
-      .then((loaded) => {
-        setState(loaded);
-        if (loaded) setDraft({ detectors: loaded.settings.detectors, rules: loaded.settings.rules });
-      })
+      .then(setState)
       .catch((cause: unknown) => {
         setState(null);
         setError(cause instanceof Error ? cause.message : "Unable to load log masking");
       });
+    return () => clearTimeout(savedTimer.current);
   }, []);
 
-  // The sample masked with the rules on the page, saved or not.
+  const config: LogMaskingConfig | null = state ? { detectors: state.settings.detectors, rules: state.settings.rules } : null;
+
+  // The sample masked with the saved rules.
   useEffect(() => {
-    if (!state || !sample) return;
+    if (!config || !sample) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      previewLogMasking(draft, sample, controller.signal)
+      previewLogMasking(config, sample, controller.signal)
         .then((masked) => setPreview({ error: null, masked }))
         .catch((cause: unknown) => {
           if (controller.signal.aborted) return;
@@ -70,54 +62,54 @@ export function LogMaskingSettingsPage() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [draft, sample, state]);
+    // The saved settings change only when a save finishes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state?.settings, sample]);
 
   const canEdit = state?.canEdit ?? false;
-  const changed = useMemo(
-    () => (state ? maskingChanged({ detectors: state.settings.detectors, rules: state.settings.rules }, draft) : false),
-    [draft, state],
-  );
+  const busy = status?.state === "saving";
 
-  function toggleDetector(id: LogMaskingDetectorId, on: boolean) {
-    setNotice(null);
-    setDraft((current) => ({
-      ...current,
-      detectors: on ? [...current.detectors.filter((value) => value !== id), id] : current.detectors.filter((value) => value !== id),
-    }));
-  }
-
-  function addRule(event: FormEvent) {
-    event.preventDefault();
-    setNotice(null);
-    const base = { id: crypto.randomUUID(), name: name.trim(), replacement: replacement || defaultReplacement };
-    const rule: LogMaskingRule = kind === "pattern"
-      ? { ...base, kind, pattern: match }
-      : { ...base, key: match.trim(), kind };
-    setDraft((current) => ({ ...current, rules: [...current.rules, rule] }));
-    setName("");
-    setMatch("");
-    setReplacement("");
-  }
-
-  function removeRule(id: string) {
-    setNotice(null);
-    setDraft((current) => ({ ...current, rules: current.rules.filter((rule) => rule.id !== id) }));
-  }
-
-  async function save() {
-    setSaving(true);
+  // Saves the whole configuration. On failure the page keeps what was saved
+  // before, so a toggle flips back.
+  async function persist(next: LogMaskingConfig, rowId: string): Promise<boolean> {
+    clearTimeout(savedTimer.current);
+    setStatus({ id: rowId, state: "saving" });
     setError(null);
-    setNotice(null);
     try {
-      const settings = await saveLogMasking(draft);
+      const settings = await saveLogMasking(next);
       setState((current) => (current ? { ...current, settings } : current));
-      setDraft({ detectors: settings.detectors, rules: settings.rules });
-      setNotice("Saved. Logs received from now on are masked with these rules.");
+      setStatus({ id: rowId, state: "saved" });
+      savedTimer.current = setTimeout(() => setStatus(null), 2_000);
+      return true;
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to save log masking");
-    } finally {
-      setSaving(false);
+      setStatus(null);
+      setError(cause instanceof Error ? cause.message : "Could not save log masking. Try again.");
+      return false;
     }
+  }
+
+  function toggleDetector(id: LogMaskingDetectorId) {
+    if (!config) return;
+    const on = config.detectors.includes(id);
+    void persist({
+      ...config,
+      detectors: on ? config.detectors.filter((value) => value !== id) : [...config.detectors, id],
+    }, id);
+  }
+
+  function removeRule(rule: LogMaskingRule) {
+    if (!config || !window.confirm(`Remove ${rule.name}? Logs received after this keep the values it masked.`)) return;
+    void persist({ ...config, rules: config.rules.filter((value) => value.id !== rule.id) }, rule.id);
+  }
+
+  async function addRule(rule: LogMaskingRule): Promise<boolean> {
+    if (!config) return false;
+    return persist({ ...config, rules: [...config.rules, rule] }, rule.id);
+  }
+
+  function rowStatus(id: string) {
+    if (status?.id !== id) return null;
+    return <span className="logMasking__status" role="status">{status.state === "saving" ? "Saving…" : "Saved"}</span>;
   }
 
   return (
@@ -125,145 +117,236 @@ export function LogMaskingSettingsPage() {
       <SettingsHeading active="log-masking" />
 
       <section className="workspaceSettings">
-        <p className="memberAccessNote">
-          Superlog replaces sensitive values in your logs before it stores them, so the originals are never
-          kept. Rules apply to log bodies, log attributes and resource attributes, including nested values.
-          Logs already stored don't change. Traces and metrics are stored as sent.
-          {state && !canEdit ? " Owners and admins can change these rules." : null}
-        </p>
-
-        {error ? <p className="settingsNotice settingsNotice--error">{error}</p> : null}
-        {notice ? <p className="settingsNotice settingsNotice--success">{notice}</p> : null}
-
         {state === undefined ? <MemberListSkeleton /> : state === null ? (
-          <p className="settingsEmpty">This workspace cannot receive telemetry in this region yet.</p>
-        ) : (
           <>
-            <div className="memberSection">
-              <div className="memberSection__heading">
-                <h3>Built-in detectors</h3>
-                <span>{draft.detectors.length} on</span>
-              </div>
-              <div className="logMasking__detectors">
-                {state.detectors.map((detector) => (
-                  <Switch
-                    checked={draft.detectors.includes(detector.id)}
-                    description={`${detector.description} Replaced with ${detector.replacement}.`}
-                    disabled={!canEdit || saving}
-                    key={detector.id}
-                    label={detector.name}
-                    onCheckedChange={(on) => toggleDetector(detector.id, on)}
-                  />
-                ))}
-              </div>
-            </div>
+            {error ? <p className="settingsNotice settingsNotice--error">{error}</p> : null}
+            <p className="settingsEmpty">This workspace cannot receive telemetry in this region yet.</p>
+          </>
+        ) : (
+          <div className="logMasking">
+            <p className="logMasking__intro">
+              Superlog replaces sensitive values in your logs before it stores them, so the originals are never kept.
+              Rules cover log bodies and attributes, including nested values. Logs already stored don't change, and
+              traces and metrics are stored as sent.
+              {canEdit ? null : " Only workspace owners and admins can change these rules."}
+            </p>
 
-            <div className="memberSection">
-              <div className="memberSection__heading">
-                <h3>Custom rules</h3>
-                <span>{draft.rules.length}</span>
+            {error ? <p className="settingsNotice settingsNotice--error" role="alert">{error}</p> : null}
+
+            <section className="logMasking__section" aria-labelledby="log-masking-detectors">
+              <div className="logMasking__head">
+                <h2 id="log-masking-detectors">Built-in detectors</h2>
+                <p>Turn on the kinds of values to mask. Changes apply to logs received within a minute.</p>
               </div>
-              {draft.rules.length === 0 ? (
-                <p className="settingsEmpty">No custom rules yet.</p>
-              ) : (
-                <div className="memberList">
-                  {draft.rules.map((rule) => (
-                    <div className="memberRow" key={rule.id}>
-                      <div className="memberIdentity">
-                        <strong>{rule.name}</strong>
-                        <span><code>{ruleSummary(rule)}</code></span>
+              <div className="logMasking__panel">
+                {state.detectors.map((detector) => {
+                  const on = state.settings.detectors.includes(detector.id);
+                  return (
+                    <div className="logMasking__row" key={detector.id}>
+                      <div className="logMasking__label">
+                        <strong id={`detector-${detector.id}`}>{detector.name}</strong>
+                        <span>{detector.description} Replaced with <code>{detector.replacement}</code>.</span>
                       </div>
-                      {canEdit ? (
-                        <div className="invitationActions">
+                      <div className="logMasking__lane">
+                        {rowStatus(detector.id)}
+                        {canEdit ? (
                           <button
-                            className="memberAction memberAction--danger"
-                            disabled={saving}
-                            onClick={() => removeRule(rule.id)}
+                            aria-checked={on}
+                            aria-labelledby={`detector-${detector.id}`}
+                            className="logMasking__toggle"
+                            disabled={busy}
+                            onClick={() => toggleDetector(detector.id)}
+                            role="switch"
+                            type="button"
+                          >
+                            <span aria-hidden="true" className="logMasking__track"><span className="logMasking__thumb" /></span>
+                            <span aria-hidden="true">{on ? "On" : "Off"}</span>
+                          </button>
+                        ) : (
+                          <span className="logMasking__value">{on ? "On" : "Off"}</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            <section className="logMasking__section" aria-labelledby="log-masking-rules">
+              <div className="logMasking__head">
+                <h2 id="log-masking-rules">Custom rules</h2>
+                <p>Mask values the detectors don't know about, such as your own customer IDs. Rules run after the detectors.</p>
+              </div>
+              {state.settings.rules.length > 0 ? (
+                <div className="logMasking__panel">
+                  {state.settings.rules.map((rule) => (
+                    <div className="logMasking__row" key={rule.id}>
+                      <div className="logMasking__label">
+                        <strong>{rule.name}</strong>
+                        <span>
+                          {rule.kind === "pattern"
+                            ? <>Text matching <code>{rule.pattern}</code></>
+                            : <>Value of attribute <code>{rule.key}</code></>}
+                          {" "}becomes <code>{rule.replacement}</code>
+                        </span>
+                      </div>
+                      <div className="logMasking__lane">
+                        {rowStatus(rule.id)}
+                        {canEdit ? (
+                          <button
+                            aria-label={`Remove ${rule.name}`}
+                            className="logMasking__button logMasking__button--danger"
+                            disabled={busy}
+                            onClick={() => removeRule(rule)}
                             type="button"
                           >
                             Remove
                           </button>
-                        </div>
-                      ) : null}
+                        ) : null}
+                      </div>
                     </div>
                   ))}
                 </div>
-              )}
+              ) : null}
               {canEdit ? (
-                <form className="logMasking__ruleForm" onSubmit={addRule}>
-                  <SelectField label="Type" onChange={setKind} options={kindOptions} value={kind} />
-                  <TextField
-                    label="Name"
-                    maxLength={80}
-                    onChange={(event) => setName(event.target.value)}
-                    placeholder="Customer IDs"
-                    required
-                    value={name}
-                  />
-                  <TextField
-                    className="logMasking__code"
-                    hint={kind === "pattern"
-                      ? "A regular expression in RE2 syntax, such as cus_[A-Za-z0-9]{14}. Lookarounds and backreferences aren't supported."
-                      : "Matched without regard to case. * matches any characters, as in http.request.header.*."}
-                    label={kind === "pattern" ? "Pattern" : "Attribute key"}
-                    maxLength={kind === "pattern" ? 500 : 256}
-                    onChange={(event) => setMatch(event.target.value)}
-                    placeholder={kind === "pattern" ? "cus_[A-Za-z0-9]{14}" : "user.ssn"}
-                    required
-                    spellCheck={false}
-                    value={match}
-                  />
-                  <TextField
-                    label="Replace with"
-                    maxLength={100}
-                    onChange={(event) => setReplacement(event.target.value)}
-                    placeholder={defaultReplacement}
-                    value={replacement}
-                  />
-                  <div className="sandboxSettings__actions">
-                    <button className="button button--secondary" disabled={saving} type="submit">Add rule</button>
-                  </div>
-                </form>
-              ) : null}
-            </div>
-
-            <div className="memberSection">
-              <div className="memberSection__heading">
-                <h3>Try it</h3>
-              </div>
-              <TextAreaField
-                className="logMasking__code"
-                hint="Masked with the detectors and text patterns above, including changes not saved yet. Attribute key rules apply only to attributes."
-                label="Sample log line"
-                onChange={(event) => setSample(event.target.value)}
-                rows={3}
-                spellCheck={false}
-                value={sample}
-              />
-              {preview && sample ? (
-                preview.error ? (
-                  <p className="settingsNotice settingsNotice--error">{preview.error}</p>
+                adding ? (
+                  <RuleForm busy={busy} onAdd={addRule} onClose={() => setAdding(false)} />
                 ) : (
-                  <pre className="logMasking__preview" aria-label="Masked sample">{preview.masked}</pre>
+                  <div className="logMasking__add">
+                    <button className="logMasking__quiet" onClick={() => setAdding(true)} type="button">
+                      <svg aria-hidden="true" height="16" viewBox="0 0 16 16" width="16">
+                        <path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                      </svg>
+                      Add rule
+                    </button>
+                    {state.settings.rules.length === 0 ? (
+                      <span className="logMasking__helper">A text pattern or an attribute key</span>
+                    ) : null}
+                  </div>
                 )
+              ) : state.settings.rules.length === 0 ? (
+                <p className="logMasking__helper">No custom rules.</p>
               ) : null}
-            </div>
+            </section>
 
-            {canEdit ? (
-              <div className="sandboxSettings__actions">
-                <button
-                  className="button button--primary"
-                  disabled={!changed || saving}
-                  onClick={() => void save()}
-                  type="button"
-                >
-                  {saving ? "Saving…" : "Save"}
-                </button>
+            <section className="logMasking__section" aria-labelledby="log-masking-try">
+              <div className="logMasking__head">
+                <h2 id="log-masking-try">Try it</h2>
+                <p>Paste a log line to see what Superlog would store with the saved rules. Attribute key rules apply only to attributes.</p>
               </div>
-            ) : null}
-          </>
+              <div className="logMasking__panel">
+                <div className="logMasking__row logMasking__row--stacked">
+                  <label className="logMasking__field">
+                    <span>Log line</span>
+                    <textarea
+                      className="logMasking__textarea"
+                      onChange={(event) => setSample(event.target.value)}
+                      rows={3}
+                      spellCheck={false}
+                      value={sample}
+                    />
+                  </label>
+                  {preview && sample ? (
+                    <div className="logMasking__output">
+                      <span>Stored as</span>
+                      {preview.error
+                        ? <p className="logMasking__error">{preview.error}</p>
+                        : <pre aria-label="Masked log line">{preview.masked}</pre>}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </section>
+          </div>
         )}
       </section>
     </AppShell>
+  );
+}
+
+// A new custom rule. Its fields belong together, so it saves with its own
+// Save and Cancel.
+function RuleForm({ busy, onAdd, onClose }: {
+  busy: boolean;
+  onAdd: (rule: LogMaskingRule) => Promise<boolean>;
+  onClose: () => void;
+}) {
+  const [kind, setKind] = useState<RuleKind>("pattern");
+  const [name, setName] = useState("");
+  const [match, setMatch] = useState("");
+  const [replacement, setReplacement] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const base = { id: crypto.randomUUID(), name: name.trim(), replacement: replacement || defaultReplacement };
+    const rule: LogMaskingRule = kind === "pattern"
+      ? { ...base, kind, pattern: match }
+      : { ...base, key: match.trim(), kind };
+    if (await onAdd(rule)) onClose();
+  }
+
+  return (
+    <form aria-label="New rule" className="logMasking__panel" onSubmit={(event) => void submit(event)}>
+      <div className="logMasking__row logMasking__row--stacked">
+        <div className="logMasking__fields">
+          <div className="logMasking__field logMasking__field--wide">
+            <span id="log-masking-kind">Type</span>
+            <div aria-labelledby="log-masking-kind" className="logMasking__segment" role="radiogroup">
+              {([["pattern", "Text pattern"], ["attribute", "Attribute key"]] as const).map(([value, label]) => (
+                <button aria-checked={kind === value} key={value} onClick={() => setKind(value)} role="radio" type="button">
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <label className="logMasking__field">
+            <span>Name</span>
+            <input
+              className="logMasking__input"
+              maxLength={80}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="Customer IDs"
+              required
+              value={name}
+            />
+          </label>
+          <label className="logMasking__field">
+            <span>Replace with</span>
+            <input
+              className="logMasking__input logMasking__input--mono"
+              maxLength={100}
+              onChange={(event) => setReplacement(event.target.value)}
+              placeholder={defaultReplacement}
+              spellCheck={false}
+              value={replacement}
+            />
+          </label>
+          <label className="logMasking__field logMasking__field--wide">
+            <span>{kind === "pattern" ? "Pattern" : "Attribute key"}</span>
+            <input
+              aria-describedby="log-masking-match-hint"
+              className="logMasking__input logMasking__input--mono"
+              maxLength={kind === "pattern" ? 500 : 256}
+              onChange={(event) => setMatch(event.target.value)}
+              placeholder={kind === "pattern" ? "cus_[A-Za-z0-9]{14}" : "user.ssn"}
+              required
+              spellCheck={false}
+              value={match}
+            />
+            <small id="log-masking-match-hint">
+              {kind === "pattern"
+                ? "A regular expression in RE2 syntax. Lookarounds and backreferences aren't supported."
+                : "Matched without regard to case. * matches any characters, as in http.request.header.*."}
+            </small>
+          </label>
+        </div>
+        <div className="logMasking__actions">
+          <button className="logMasking__button" disabled={busy} onClick={onClose} type="button">Cancel</button>
+          <button className="logMasking__button logMasking__button--primary" disabled={busy} type="submit">
+            {busy ? "Saving…" : "Save rule"}
+          </button>
+        </div>
+      </div>
+    </form>
   );
 }

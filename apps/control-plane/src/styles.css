@@ -525,34 +525,6 @@ body:has(.appShell--investigation) {
   white-space: pre-wrap;
 }
 
-.appShell--settings .logMasking__detectors {
-  display: grid;
-  gap: 4px;
-}
-
-.appShell--settings .logMasking__ruleForm {
-  display: grid;
-  gap: 12px;
-  margin-top: 12px;
-}
-
-.appShell--settings .logMasking__code input,
-.appShell--settings .logMasking__code textarea {
-  font-family: var(--ds-font-mono, ui-monospace, "SFMono-Regular", Menlo, monospace);
-  font-size: 12px;
-}
-
-.appShell--settings .logMasking__preview {
-  margin: 8px 0 0;
-  padding: 8px 12px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: var(--ds-radius-small);
-  background: var(--ds-surface-base);
-  font: 12px/1.5 var(--ds-font-mono, ui-monospace, "SFMono-Regular", Menlo, monospace);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .appShell--settings .sandboxSettings__actions {
   display: flex;
   gap: 8px;

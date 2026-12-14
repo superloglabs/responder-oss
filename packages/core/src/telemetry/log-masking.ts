@@ -35,7 +35,7 @@ export const logMaskingDetectors: Record<LogMaskingDetectorId, {
   replacement: string;
 }> = {
   credit_card: {
-    description: "Card numbers of 13 to 19 digits that pass the Luhn check, with or without spaces or dashes.",
+    description: "Visa, Mastercard, Amex, Discover, JCB, Diners and UnionPay card numbers, with or without spaces or dashes.",
     name: "Card numbers",
     replacement: "[CARD]",
   },

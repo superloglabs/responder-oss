@@ -53,17 +53,3 @@ export async function previewLogMasking(config: LogMaskingConfig, sample: string
   if (!response.ok || !body) throw new Error(apiErrorMessage(body, response.status));
   return body.masked;
 }
-
-// What a rule replaces, for the rule list.
-export function ruleSummary(rule: LogMaskingRule): string {
-  return rule.kind === "pattern"
-    ? `Text matching ${rule.pattern} → ${rule.replacement}`
-    : `Value of attribute ${rule.key} → ${rule.replacement}`;
-}
-
-// Whether the draft differs from what is saved. Order counts for rules, since
-// they run in order.
-export function maskingChanged(saved: LogMaskingConfig, draft: LogMaskingConfig): boolean {
-  const detectors = (config: LogMaskingConfig) => [...config.detectors].sort().join(",");
-  return detectors(saved) !== detectors(draft) || JSON.stringify(saved.rules) !== JSON.stringify(draft.rules);
-}
