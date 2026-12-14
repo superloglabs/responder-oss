@@ -8,8 +8,6 @@ export interface ShieldSnippetOptions {
 
 export interface ShieldSnippet {
   install: string | null;
-  runtimeBadge: string;
-  fileLabel: string;
   envLine: string;
   language: "ts" | "python" | "bash";
   code: string;
@@ -40,8 +38,6 @@ export function buildShieldSnippet(
     case "hono":
       return {
         install: "npm install @superlog/shield",
-        runtimeBadge: "Node 20+ · Bun · Deno",
-        fileLabel: "src/server.ts",
         envLine,
         language: "ts",
         code: `import { Hono } from "hono";
@@ -61,8 +57,6 @@ app.use(shield.middleware({
     case "express":
       return {
         install: "npm install @superlog/shield",
-        runtimeBadge: "Node 20+",
-        fileLabel: "src/server.ts",
         envLine,
         language: "ts",
         code: `import express from "express";
@@ -79,8 +73,6 @@ app.use(shield.middleware({
     case "nextjs":
       return {
         install: "npm install @superlog/shield",
-        runtimeBadge: "Next.js 14+ · Edge middleware",
-        fileLabel: "middleware.ts",
         envLine,
         language: "ts",
         code: `import { createShield } from "@superlog/shield/next";
@@ -103,8 +95,6 @@ export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)
     case "fastapi":
       return {
         install: "pip install superlog-shield",
-        runtimeBadge: "Python 3.9+ · ASGI",
-        fileLabel: "main.py",
         envLine,
         language: "python",
         code: `import os
@@ -128,8 +118,6 @@ app.add_middleware(ShieldMiddleware, key=os.environ["SHIELD_KEY"], actor=actor${
     case "flask":
       return {
         install: "pip install superlog-shield",
-        runtimeBadge: "Python 3.9+ · WSGI",
-        fileLabel: "app.py",
         envLine,
         language: "python",
         code: `import os

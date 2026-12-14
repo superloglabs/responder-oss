@@ -235,18 +235,11 @@ export function ShieldSetup() {
       <section className="shieldContainer shieldContainer--setup">
         <header className="shieldWelcome">
           <h1>Welcome to Shield</h1>
-          <p>Step 1 out of 2</p>
-        </header>
-
-        <div className="shieldIntroBlock">
-          <h2>Add Shield to your API</h2>
-          <p>
+          <p className="shieldWelcome__lede">
             Shield watches the requests your API serves, spots abuse like probing and free-credit
             farming, and blocks it.
-            <br />
-            One middleware line. No DNS or frontend changes.
           </p>
-        </div>
+        </header>
 
         {error ? (
           <p className="shieldErrorText" role="alert">
@@ -305,7 +298,6 @@ export function ShieldSetup() {
                   <span className="shieldStepCard__num">1</span>
                   <span>Install the package</span>
                 </div>
-                <span className="shieldStepCard__meta">{snippet.runtimeBadge}</span>
               </div>
               <div className="shieldStepCard__commandRow">
                 <span>
@@ -329,16 +321,13 @@ export function ShieldSetup() {
                 <span className="shieldStepCard__num">{snippet.install ? "2" : "1"}</span>
                 <span>Add the middleware before your routes</span>
               </div>
-              <div style={{ alignItems: "center", display: "flex", gap: 12 }}>
-                <span className="shieldStepCard__meta">{snippet.fileLabel}</span>
-                <button
-                  className="shieldCopyInline"
-                  onClick={() => void copyText("code", snippet.code)}
-                  type="button"
-                >
-                  {copiedId === "code" ? "Copied" : "Copy"}
-                </button>
-              </div>
+              <button
+                className="shieldCopyInline"
+                onClick={() => void copyText("code", snippet.code)}
+                type="button"
+              >
+                {copiedId === "code" ? "Copied" : "Copy"}
+              </button>
             </div>
             <div className="shieldCodeLines">
               <div aria-hidden="true" className="shieldCodeLines__nums">
@@ -358,7 +347,6 @@ export function ShieldSetup() {
                 <span className="shieldStepCard__num">{snippet.install ? "3" : "2"}</span>
                 <span>Set the key where your API runs</span>
               </div>
-              <span className="shieldStepCard__meta">Shown once · stored hashed</span>
             </div>
             <div className="shieldStepCard__commandRow">
               <span>
@@ -403,18 +391,7 @@ export function ShieldSetup() {
                 {state.lastEventAt ? ` (${formatRelativeTime(state.lastEventAt)})` : ""}.
               </span>
             ) : (
-              <span>
-                <strong style={{ color: "#121212" }}>Waiting for the first request.</strong> This
-                page updates when your API sends one.{" "}
-                <button
-                  className="shieldSubtleLink"
-                  disabled={simulating}
-                  onClick={() => void handleSimulateFirstRequest()}
-                  type="button"
-                >
-                  {simulating ? "Sending test traffic…" : "Send test traffic"}
-                </button>
-              </span>
+              <strong style={{ color: "#121212" }}>Waiting for the first request.</strong>
             )}
           </div>
 
