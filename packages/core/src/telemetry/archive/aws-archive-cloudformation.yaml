@@ -1,0 +1,120 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Lets Superlog write a workspace's telemetry archive (hourly Parquet files of
+  logs, traces, and metrics) to an S3 bucket in this AWS account. The role can
+  only put objects under the chosen prefix; it cannot read, list, or delete.
+  S3 storage and requests are billed to this AWS account.
+
+Parameters:
+  ArchivePrincipalArn:
+    Type: String
+    Description: Superlog's telemetry archive broker role ARN.
+    AllowedPattern: '^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$'
+  ExternalId:
+    Type: String
+    Description: Unique identifier for this Superlog workspace.
+    MinLength: 32
+    MaxLength: 256
+  RoleName:
+    Type: String
+    Description: Name of the role Superlog assumes. Superlog's broker may assume only roles named SuperlogTelemetryArchive-*.
+    AllowedPattern: '^SuperlogTelemetryArchive-[a-z0-9]{1,40}$'
+  BucketName:
+    Type: String
+    Description: The S3 bucket the archive is written to.
+    MinLength: 3
+    MaxLength: 63
+    # Lowercase letters, numbers, dots, and hyphens; starts and ends with a
+    # letter or number; no two dots in a row.
+    AllowedPattern: '^[a-z0-9]((\.?[a-z0-9-])*\.?[a-z0-9])?$'
+  Prefix:
+    Type: String
+    Default: ""
+    Description: Key prefix for archive objects, ending in a slash, or empty for the bucket root. No * or ?, which IAM reads as wildcards.
+    AllowedPattern: '^$|^[A-Za-z0-9!_.()/-]{0,200}/$'
+  CreateBucket:
+    Type: String
+    Default: "false"
+    Description: Create the bucket in this stack. Choose false to use an existing bucket.
+    AllowedValues: ["true", "false"]
+  KmsKeyArn:
+    Type: String
+    Default: ""
+    Description: For an existing bucket encrypted with a customer managed KMS key, that key's ARN. Leave empty otherwise.
+    AllowedPattern: '^$|^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$'
+
+Conditions:
+  CreateArchiveBucket: !Equals [!Ref CreateBucket, "true"]
+  UseKmsKey: !Not [!Equals [!Ref KmsKeyArn, ""]]
+
+Resources:
+  ArchiveBucket:
+    Type: AWS::S3::Bucket
+    Condition: CreateArchiveBucket
+    # The archive outlives the stack: deleting the stack keeps the bucket and
+    # its objects.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Ref BucketName
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  ArchiveRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: Lets Superlog put telemetry archive objects in one bucket prefix
+      MaxSessionDuration: 3600
+      Policies:
+        - PolicyName: PutArchiveObjects
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: PutArchiveObjects
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:AbortMultipartUpload
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${BucketName}/${Prefix}*'
+              - !If
+                - UseKmsKey
+                - Sid: EncryptArchiveObjects
+                  Effect: Allow
+                  Action:
+                    - kms:GenerateDataKey
+                    - kms:Decrypt
+                  Resource: !Ref KmsKeyArn
+                  # Only for S3 writes to the bucket, not direct key use.
+                  Condition:
+                    StringEquals:
+                      kms:ViaService: !Sub 's3.${AWS::Region}.amazonaws.com'
+                - !Ref AWS::NoValue
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Ref ArchivePrincipalArn
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                sts:ExternalId: !Ref ExternalId
+
+Outputs:
+  RoleArn:
+    Description: Role Superlog assumes to write the archive
+    Value: !GetAtt ArchiveRole.Arn
+  BucketName:
+    Description: Bucket the archive is written to
+    Value: !Ref BucketName

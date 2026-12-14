@@ -118,6 +118,7 @@ import { flushTelemetryUsage } from "@responder/core/telemetry/usage-meter";
 import { BILLING_NOTICE_RETRY_WINDOW_MS } from "@responder/core/billing/notifications";
 import { defaultAlertAutomationDependencies, startAlertAutomations } from "./telemetry-alert-automations.js";
 import { checkDueTelemetryAlerts, defaultTelemetryAlertDependencies } from "./telemetry-alerts.js";
+import { runTelemetryArchivePass } from "./telemetry-archives.js";
 import { processErrorNotifications } from "./error-notifications.js";
 import { processNotificationEmails } from "./notification-emails.js";
 import { ingestErrorIssues } from "./error-issues.js";
@@ -201,6 +202,7 @@ const pollers: {
   sourceMapPurge?: NodeJS.Timeout;
   syntheticChecks?: NodeJS.Timeout;
   telemetryAlerts?: NodeJS.Timeout;
+  telemetryArchives?: NodeJS.Timeout;
   logWatches?: NodeJS.Timeout;
   logWatchPurge?: NodeJS.Timeout;
 } = {};
@@ -283,6 +285,35 @@ function checkLogWatches(): Promise<void> {
       logWatchPass = undefined;
     });
   return logWatchPass;
+}
+
+let telemetryArchivePass: Promise<void> | undefined;
+const telemetryArchiveShutdown = new AbortController();
+
+// Runs at most one archive pass at a time. Each hour's files are saved before
+// they are written, so a pass cut off by a restart resumes on the next one.
+// Access refusals are the customer's to fix and only shown to them; other
+// failures are reported.
+function exportTelemetryArchives(): Promise<void> {
+  telemetryArchivePass ??= runTelemetryArchivePass(undefined, telemetryArchiveShutdown.signal)
+    .then(async (result) => {
+      if (result.checked || result.errors || result.failed || result.files || result.hours) {
+        console.log(JSON.stringify({ ...result, event: "telemetry_archive_pass" }));
+      }
+      if (result.errors > 0) {
+        await reportWorkerException(
+          new Error(`${result.errors} telemetry archives could not be exported or checked and will be retried`),
+          { operation: "telemetry_archives" },
+        ).catch(() => undefined);
+      }
+    })
+    .catch((error: unknown) => {
+      void reportWorkerException(error, { operation: "telemetry_archives" });
+    })
+    .finally(() => {
+      telemetryArchivePass = undefined;
+    });
+  return telemetryArchivePass;
 }
 
 // Runs at most one alert pass at a time; a slow pass delays the next.
@@ -838,6 +869,10 @@ async function shutdown(signal: string): Promise<void> {
     new Promise((resolve) => setTimeout(resolve, 5_000).unref()),
   ]);
   if (pollers.telemetryAlerts) clearInterval(pollers.telemetryAlerts);
+  if (pollers.telemetryArchives) clearInterval(pollers.telemetryArchives);
+  // The archive pass stops after its current file and releases its archives.
+  // A file still running after this wait is exported again by the next worker.
+  telemetryArchiveShutdown.abort();
   if (pollers.logWatches) clearInterval(pollers.logWatches);
   if (pollers.logWatchPurge) clearInterval(pollers.logWatchPurge);
   if (pollers.errorIssues) clearInterval(pollers.errorIssues);
@@ -856,6 +891,10 @@ async function shutdown(signal: string): Promise<void> {
   await linearTicketDrain;
   await remediationRecoveryDrain;
   await telemetryAlertPass;
+  await Promise.race([
+    telemetryArchivePass,
+    new Promise((resolve) => setTimeout(resolve, 60_000).unref()),
+  ]);
   await logWatchPass;
   await errorIssuePass;
   // An email being sent finishes, so it isn't sent again after a restart.
@@ -1492,6 +1531,8 @@ pollers.telemetryUsageBilling = setInterval(() => void reportTelemetryUsageBilli
 pollers.telemetrySpendNotices = setInterval(() => void noticeTelemetrySpendLimits(), 15 * 60 * 1_000);
 pollers.telemetrySpendNotices.unref();
 pollers.telemetryUsageBilling.unref();
+pollers.telemetryArchives = setInterval(() => void exportTelemetryArchives(), 60 * 1_000);
+pollers.telemetryArchives.unref();
 pollers.replayRequest = setInterval(
   () => void drainInvestigationReplayRequests(),
   2_000,

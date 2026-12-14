@@ -162,6 +162,7 @@ const WorkspaceSettingsPage = lazyProduct(() => import("./pages/workspace-settin
 const ModelAccessSettingsPage = lazyProduct(() => import("./pages/model-access-settings"), "ModelAccessSettingsPage");
 const ApiKeySettingsPage = lazyProduct(() => import("./pages/api-key-settings"), "ApiKeySettingsPage");
 const IngestKeySettingsPage = lazyProduct(() => import("./pages/ingest-key-settings"), "IngestKeySettingsPage");
+const TelemetryArchiveSettingsPage = lazyProduct(() => import("./pages/telemetry-archive-settings"), "TelemetryArchiveSettingsPage");
 const McpSettingsPage = lazyProduct(() => import("./pages/mcp-settings"), "McpSettingsPage");
 const TagModeSettingsPage = lazyProduct(() => import("./pages/tag-mode-settings"), "TagModeSettingsPage");
 const SignalHome = lazyProduct(() => import("./signal/layout"), "SignalHome");
@@ -380,6 +381,7 @@ export function App() {
             <Route element={<McpSettingsPage />} path="/settings/mcp" />
             <Route element={<ApiKeySettingsPage />} path="/settings/api-keys" />
             <Route element={<IngestKeySettingsPage />} path="/settings/ingest-keys" />
+            <Route element={<TelemetryArchiveSettingsPage />} path="/settings/archive" />
             <Route element={<SuperuserUsersPage />} path="/superuser/users" />
           </Route>
           <Route element={<NotFoundPage />} path="*" />
