@@ -174,7 +174,8 @@ export function extensionProxy(
         const value = response.headers.get(name);
         if (value) responseHeaders.set(name, value);
       }
-      return new Response(response.body, { status: response.status, headers: responseHeaders });
+      const body = isSseStream && response.body ? endOnUpstreamClose(response.body, context.req.path) : response.body;
+      return new Response(body, { status: response.status, headers: responseHeaders });
     } catch (error) {
       if (sseConnectTimer) clearTimeout(sseConnectTimer);
       console.error(JSON.stringify({
@@ -185,6 +186,36 @@ export function extensionProxy(
       return context.json({ error: "This service is unavailable. Try again shortly." }, 502);
     }
   };
+}
+
+// A stream has no end the client relies on, and the Shield SDK reconnects from
+// its cursor whenever one ends. So when the extension closes the connection
+// mid-stream, as every open stream sees when Shield restarts, the stream is
+// ended cleanly instead of failing the response with a server error.
+function endOnUpstreamClose(body: ReadableStream<Uint8Array>, path: string): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      } catch (error) {
+        const cause = error instanceof Error ? error.cause : undefined;
+        const code = cause && typeof cause === "object" && "code" in cause ? cause.code : undefined;
+        console.warn(JSON.stringify({
+          event: "extension_stream_closed",
+          errorName: error instanceof Error ? error.name : typeof error,
+          errorCode: typeof code === "string" ? code : null,
+          path,
+        }));
+        controller.close();
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
 }
 
 // Whether a verified Slack block action belongs to the extension.
