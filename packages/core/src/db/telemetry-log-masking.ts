@@ -32,8 +32,14 @@ export function salvage(organizationId: string, detectors: unknown, rules: unkno
   const storedRules = Array.isArray(rules) ? rules : [];
   const keptDetectors = [...new Set(storedDetectors.filter((id): id is LogMaskingDetectorId =>
     (logMaskingDetectorIds as readonly unknown[]).includes(id)))];
+  const ids = new Set<string>();
   const keptRules = storedRules
-    .filter((rule) => logMaskingConfigSchema.safeParse({ detectors: [], rules: [rule] }).success)
+    .filter((rule) => {
+      const parsed = logMaskingConfigSchema.safeParse({ detectors: [], rules: [rule] });
+      if (!parsed.success || ids.has(parsed.data.rules[0]!.id)) return false;
+      ids.add(parsed.data.rules[0]!.id);
+      return true;
+    })
     .slice(0, maxLogMaskingRules);
   console.warn(JSON.stringify({
     droppedDetectors: storedDetectors.length - keptDetectors.length,

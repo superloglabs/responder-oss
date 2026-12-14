@@ -52,8 +52,9 @@ describe("log masking settings", () => {
     expect(dependencies.forget).toHaveBeenCalledWith(organizationId);
 
     // Turning on a detector that is already on changes nothing.
+    vi.mocked(dependencies.load).mockResolvedValueOnce({ ...stored, detectors: ["ip_address", "email"] });
     await patch(app, { change: "detector", enabled: true, id: "ip_address" });
-    expect(vi.mocked(dependencies.save).mock.lastCall![0].config.detectors).toEqual(["ip_address"]);
+    expect(vi.mocked(dependencies.save).mock.lastCall![0].config).toEqual({ detectors: ["ip_address", "email"], rules: [savedRule] });
 
     await patch(app, { change: "detector", enabled: false, id: "ip_address" });
     expect(vi.mocked(dependencies.save).mock.lastCall![0].config).toEqual({ detectors: [], rules: [savedRule] });
