@@ -8,10 +8,10 @@ import { recordTelemetryUsage } from "./usage-meter.js";
 // Accepted telemetry counts toward a workspace billed per GB; one that has
 // not started its trial is answered 402 without forwarding, so the source
 // keeps its cursor and catches up once the trial starts. A billing check that
-// fails lets the telemetry through. Bodies are counted only when sent
-// uncompressed, since what is billed is the uncompressed size; the sources
-// that call this send uncompressed OTLP. Logs of a workspace with log masking
-// are masked first; logs that cannot be masked are answered 400 unsent.
+// fails lets the telemetry through. What is billed is the uncompressed size,
+// so a compressed body is counted only when masking decompressed it; the
+// sources that call this send uncompressed OTLP. Logs of a workspace with log
+// masking are masked first; logs that cannot be masked are refused unsent.
 // Decompressed logs larger than this are refused when they must be masked.
 const maxMaskedBytes = 64 * 1024 * 1024;
 
@@ -31,13 +31,16 @@ export async function forwardToCollector(
   }
   let body: string | Uint8Array = input.body;
   let contentEncoding = input.contentEncoding;
+  let billedBytes = contentEncoding ? null : Buffer.byteLength(input.body);
   const masker = input.signal === "logs" ? await workspaceLogMasking.masker(input.organizationId) : null;
   if (masker) {
     try {
-      body = (await maskOtlpLogsBody({ body, contentEncoding, contentType: input.contentType }, masker, maxMaskedBytes)).body;
+      const masked = await maskOtlpLogsBody({ body, contentEncoding, contentType: input.contentType }, masker, maxMaskedBytes);
+      body = masked.body;
+      billedBytes = masked.receivedBytes;
       contentEncoding = undefined;
     } catch (error) {
-      if (error instanceof LogMaskingError) return Response.json({ error: error.message }, { status: 400 });
+      if (error instanceof LogMaskingError) return Response.json({ error: error.message }, { status: error.status });
       throw error;
     }
   }
@@ -49,8 +52,8 @@ export async function forwardToCollector(
     method: "POST",
     signal: AbortSignal.timeout(30_000),
   });
-  if (response.ok && !input.contentEncoding) {
-    await recordTelemetryUsage(input.organizationId, input.signal, Buffer.byteLength(input.body)).catch((error: unknown) => {
+  if (response.ok && billedBytes !== null) {
+    await recordTelemetryUsage(input.organizationId, input.signal, billedBytes).catch((error: unknown) => {
       console.warn(JSON.stringify({
         errorMessage: error instanceof Error ? error.message : String(error),
         event: "telemetry_usage_record_failed",

@@ -82,7 +82,9 @@ describe("forwardToCollector", () => {
 
     await forwardToCollector({ ...input, body }, fetchImpl);
     expect(fetchImpl.mock.calls[0]![1]!.body).toContain("[EMAIL]");
+    expect(fetchImpl.mock.calls[0]![1]!.body).not.toContain("a@example.com");
     expect(mocks.record).toHaveBeenCalledWith("org-1", "logs", Buffer.byteLength(body));
+
 
     mocks.masker.mockResolvedValueOnce(compileLogMasking({ detectors: ["email"], rules: [] }));
     fetchImpl.mockClear();

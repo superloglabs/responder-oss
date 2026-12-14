@@ -161,7 +161,7 @@ const hasDigitRun = /\d{4}/u;
 // Issuer prefixes of Visa, Mastercard, Amex, Diners, JCB, Discover and
 // UnionPay, so millisecond timestamps and other long numbers that happen to
 // pass the Luhn check stay.
-const cardPrefix = /^(?:4|5[1-5]|2[2-7]|3[47]|3[0689]|6[025])/u;
+const cardPrefix = /^(?:4|5[1-5]|2[2-7]|3[47]|3[0689]|35|6[025])/u;
 
 function luhn(digits: string): boolean {
   let sum = 0;
@@ -176,6 +176,22 @@ function luhn(digits: string): boolean {
     double = !double;
   }
   return sum % 10 === 0;
+}
+
+// Where a card number inside a run of digit groups text[start, end) may
+// start and end. The run may carry groups that are not part of the card, as
+// in "4111 1111 1111 1111 123", so a card may also start after or end before
+// any space or dash. Wider bounds come first.
+function groupBounds(text: string, start: number, end: number): { ends: number[]; starts: number[] } {
+  const starts = [start];
+  const ends = [end];
+  for (let index = start + 1; index < end; index++) {
+    if (text[index] === " " || text[index] === "-") starts.push(index + 1);
+  }
+  for (let index = end - 1; index > start; index--) {
+    if (text[index] === " " || text[index] === "-") ends.push(index);
+  }
+  return { ends, starts };
 }
 
 function isWordCharacter(character: string | undefined): boolean {
@@ -208,8 +224,20 @@ function detectorRules(id: LogMaskingDetectorId): TextRule[] {
         applies: (text) => hasDigitRun.test(text),
         pattern: RE2JS.compile("\\b\\d(?:[ -]?\\d){12,18}\\b"),
         replace: (match, text) => {
-          const digits = text.slice(match.start, match.end).replace(/\D/gu, "");
-          return digits.length >= 13 && digits.length <= 19 && cardPrefix.test(digits) && luhn(digits) ? mask : null;
+          // The run may carry trailing digit groups that are not part of the
+          // card, as in "4111 1111 1111 1111 123", so shorter runs ending at
+          // a separator are tried too.
+          const bounds = groupBounds(text, match.start, match.end);
+          for (const start of bounds.starts) {
+            for (const end of bounds.ends) {
+              if (end <= start) continue;
+              const digits = text.slice(start, end).replace(/\D/gu, "");
+              if (digits.length >= 13 && digits.length <= 19 && cardPrefix.test(digits) && luhn(digits)) {
+                return { end, text: text.slice(match.start, start) + mask };
+              }
+            }
+          }
+          return null;
         },
       }];
     case "ip_address":
@@ -233,7 +261,7 @@ function detectorRules(id: LogMaskingDetectorId): TextRule[] {
     case "jwt":
       return [{
         applies: (text) => text.includes("eyJ"),
-        pattern: RE2JS.compile("\\beyJ[A-Za-z0-9_-]{5,}\\.eyJ[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]*"),
+        pattern: RE2JS.compile("\\beyJ[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{2,}\\.[A-Za-z0-9_-]*"),
         replace: () => mask,
       }];
     case "secret_token":
@@ -301,7 +329,11 @@ function valueEnd(text: string, start: number): number {
   if (quote === "\"" || quote === "'") {
     for (let index = start + 1; index < text.length; index++) {
       if (text[index] === "\\") index++;
-      else if (text[index] === quote) return index + 1;
+      else if (text[index] === quote) {
+        // A doubled quote inside a value, as in 'it''s', is part of it.
+        if (index > start + 1 && text[index + 1] === quote) index++;
+        else return index + 1;
+      }
     }
     // An unclosed quote masks the rest of the text.
     return text.length;
@@ -393,20 +425,39 @@ function items(record: Record<string, unknown>, camel: string, snake: string): u
 
 class NestingError extends Error {}
 
-function maskJsonAnyValue(value: unknown, masker: LogMasker, text: (value: string) => string, depth: number): void {
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+
+// A bytes value, base64 in OTLP JSON, masked like a string when it holds
+// UTF-8 text. Under a masked key it is replaced whole.
+function maskJsonBytes(value: string, text: (value: string) => string, whole: boolean): string {
+  if (whole) return Buffer.from(text("")).toString("base64");
+  let decoded: string;
+  try {
+    decoded = strictUtf8.decode(Buffer.from(value, "base64"));
+  } catch {
+    return value;
+  }
+  const next = text(decoded);
+  return next === decoded ? value : Buffer.from(next).toString("base64");
+}
+
+function maskJsonAnyValue(value: unknown, masker: LogMasker, text: (value: string) => string, depth: number, whole = false): void {
   if (depth > 64) throw new NestingError("Values are nested too deeply");
   const record = asRecord(value);
   if (!record) return;
   for (const key of ["stringValue", "string_value"]) {
     if (typeof record[key] === "string") record[key] = text(record[key]);
   }
-  for (const array of records(record, "arrayValue", "array_value")) {
-    for (const item of asArray(array.values)) maskJsonAnyValue(item, masker, text, depth + 1);
+  for (const key of ["bytesValue", "bytes_value"]) {
+    if (typeof record[key] === "string") record[key] = maskJsonBytes(record[key], text, whole);
   }
-  for (const list of records(record, "kvlistValue", "kvlist_value")) maskJsonKeyValues(list.values, masker, text, depth + 1);
+  for (const array of records(record, "arrayValue", "array_value")) {
+    for (const item of asArray(array.values)) maskJsonAnyValue(item, masker, text, depth + 1, whole);
+  }
+  for (const list of records(record, "kvlistValue", "kvlist_value")) maskJsonKeyValues(list.values, masker, text, depth + 1, whole);
 }
 
-function maskJsonKeyValues(values: unknown, masker: LogMasker, text: (value: string) => string, depth: number): void {
+function maskJsonKeyValues(values: unknown, masker: LogMasker, text: (value: string) => string, depth: number, whole = false): void {
   for (const item of asArray(values)) {
     const keyValue = asRecord(item);
     if (!keyValue) continue;
@@ -414,9 +465,9 @@ function maskJsonKeyValues(values: unknown, masker: LogMasker, text: (value: str
     if (found?.scope === "value") {
       if (keyValue.value !== undefined) keyValue.value = { stringValue: found.replacement };
     } else if (found) {
-      maskJsonAnyValue(keyValue.value, masker, () => found.replacement, depth + 1);
+      maskJsonAnyValue(keyValue.value, masker, () => found.replacement, depth + 1, true);
     } else {
-      maskJsonAnyValue(keyValue.value, masker, text, depth + 1);
+      maskJsonAnyValue(keyValue.value, masker, text, depth + 1, whole);
     }
   }
 }
@@ -442,18 +493,24 @@ export function maskOtlpLogsJson<T>(payload: T, masker: LogMasker): T {
 }
 
 // A request body that could not be masked. The request is refused rather
-// than stored unmasked.
-export class LogMaskingError extends Error {}
+// than stored unmasked: 413 when it is too large once decompressed, 400
+// otherwise.
+export class LogMaskingError extends Error {
+  constructor(message: string, readonly status: 400 | 413 = 400) {
+    super(message);
+  }
+}
 
 const gunzipAsync = promisify(gunzip);
 
 // Masks an OTLP logs request body as received: JSON or protobuf, plain or
-// gzip. The result is uncompressed; `maxBytes` caps the decompressed size.
+// gzip. The result is uncompressed; `maxBytes` caps the decompressed size,
+// and `receivedBytes` is the size of the request as received, uncompressed.
 export async function maskOtlpLogsBody(
   input: { body: ArrayBuffer | Uint8Array | string; contentEncoding?: string | null; contentType: string },
   masker: LogMasker,
   maxBytes: number,
-): Promise<{ body: Uint8Array | string; contentType: string }> {
+): Promise<{ body: Uint8Array | string; contentType: string; receivedBytes: number }> {
   const encoding = input.contentEncoding?.trim().toLowerCase() || "identity";
   if (encoding !== "identity" && encoding !== "gzip") throw new LogMaskingError(`Unsupported content encoding ${encoding}`);
   let bytes: Uint8Array | string = typeof input.body === "string"
@@ -462,19 +519,23 @@ export async function maskOtlpLogsBody(
   if (encoding === "gzip") {
     try {
       bytes = new Uint8Array(await gunzipAsync(typeof bytes === "string" ? Buffer.from(bytes) : bytes, { maxOutputLength: maxBytes }));
-    } catch {
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === "ERR_BUFFER_TOO_LARGE") {
+        throw new LogMaskingError(`The decompressed request body is larger than ${maxBytes} bytes`, 413);
+      }
       throw new LogMaskingError("Could not decompress the request body");
     }
   }
   const mediaType = input.contentType.split(";")[0]!.trim().toLowerCase();
+  const receivedBytes = typeof bytes === "string" ? Buffer.byteLength(bytes) : bytes.byteLength;
   try {
     if (mediaType === "application/json") {
-      const text = typeof bytes === "string" ? bytes : new TextDecoder().decode(bytes);
-      return { body: JSON.stringify(maskOtlpLogsJson(JSON.parse(text) as unknown, masker)), contentType: input.contentType };
+      const text = typeof bytes === "string" ? bytes : strictUtf8.decode(bytes);
+      return { body: JSON.stringify(maskOtlpLogsJson(JSON.parse(text) as unknown, masker)), contentType: input.contentType, receivedBytes };
     }
     if (mediaType === "application/x-protobuf" || mediaType === "application/protobuf") {
       const buffer = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
-      return { body: rewriteOtlpLogsProtobuf(buffer, masker), contentType: input.contentType };
+      return { body: rewriteOtlpLogsProtobuf(buffer, masker), contentType: input.contentType, receivedBytes };
     }
   } catch (error) {
     throw new LogMaskingError(error instanceof Error ? `Invalid OTLP logs: ${error.message}` : "Invalid OTLP logs");

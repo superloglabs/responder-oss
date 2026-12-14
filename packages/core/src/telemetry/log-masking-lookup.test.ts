@@ -16,8 +16,19 @@ describe("createLogMaskingLookup", () => {
     expect(load).toHaveBeenCalledTimes(1);
 
     time = 2_000;
+    load.mockResolvedValueOnce({ detectors: ["ip_address"], rules: [] });
+    expect((await lookup.masker("org-1"))?.text("a@example.com 10.0.0.1")).toBe("a@example.com [IP]");
+    expect(load).toHaveBeenCalledTimes(2);
+
+    time = 4_000;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     load.mockRejectedValueOnce(new Error("db down"));
-    expect((await lookup.masker("org-1"))?.text("a@example.com")).toBe("[EMAIL]");
+    expect((await lookup.masker("org-1"))?.text("10.0.0.1")).toBe("[IP]");
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("telemetry_log_masking_rules_unreadable"));
+    // The failed read is not retried on every request.
+    await lookup.masker("org-1");
+    expect(load).toHaveBeenCalledTimes(3);
+    warn.mockRestore();
 
     load.mockResolvedValueOnce({ detectors: [], rules: [] });
     lookup.forget("org-1");
@@ -34,5 +45,23 @@ describe("createLogMaskingLookup", () => {
     const lookup = createLogMaskingLookup({ load });
     await Promise.all([lookup.masker("org-3"), lookup.masker("org-3")]);
     expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not cache rules read before a save", async () => {
+    let finish: (config: { detectors: string[]; rules: never[] }) => void = () => undefined;
+    const load = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValue({ detectors: ["email"], rules: [] });
+    const lookup = createLogMaskingLookup({ load });
+
+    const stale = lookup.masker("org-4");
+    lookup.forget("org-4");
+    const fresh = lookup.masker("org-4");
+    finish({ detectors: [], rules: [] });
+
+    expect(await stale).toBeNull();
+    expect((await fresh)?.text("a@example.com")).toBe("[EMAIL]");
+    expect((await lookup.masker("org-4"))?.text("a@example.com")).toBe("[EMAIL]");
+    expect(load).toHaveBeenCalledTimes(2);
   });
 });

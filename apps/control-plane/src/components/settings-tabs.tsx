@@ -24,18 +24,12 @@ export function SettingsTabs({
 }) {
   // Signal alone needs only workspace settings. With automations, the
   // workspace keeps the settings its automations use.
-  if (capabilities.includes("signal") && !capabilities.includes("automations")) return <SignalSettingsTabs active={active} />;
-  return <ProductSettingsTabs active={active} capabilities={capabilities} />;
-}
-
-function SignalSettingsTabs({ active }: { active: SettingsSection }) {
-  const ingestAvailable = useIngestAvailable();
-  return (
+  if (capabilities.includes("signal") && !capabilities.includes("automations")) return (
     <nav aria-label="Settings sections" className="settingsTabs">
       <Link aria-current={active === "workspace" ? "page" : undefined} className={active === "workspace" ? "isActive" : undefined} to="/settings/workspace">Workspace</Link>
-      <LogMaskingTab active={active} available={ingestAvailable} />
     </nav>
   );
+  return <ProductSettingsTabs active={active} capabilities={capabilities} />;
 }
 
 function ProductSettingsTabs({ active, capabilities }: {

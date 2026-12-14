@@ -17,6 +17,7 @@ export type LogMaskingDetector = {
 export type LogMaskingState = {
   canEdit: boolean;
   detectors: LogMaskingDetector[];
+  maxRules: number;
   settings: LogMaskingConfig & { updatedAt: string | null };
 };
 
@@ -31,11 +32,17 @@ export async function fetchLogMasking(): Promise<LogMaskingState | null> {
   return body;
 }
 
-export async function saveLogMasking(config: LogMaskingConfig): Promise<LogMaskingState["settings"]> {
+// One change, applied by the server to the stored rules.
+export type LogMaskingChange =
+  | { change: "detector"; enabled: boolean; id: LogMaskingDetectorId }
+  | { change: "add_rule"; rule: LogMaskingRule }
+  | { change: "remove_rule"; id: string };
+
+export async function changeLogMasking(change: LogMaskingChange): Promise<LogMaskingState["settings"]> {
   const response = await fetch(base, {
-    body: JSON.stringify(config),
+    body: JSON.stringify(change),
     headers: { "content-type": "application/json" },
-    method: "PUT",
+    method: "PATCH",
   });
   const body = (await response.json().catch(() => null)) as { settings: LogMaskingState["settings"] } | null;
   if (!response.ok || !body) throw new Error(apiErrorMessage(body, response.status));

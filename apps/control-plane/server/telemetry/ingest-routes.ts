@@ -244,7 +244,7 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
           contentEncoding = null;
         }
       } catch (error) {
-        if (error instanceof LogMaskingError) return Response.json({ error: error.message }, { status: 400 });
+        if (error instanceof LogMaskingError) return Response.json({ error: error.message }, { status: error.status });
         console.warn(JSON.stringify({
           errorMessage: error instanceof Error ? error.message : String(error),
           event: "telemetry_log_masking_failed",
@@ -387,7 +387,12 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
         if (payload.resourceLogs.length > 0) {
           const body = JSON.stringify(payload);
           const response = await forward({ body, collector, contentType: "application/json", organizationId: key.organizationId, signal: "logs" });
-          if (!response?.ok) return context.json({ error: "Telemetry ingest is unavailable" }, 503);
+          if (!response || response.status >= 500 || response.status === 429) {
+            return context.json({ error: "Telemetry ingest is unavailable" }, 503);
+          }
+          // A rejected batch, such as logs that could not be masked, will not
+          // succeed on retry.
+          if (!response.ok) return new Response(response.body, { headers: response.headers, status: response.status });
           await meter(key.organizationId, "logs", () => Buffer.byteLength(body));
         }
       } finally {

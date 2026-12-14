@@ -153,7 +153,8 @@
 .logMasking__fields { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .logMasking__field { display: flex; min-width: 0; flex-direction: column; gap: 6px; }
 .logMasking__field--wide { grid-column: 1 / -1; }
-.logMasking__field > span:first-child { color: #666; font-size: 12px; font-weight: 500; line-height: 16px; }
+.logMasking__field > span:first-child,
+.logMasking__field > label:first-child { color: #666; font-size: 12px; font-weight: 500; line-height: 16px; }
 .logMasking__field small { color: #777; font-size: 12px; line-height: 18px; }
 .logMasking__input {
   height: 28px;

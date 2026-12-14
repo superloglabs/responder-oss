@@ -27,7 +27,9 @@ export type OtlpValueRewriter = {
 // Maps and arrays nested deeper than this are refused rather than walked.
 const maxDepth = 64;
 
-const utf8 = new TextDecoder("utf-8");
+// Strings must be valid UTF-8, as protobuf requires, so a malformed one is
+// refused instead of being masked in a lossy copy.
+const utf8 = new TextDecoder("utf-8", { fatal: true });
 const utf8Encoder = new TextEncoder();
 
 export class OtlpProtobufError extends Error {}
@@ -146,41 +148,66 @@ function stringAnyValue(value: string): Uint8Array {
   return concat([varint(1 * 8 + 2), varint(text.length), text]);
 }
 
+function decodeString(bytes: Uint8Array): string {
+  try {
+    return utf8.decode(bytes);
+  } catch {
+    throw new OtlpProtobufError("A string is not valid UTF-8");
+  }
+}
+
+function textOf(bytes: Uint8Array): string | null {
+  try {
+    return utf8.decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
 function keyOf(keyValue: Uint8Array): string {
   let key = "";
   for (const field of fields(keyValue)) {
     if (field.fieldNumber === 1 && field.wireType === 2) {
-      key = utf8.decode(keyValue.subarray(field.payloadStart, field.payloadEnd));
+      key = decodeString(keyValue.subarray(field.payloadStart, field.payloadEnd));
     }
   }
   return key;
 }
 
 export function rewriteOtlpLogsProtobuf(buffer: Uint8Array, rewriter: OtlpValueRewriter): Uint8Array {
-  // Strings inside a value whose key is masked by "text" are all replaced.
-  const anyValueWith = (mask: (value: string) => string): Handler => {
-    const keyValue = keyValueWith(mask);
+  // Strings inside a value whose key is masked by "text" are all replaced,
+  // and so are bytes. Otherwise bytes that hold UTF-8 text are masked like a
+  // string, and other bytes are kept.
+  const anyValueWith = (mask: (value: string) => string, whole: boolean): Handler => {
+    const keyValue = keyValueWith(mask, whole);
     const handler: Handler = (payload, depth) => rewriteMessage(payload, {
       1: (text) => {
-        const value = utf8.decode(text);
+        const value = decodeString(text);
         const next = mask(value);
         return next === value ? text : utf8Encoder.encode(next);
       },
       5: (array, arrayDepth) => rewriteMessage(array, { 1: handler }, arrayDepth),
       6: (list, listDepth) => rewriteMessage(list, { 1: keyValue }, listDepth),
+      7: (bytes) => {
+        if (whole) return utf8Encoder.encode(mask(""));
+        const value = textOf(bytes);
+        if (value === null) return bytes;
+        const next = mask(value);
+        return next === value ? bytes : utf8Encoder.encode(next);
+      },
     }, depth);
     return handler;
   };
-  function keyValueWith(mask: (value: string) => string): Handler {
+  function keyValueWith(mask: (value: string) => string, whole: boolean): Handler {
     return (payload, depth) => {
       const found = rewriter.attribute(keyOf(payload));
       if (found?.scope === "value") return rewriteMessage(payload, { 2: () => stringAnyValue(found.replacement) }, depth);
-      const value = found ? anyValueWith(() => found.replacement) : anyValueWith(mask);
+      const value = found ? anyValueWith(() => found.replacement, true) : anyValueWith(mask, whole);
       return rewriteMessage(payload, { 2: value }, depth);
     };
   }
-  const anyValue = anyValueWith(rewriter.text);
-  const keyValue = keyValueWith(rewriter.text);
+  const anyValue = anyValueWith(rewriter.text, false);
+  const keyValue = keyValueWith(rewriter.text, false);
   const logRecord: Handler = (payload, depth) => rewriteMessage(payload, { 5: anyValue, 6: keyValue }, depth);
   const scope: Handler = (payload, depth) => rewriteMessage(payload, { 3: keyValue }, depth);
   const scopeLogs: Handler = (payload, depth) => rewriteMessage(payload, { 1: scope, 2: logRecord }, depth);

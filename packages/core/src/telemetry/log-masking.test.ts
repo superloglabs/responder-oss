@@ -58,6 +58,11 @@ describe("detectors", () => {
     expect(mask.text("ts 1700000000000")).toBe("ts 1700000000000");
     // Passes the Luhn check but no card starts with 17.
     expect(mask.text("ts 1700000000004")).toBe("ts 1700000000004");
+    // JCB.
+    expect(mask.text("card 3530111333300000")).toBe("card [CARD]");
+    // Digit groups around the card are kept.
+    expect(mask.text("card 4242 4242 4242 4242 123")).toBe("card [CARD] 123");
+    expect(mask.text("ref 12 4242-4242-4242-4242")).toBe("ref 12 [CARD]");
   });
 
   it("masks IPv4 and IPv6 addresses but not times or scope operators", () => {
@@ -71,6 +76,8 @@ describe("detectors", () => {
   it("masks JWTs", () => {
     const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
     expect(masker({ detectors: ["jwt"] }).text(`token=${jwt};`)).toBe("token=[JWT];");
+    // A JWT with empty claims, {}.
+    expect(masker({ detectors: ["jwt"] }).text("t eyJhbGciOiJIUzI1NiJ9.e30.abc")).toBe("t [JWT]");
   });
 
   it("masks API keys, keeps the auth scheme, and masks private key blocks", () => {
@@ -215,6 +222,31 @@ describe("OTLP JSON", () => {
     };
     expect(JSON.stringify(maskOtlpLogsJson(both, mask))).not.toMatch(/@example\.com/u);
   });
+
+  it("masks bytes values that hold text, and replaces them under a masked key", () => {
+    const mask = masker({ detectors: ["email", "sensitive_key"] });
+    const base64 = (text: string) => Buffer.from(text).toString("base64");
+    const binary = Buffer.from([0xff, 0x00, 0x01]).toString("base64");
+    const payload = {
+      resourceLogs: [{
+        scopeLogs: [{
+          logRecords: [{
+            attributes: [
+              { key: "note", value: { bytesValue: base64("to a@example.com") } },
+              { key: "blob", value: { bytesValue: binary } },
+              { key: "api.token", value: { bytes_value: binary } },
+            ],
+          }],
+        }],
+      }],
+    };
+    maskOtlpLogsJson(payload, mask);
+    expect(payload.resourceLogs[0]!.scopeLogs[0]!.logRecords[0]!.attributes).toEqual([
+      { key: "note", value: { bytesValue: base64("to [EMAIL]") } },
+      { key: "blob", value: { bytesValue: binary } },
+      { key: "api.token", value: { bytes_value: base64("[REDACTED]") } },
+    ]);
+  });
 });
 
 describe("OTLP protobuf", () => {
@@ -244,6 +276,26 @@ describe("OTLP protobuf", () => {
     const masked = Buffer.from(rewriteOtlpLogsProtobuf(raw, mask));
     expect(masked.includes("jane@example.com")).toBe(false);
     expect(masked.equals(Buffer.from(expected))).toBe(true);
+  });
+
+  it("masks bytes values that hold text, and replaces them under a masked key", () => {
+    const binary = Uint8Array.from([0xff, 0x00, 0x01]);
+    const raw = protobufLogs([{ attributes: { "api.token": binary, "blob": binary, "note": Buffer.from("to a@example.com") }, body: "x" }]);
+    const expected = protobufLogs([{
+      attributes: { "api.token": Buffer.from("[REDACTED]"), "blob": binary, "note": Buffer.from("to [EMAIL]") },
+      body: "x",
+    }]);
+    expect(Buffer.from(rewriteOtlpLogsProtobuf(raw, mask)).equals(Buffer.from(expected))).toBe(true);
+  });
+
+  it("refuses strings that are not valid UTF-8", () => {
+    // LogsData > ResourceLogs > ScopeLogs > LogRecord > body AnyValue > string_value 0xff.
+    const anyValue = Uint8Array.from([0x0a, 0x01, 0xff]);
+    const logRecord = Uint8Array.from([0x2a, anyValue.length, ...anyValue]);
+    const scopeLogs = Uint8Array.from([0x12, logRecord.length, ...logRecord]);
+    const resourceLogs = Uint8Array.from([0x12, scopeLogs.length, ...scopeLogs]);
+    const request = Uint8Array.from([0x0a, resourceLogs.length, ...resourceLogs]);
+    expect(() => rewriteOtlpLogsProtobuf(request, mask)).toThrow(OtlpProtobufError);
   });
 
   it("returns the same buffer when nothing matches", () => {
@@ -282,7 +334,11 @@ describe("maskOtlpLogsBody", () => {
       .rejects.toThrow(LogMaskingError);
     const big = gzipSync(Buffer.alloc(4096));
     await expect(maskOtlpLogsBody({ body: big, contentEncoding: "gzip", contentType: "application/x-protobuf" }, mask, 1024))
-      .rejects.toThrow(LogMaskingError);
+      .rejects.toMatchObject({ status: 413 });
+    await expect(maskOtlpLogsBody({ body: Buffer.from("not gzip"), contentEncoding: "gzip", contentType: "application/json" }, mask, 1024))
+      .rejects.toMatchObject({ status: 400 });
+    const badUtf8 = Buffer.concat([Buffer.from('{"resourceLogs":[],"x":"'), Buffer.from([0xff]), Buffer.from('"}')]);
+    await expect(maskOtlpLogsBody({ body: badUtf8, contentType: "application/json" }, mask, 1024)).rejects.toThrow(LogMaskingError);
   });
 });
 
@@ -292,15 +348,18 @@ describe("password fields in text", () => {
   it("masks the whole value after the field name", () => {
     expect(mask.text("url=http://x/cb?password=abc&ok=1")).toBe("url=http://x/cb?password=[REDACTED]&ok=1");
     expect(mask.text("Authorization: Bearer abc.def rest")).toBe("Authorization: [REDACTED] rest");
-    expect(mask.text("db_password: 'it''s'")).toBe("db_password: '[REDACTED]''s'");
+    expect(mask.text("db_password: 'it''s' ok")).toBe("db_password: '[REDACTED]' ok");
+    expect(mask.text("password='' user=bob")).toBe("password='[REDACTED]' user=bob");
     expect(mask.text("refreshToken=xyz")).toBe("refreshToken=[REDACTED]");
     expect(mask.text("error: password incorrect")).toBe("error: password incorrect");
     expect(mask.text('cut off password="abc def')).toBe('cut off password="[REDACTED]');
   });
 
-  it("stays linear on many unclosed quotes", () => {
+  it("stays linear on many unclosed quotes and a long unclosed value", () => {
     const started = performance.now();
     mask.text('password="'.repeat(50_000));
+    expect(mask.text(`password="${"x".repeat(50_000)}`)).toBe('password="[REDACTED]');
+    mask.text(`password='${"''".repeat(50_000)}`);
     expect(performance.now() - started).toBeLessThan(2_000);
   });
 });

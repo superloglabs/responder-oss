@@ -17,37 +17,59 @@ function routes(role = "owner", overrides: Partial<LogMaskingRouteDependencies> 
   return { app: createLogMaskingRoutes(dependencies), dependencies };
 }
 
-function put(app: ReturnType<typeof routes>["app"], body: unknown) {
-  return app.request("/", { body: JSON.stringify(body), headers: { "content-type": "application/json" }, method: "PUT" });
+function patch(app: ReturnType<typeof routes>["app"], body: unknown) {
+  return app.request("/", { body: JSON.stringify(body), headers: { "content-type": "application/json" }, method: "PATCH" });
 }
 
+const savedRule = { id: ruleId, kind: "pattern" as const, name: "Customers", pattern: "cus_[a-z0-9]+", replacement: "[CUSTOMER]" };
+const stored = { detectors: ["ip_address" as const], rules: [savedRule], updatedAt: "2026-12-13T00:00:00.000Z" };
+
 describe("log masking settings", () => {
-  it("lists the detectors and the workspace's rules", async () => {
-    const response = await routes("member").app.request("/");
+  it("lists the detectors and the workspace's rules, uncached", async () => {
+    const response = await routes("member", { load: vi.fn(async () => stored) }).app.request("/");
     expect(response.status).toBe(200);
-    const body = await response.json() as { canEdit: boolean; detectors: Array<{ id: string }> };
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const body = await response.json() as { canEdit: boolean; detectors: Array<{ id: string }>; maxRules: number; settings: unknown };
     expect(body.canEdit).toBe(false);
     expect(body.detectors.map((detector) => detector.id)).toContain("email");
+    expect(body.settings).toEqual(stored);
+    expect(body.maxRules).toBe(50);
   });
 
-  it("saves valid rules for admins and drops this process's cached rules", async () => {
-    const { app, dependencies } = routes("member,admin");
-    const config = {
-      detectors: ["email"],
-      rules: [{ id: ruleId, kind: "pattern", name: "Customers", pattern: "cus_[a-z0-9]+", replacement: "[CUSTOMER]" }],
-    };
-    expect((await put(app, config)).status).toBe(200);
-    expect(dependencies.save).toHaveBeenCalledWith({ config, organizationId, updatedBy: "user-1" });
+  it("applies one change to the stored rules for admins and drops this process's cached rules", async () => {
+    const { app, dependencies } = routes("member,admin", { load: vi.fn(async () => stored) });
+
+    const response = await patch(app, { change: "detector", enabled: true, id: "email" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      settings: { detectors: ["ip_address", "email"], rules: [savedRule], updatedAt: "2026-12-14T00:00:00.000Z" },
+    });
+    expect(dependencies.save).toHaveBeenLastCalledWith({
+      config: { detectors: ["ip_address", "email"], rules: [savedRule] },
+      organizationId,
+      updatedBy: "user-1",
+    });
     expect(dependencies.forget).toHaveBeenCalledWith(organizationId);
+
+    await patch(app, { change: "detector", enabled: false, id: "ip_address" });
+    expect(vi.mocked(dependencies.save).mock.lastCall![0].config).toEqual({ detectors: [], rules: [savedRule] });
+
+    const added = { id: "0f5d7c51-9a43-4a8e-b0a3-6f2a1c9d8e70", key: "user.ssn", kind: "attribute", name: "SSN", replacement: "[SSN]" };
+    await patch(app, { change: "add_rule", rule: added });
+    expect(vi.mocked(dependencies.save).mock.lastCall![0].config.rules).toEqual([savedRule, added]);
+
+    await patch(app, { change: "remove_rule", id: ruleId });
+    expect(vi.mocked(dependencies.save).mock.lastCall![0].config.rules).toEqual([]);
   });
 
-  it("refuses members, bad patterns, and unknown detectors", async () => {
-    expect((await put(routes("member").app, { detectors: [], rules: [] })).status).toBe(403);
+  it("refuses members, bad patterns, unknown detectors, and unknown changes", async () => {
+    expect((await patch(routes("member").app, { change: "detector", enabled: true, id: "email" })).status).toBe(403);
     const { app, dependencies } = routes();
-    const bad = await put(app, { detectors: [], rules: [{ id: ruleId, kind: "pattern", name: "Bad", pattern: "(?<=x)y" }] });
+    const bad = await patch(app, { change: "add_rule", rule: { id: ruleId, kind: "pattern", name: "Bad", pattern: "(?<=x)y" } });
     expect(bad.status).toBe(400);
     expect(((await bad.json()) as { error: string }).error).toMatch(/^Bad: Invalid pattern/u);
-    expect((await put(app, { detectors: ["phone"], rules: [] })).status).toBe(400);
+    expect((await patch(app, { change: "detector", enabled: true, id: "phone" })).status).toBe(400);
+    expect((await patch(app, { detectors: [], rules: [] })).status).toBe(400);
     expect(dependencies.save).not.toHaveBeenCalled();
   });
 

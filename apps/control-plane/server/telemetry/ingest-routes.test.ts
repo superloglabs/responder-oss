@@ -532,8 +532,31 @@ describe("log masking at ingest", () => {
     const lookup = vi.fn(async () => masker);
     const { app, dependencies } = routes({ logMasking: lookup });
     expect((await send(app, "/v1/traces")).status).toBe(200);
+    expect((await send(app, "/v1/metrics")).status).toBe(200);
     expect(lookup).not.toHaveBeenCalled();
-    const [, init] = vi.mocked(dependencies.forward).mock.calls[0]!;
-    expect((init!.headers as Headers).get("content-encoding")).toBe("gzip");
+    for (const [, init] of vi.mocked(dependencies.forward).mock.calls) {
+      expect((init!.headers as Headers).get("content-encoding")).toBe("gzip");
+    }
+  });
+
+  it("answers 413 for logs too large to mask once decompressed", async () => {
+    const { app, dependencies } = routes({ logMasking: async () => masker });
+    const response = await app.request("/v1/logs", {
+      body: gzipSync(Buffer.alloc(20 * 1024 * 1024, 0x20)),
+      headers: { authorization: `Bearer ${token}`, "content-encoding": "gzip", "content-type": "application/json" },
+      method: "POST",
+    });
+    expect(response.status).toBe(413);
+    expect(dependencies.forward).not.toHaveBeenCalled();
+  });
+
+  it("passes a rejected Vercel drain batch through instead of asking for a retry", async () => {
+    const { app } = routes({ forward: vi.fn(async () => Response.json({ error: "bad logs" }, { status: 400 })) });
+    const response = await app.request("/vercel/logs", {
+      body: JSON.stringify([{ message: "hello", projectName: "shop", timestamp: 1 }]),
+      headers: { "content-type": "application/json", "x-api-key": token },
+      method: "POST",
+    });
+    expect(response.status).toBe(400);
   });
 });

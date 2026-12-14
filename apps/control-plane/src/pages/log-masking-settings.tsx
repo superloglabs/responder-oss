@@ -3,13 +3,14 @@ import { AppShell } from "../components/app-shell";
 import { MemberListSkeleton } from "../components/screen-skeletons";
 import { SettingsHeading } from "../components/settings-heading";
 import {
+  changeLogMasking,
   fetchLogMasking,
+  type LogMaskingChange,
   type LogMaskingConfig,
   type LogMaskingDetectorId,
   type LogMaskingRule,
   type LogMaskingState,
   previewLogMasking,
-  saveLogMasking,
 } from "../log-masking-api";
 import { useDocumentTitle } from "../use-document-title";
 import "./log-masking-settings.css";
@@ -38,7 +39,6 @@ export function LogMaskingSettingsPage() {
     fetchLogMasking()
       .then(setState)
       .catch((cause: unknown) => {
-        setState(null);
         setError(cause instanceof Error ? cause.message : "Unable to load log masking");
       });
     return () => clearTimeout(savedTimer.current);
@@ -69,14 +69,15 @@ export function LogMaskingSettingsPage() {
   const canEdit = state?.canEdit ?? false;
   const busy = status?.state === "saving";
 
-  // Saves the whole configuration. On failure the page keeps what was saved
+  // Saves one change. The page then shows the rules as stored, including
+  // changes made elsewhere meanwhile. On failure it keeps what was saved
   // before, so a toggle flips back.
-  async function persist(next: LogMaskingConfig, rowId: string): Promise<boolean> {
+  async function persist(change: LogMaskingChange, rowId: string): Promise<boolean> {
     clearTimeout(savedTimer.current);
     setStatus({ id: rowId, state: "saving" });
     setError(null);
     try {
-      const settings = await saveLogMasking(next);
+      const settings = await changeLogMasking(change);
       setState((current) => (current ? { ...current, settings } : current));
       setStatus({ id: rowId, state: "saved" });
       savedTimer.current = setTimeout(() => setStatus(null), 2_000);
@@ -91,20 +92,17 @@ export function LogMaskingSettingsPage() {
   function toggleDetector(id: LogMaskingDetectorId) {
     if (!config) return;
     const on = config.detectors.includes(id);
-    void persist({
-      ...config,
-      detectors: on ? config.detectors.filter((value) => value !== id) : [...config.detectors, id],
-    }, id);
+    void persist({ change: "detector", enabled: !on, id }, id);
   }
 
   function removeRule(rule: LogMaskingRule) {
     if (!config || !window.confirm(`Remove ${rule.name}? Logs received after this keep the values it masked.`)) return;
-    void persist({ ...config, rules: config.rules.filter((value) => value.id !== rule.id) }, rule.id);
+    void persist({ change: "remove_rule", id: rule.id }, rule.id);
   }
 
   async function addRule(rule: LogMaskingRule): Promise<boolean> {
     if (!config) return false;
-    return persist({ ...config, rules: [...config.rules, rule] }, rule.id);
+    return persist({ change: "add_rule", rule }, rule.id);
   }
 
   function rowStatus(id: string) {
@@ -117,11 +115,10 @@ export function LogMaskingSettingsPage() {
       <SettingsHeading active="log-masking" />
 
       <section className="workspaceSettings">
-        {state === undefined ? <MemberListSkeleton /> : state === null ? (
-          <>
-            {error ? <p className="settingsNotice settingsNotice--error">{error}</p> : null}
-            <p className="settingsEmpty">This workspace cannot receive telemetry in this region yet.</p>
-          </>
+        {state === undefined && error ? (
+          <p className="settingsNotice settingsNotice--error" role="alert">{error}</p>
+        ) : state === undefined ? <MemberListSkeleton /> : state === null ? (
+          <p className="settingsEmpty">This workspace cannot receive telemetry in this region yet.</p>
         ) : (
           <div className="logMasking">
             <p className="logMasking__intro">
@@ -175,7 +172,10 @@ export function LogMaskingSettingsPage() {
             <section className="logMasking__section" aria-labelledby="log-masking-rules">
               <div className="logMasking__head">
                 <h2 id="log-masking-rules">Custom rules</h2>
-                <p>Mask values the detectors don't know about, such as your own customer IDs. Rules run after the detectors.</p>
+                <p>
+                  Mask values the detectors don't know about, such as your own customer IDs. Text patterns run after
+                  the detectors. An attribute key rule replaces the attribute's whole value.
+                </p>
               </div>
               {state.settings.rules.length > 0 ? (
                 <div className="logMasking__panel">
@@ -208,7 +208,9 @@ export function LogMaskingSettingsPage() {
                   ))}
                 </div>
               ) : null}
-              {canEdit ? (
+              {canEdit && state.settings.rules.length >= state.maxRules ? (
+                <p className="logMasking__helper">A workspace can have up to {state.maxRules} rules. Remove one to add another.</p>
+              ) : canEdit ? (
                 adding ? (
                   <RuleForm busy={busy} onAdd={addRule} onClose={() => setAdding(false)} />
                 ) : (
@@ -275,9 +277,13 @@ function RuleForm({ busy, onAdd, onClose }: {
   const [name, setName] = useState("");
   const [match, setMatch] = useState("");
   const [replacement, setReplacement] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (!name.trim()) return setProblem("Name the rule.");
+    if (!match.trim()) return setProblem(kind === "pattern" ? "Enter a pattern." : "Enter an attribute key.");
+    setProblem(null);
     const base = { id: crypto.randomUUID(), name: name.trim(), replacement: replacement || defaultReplacement };
     const rule: LogMaskingRule = kind === "pattern"
       ? { ...base, kind, pattern: match }
@@ -321,11 +327,12 @@ function RuleForm({ busy, onAdd, onClose }: {
               value={replacement}
             />
           </label>
-          <label className="logMasking__field logMasking__field--wide">
-            <span>{kind === "pattern" ? "Pattern" : "Attribute key"}</span>
+          <div className="logMasking__field logMasking__field--wide">
+            <label htmlFor="log-masking-match">{kind === "pattern" ? "Pattern" : "Attribute key"}</label>
             <input
               aria-describedby="log-masking-match-hint"
               className="logMasking__input logMasking__input--mono"
+              id="log-masking-match"
               maxLength={kind === "pattern" ? 500 : 256}
               onChange={(event) => setMatch(event.target.value)}
               placeholder={kind === "pattern" ? "cus_[A-Za-z0-9]{14}" : "user.ssn"}
@@ -338,8 +345,9 @@ function RuleForm({ busy, onAdd, onClose }: {
                 ? "A regular expression in RE2 syntax. Lookarounds and backreferences aren't supported."
                 : "Matched without regard to case. * matches any characters, as in http.request.header.*."}
             </small>
-          </label>
+          </div>
         </div>
+        {problem ? <p className="logMasking__error" role="alert">{problem}</p> : null}
         <div className="logMasking__actions">
           <button className="logMasking__button" disabled={busy} onClick={onClose} type="button">Cancel</button>
           <button className="logMasking__button logMasking__button--primary" disabled={busy} type="submit">

@@ -5,15 +5,18 @@ import { getTelemetryLogMasking, saveTelemetryLogMasking } from "../../../../pac
 import { telemetryCollectorUrl } from "../../../../packages/core/src/telemetry/client.js";
 import {
   compileLogMasking,
+  type LogMaskingConfig,
   logMaskingConfigSchema,
   logMaskingDetectorIds,
   logMaskingDetectors,
+  maxLogMaskingRules,
 } from "../../../../packages/core/src/telemetry/log-masking.js";
 import { workspaceLogMasking } from "../../../../packages/core/src/telemetry/log-masking-lookup.js";
 import { getActiveTenant } from "../tenant.js";
 
 // A workspace's log masking rules, at /api/telemetry/log-masking. Every member
-// can read them and try them on sample text; owners and admins change them.
+// can read them and try them on sample text; owners and admins change them,
+// one change at a time, so a change does not undo another made meanwhile.
 export type LogMaskingRouteDependencies = {
   collectorUrl: () => string | null;
   forget: (organizationId: string) => void;
@@ -38,6 +41,28 @@ const defaultDependencies: LogMaskingRouteDependencies = {
 };
 
 const detectors = logMaskingDetectorIds.map((id) => ({ id, ...logMaskingDetectors[id] }));
+
+const changeSchema = z.discriminatedUnion("change", [
+  z.object({ change: z.literal("detector"), enabled: z.boolean(), id: z.enum(logMaskingDetectorIds) }),
+  z.object({ change: z.literal("add_rule"), rule: z.unknown() }),
+  z.object({ change: z.literal("remove_rule"), id: z.string() }),
+]);
+
+function applyChange(config: LogMaskingConfig, change: z.infer<typeof changeSchema>): unknown {
+  switch (change.change) {
+    case "detector":
+      return {
+        ...config,
+        detectors: change.enabled
+          ? [...config.detectors, change.id]
+          : config.detectors.filter((id) => id !== change.id),
+      };
+    case "add_rule":
+      return { ...config, rules: [...config.rules, change.rule] };
+    case "remove_rule":
+      return { ...config, rules: config.rules.filter((rule) => rule.id !== change.id) };
+  }
+}
 
 const previewSchema = z.object({
   config: z.unknown(),
@@ -70,15 +95,18 @@ export function createLogMaskingRoutes(dependencies: LogMaskingRouteDependencies
       const granted = await access(context.req.raw.headers);
       if (!granted.ok) return context.json({ error: granted.error }, granted.status);
       const settings = await dependencies.load(granted.organizationId);
-      return context.json({ canEdit: isWorkspaceAdmin(granted.role), detectors, settings });
+      return context.json({ canEdit: isWorkspaceAdmin(granted.role), detectors, maxRules: maxLogMaskingRules, settings }, 200, { "cache-control": "no-store" });
     })
-    .put("/", async (context) => {
+    .patch("/", async (context) => {
       const granted = await access(context.req.raw.headers);
       if (!granted.ok) return context.json({ error: granted.error }, granted.status);
       if (!isWorkspaceAdmin(granted.role)) {
         return context.json({ error: "Only workspace owners and admins can change log masking" }, 403);
       }
-      const config = logMaskingConfigSchema.safeParse(await context.req.json().catch(() => null));
+      const change = changeSchema.safeParse(await context.req.json().catch(() => null));
+      if (!change.success) return context.json({ error: "Send a detector, add_rule or remove_rule change" }, 400);
+      const current = await dependencies.load(granted.organizationId);
+      const config = logMaskingConfigSchema.safeParse(applyChange(current, change.data));
       if (!config.success) return context.json({ error: configProblem(config.error) }, 400);
       const settings = await dependencies.save({
         config: config.data,
