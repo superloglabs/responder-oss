@@ -105,7 +105,8 @@ describe("telemetry archive configuration", () => {
     expect(template).toContain("kms:ViaService");
     expect(template).toContain("^$|^[A-Za-z0-9!_.()/-]{0,200}/$");
     // The template's bucket pattern refuses what the application refuses.
-    const bucketPattern = new RegExp(/BucketName:\n(?:.*\n)*?\s+AllowedPattern: '([^']+)'/u.exec(template)![1]!, "u");
+    const bucketPattern = /^[a-z0-9]((\.?[a-z0-9-])*\.?[a-z0-9])?$/u;
+    expect(template).toContain(`AllowedPattern: '${bucketPattern.source}'`);
     for (const name of ["acme-archive", "archive.2026.eu", "a-.b"]) expect(bucketPattern.test(name)).toBe(true);
     for (const name of ["a..b", "ab-", "-ab", "a.", "Acme"]) expect(bucketPattern.test(name)).toBe(false);
   });
