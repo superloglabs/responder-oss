@@ -7,7 +7,8 @@
 //   ExportLogsServiceRequest.resource_logs = 1
 //   ResourceLogs.resource = 1, ResourceLogs.scope_logs = 2
 //   Resource.attributes = 1
-//   ScopeLogs.log_records = 2
+//   ScopeLogs.scope = 1, ScopeLogs.log_records = 2
+//   InstrumentationScope.attributes = 3
 //   LogRecord.body = 5, LogRecord.attributes = 6
 //   KeyValue.key = 1, KeyValue.value = 2
 //   AnyValue.string_value = 1, array_value = 5, kvlist_value = 6
@@ -181,7 +182,8 @@ export function rewriteOtlpLogsProtobuf(buffer: Uint8Array, rewriter: OtlpValueR
   const anyValue = anyValueWith(rewriter.text);
   const keyValue = keyValueWith(rewriter.text);
   const logRecord: Handler = (payload, depth) => rewriteMessage(payload, { 5: anyValue, 6: keyValue }, depth);
-  const scopeLogs: Handler = (payload, depth) => rewriteMessage(payload, { 2: logRecord }, depth);
+  const scope: Handler = (payload, depth) => rewriteMessage(payload, { 3: keyValue }, depth);
+  const scopeLogs: Handler = (payload, depth) => rewriteMessage(payload, { 1: scope, 2: logRecord }, depth);
   const resource: Handler = (payload, depth) => rewriteMessage(payload, { 1: keyValue }, depth);
   const resourceLogs: Handler = (payload, depth) => rewriteMessage(payload, { 1: resource, 2: scopeLogs }, depth);
   return rewriteMessage(buffer, { 1: resourceLogs }, 0);

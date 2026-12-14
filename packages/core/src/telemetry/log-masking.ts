@@ -7,8 +7,8 @@ import { type OtlpValueRewriter, rewriteOtlpLogsProtobuf } from "./otlp-logs-pro
 
 // Log masking: a workspace's rules replace sensitive values in the logs it
 // sends before they reach the collector, so the original values are never
-// stored. Rules apply to log bodies, log attributes and resource attributes,
-// including values nested in maps and arrays. Every pattern runs on RE2
+// stored. Rules apply to log bodies, log attributes, and resource and
+// instrumentation scope attributes, including values nested in maps and arrays. Every pattern runs on RE2
 // (re2js), which matches in linear time, so a workspace's own patterns cannot
 // stall ingest.
 //
@@ -158,6 +158,11 @@ function replaceMatches(text: string, rule: TextRule): string {
 
 const hasDigitRun = /\d{4}/u;
 
+// Issuer prefixes of Visa, Mastercard, Amex, Diners, JCB, Discover and
+// UnionPay, so millisecond timestamps and other long numbers that happen to
+// pass the Luhn check stay.
+const cardPrefix = /^(?:4|5[1-5]|2[2-7]|3[47]|3[0689]|6[025])/u;
+
 function luhn(digits: string): boolean {
   let sum = 0;
   let double = false;
@@ -204,7 +209,7 @@ function detectorRules(id: LogMaskingDetectorId): TextRule[] {
         pattern: RE2JS.compile("\\b\\d(?:[ -]?\\d){12,18}\\b"),
         replace: (match, text) => {
           const digits = text.slice(match.start, match.end).replace(/\D/gu, "");
-          return digits.length >= 13 && digits.length <= 19 && luhn(digits) ? mask : null;
+          return digits.length >= 13 && digits.length <= 19 && cardPrefix.test(digits) && luhn(digits) ? mask : null;
         },
       }];
     case "ip_address":
@@ -274,11 +279,13 @@ function detectorRules(id: LogMaskingDetectorId): TextRule[] {
           if (!key || !isSensitiveKey(key)) return null;
           const end = valueEnd(text, match.end);
           if (end === match.end) return null;
-          const quoted = text[match.end] === "\"" || text[match.end] === "'";
+          const quote = text[match.end];
+          const quoted = quote === "\"" || quote === "'";
+          const closed = quoted && end - match.end >= 2 && text[end - 1] === quote;
           return {
             end,
             text: quoted
-              ? `${text.slice(match.start, match.end + 1)}${mask}${text[end - 1]}`
+              ? `${text.slice(match.start, match.end + 1)}${mask}${closed ? quote : ""}`
               : `${text.slice(match.start, match.end)}${mask}`,
           };
         },
@@ -296,7 +303,8 @@ function valueEnd(text: string, start: number): number {
       if (text[index] === "\\") index++;
       else if (text[index] === quote) return index + 1;
     }
-    return start;
+    // An unclosed quote masks the rest of the text.
+    return text.length;
   }
   let end = start;
   while (end < text.length && !/[\s"'&,;]/u.test(text[end]!)) end++;
@@ -361,9 +369,10 @@ export function compileLogMasking(config: LogMaskingConfig): LogMasker | null {
   };
 }
 
-// OTLP JSON accepts both lowerCamelCase and the proto's snake_case names.
-function field(record: Record<string, unknown>, camel: string, snake: string): unknown {
-  return camel in record ? record[camel] : record[snake];
+// OTLP JSON accepts both lowerCamelCase and the proto's snake_case names, so
+// both are masked.
+function fields(record: Record<string, unknown>, camel: string, snake: string): unknown[] {
+  return camel === snake ? [record[camel]] : [record[camel], record[snake]];
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -372,6 +381,14 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
+}
+
+function records(record: Record<string, unknown>, camel: string, snake: string): Record<string, unknown>[] {
+  return fields(record, camel, snake).map(asRecord).filter((value) => value !== null);
+}
+
+function items(record: Record<string, unknown>, camel: string, snake: string): unknown[] {
+  return fields(record, camel, snake).flatMap(asArray);
 }
 
 class NestingError extends Error {}
@@ -383,10 +400,10 @@ function maskJsonAnyValue(value: unknown, masker: LogMasker, text: (value: strin
   for (const key of ["stringValue", "string_value"]) {
     if (typeof record[key] === "string") record[key] = text(record[key]);
   }
-  const array = asRecord(field(record, "arrayValue", "array_value"));
-  if (array) for (const item of asArray(array.values)) maskJsonAnyValue(item, masker, text, depth + 1);
-  const list = asRecord(field(record, "kvlistValue", "kvlist_value"));
-  if (list) maskJsonKeyValues(list.values, masker, text, depth + 1);
+  for (const array of records(record, "arrayValue", "array_value")) {
+    for (const item of asArray(array.values)) maskJsonAnyValue(item, masker, text, depth + 1);
+  }
+  for (const list of records(record, "kvlistValue", "kvlist_value")) maskJsonKeyValues(list.values, masker, text, depth + 1);
 }
 
 function maskJsonKeyValues(values: unknown, masker: LogMasker, text: (value: string) => string, depth: number): void {
@@ -407,16 +424,14 @@ function maskJsonKeyValues(values: unknown, masker: LogMasker, text: (value: str
 // Masks an OTLP logs request in its JSON form, in place.
 export function maskOtlpLogsJson<T>(payload: T, masker: LogMasker): T {
   const text = masker.text;
-  for (const resourceLogs of asArray(field(asRecord(payload) ?? {}, "resourceLogs", "resource_logs"))) {
-    const resourceRecord = asRecord(resourceLogs);
-    if (!resourceRecord) continue;
-    const resource = asRecord(resourceRecord.resource);
-    if (resource) maskJsonKeyValues(resource.attributes, masker, text, 1);
-    for (const scopeLogs of asArray(field(resourceRecord, "scopeLogs", "scope_logs"))) {
-      const scopeRecord = asRecord(scopeLogs);
-      if (!scopeRecord) continue;
-      for (const logRecord of asArray(field(scopeRecord, "logRecords", "log_records"))) {
-        const log = asRecord(logRecord);
+  const request = asRecord(payload) ?? {};
+  for (const resourceLogs of items(request, "resourceLogs", "resource_logs").map(asRecord)) {
+    if (!resourceLogs) continue;
+    for (const resource of records(resourceLogs, "resource", "resource")) maskJsonKeyValues(resource.attributes, masker, text, 1);
+    for (const scopeLogs of items(resourceLogs, "scopeLogs", "scope_logs").map(asRecord)) {
+      if (!scopeLogs) continue;
+      for (const scope of records(scopeLogs, "scope", "scope")) maskJsonKeyValues(scope.attributes, masker, text, 1);
+      for (const log of items(scopeLogs, "logRecords", "log_records").map(asRecord)) {
         if (!log) continue;
         maskJsonAnyValue(log.body, masker, text, 1);
         maskJsonKeyValues(log.attributes, masker, text, 1);

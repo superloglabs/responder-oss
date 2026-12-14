@@ -27,13 +27,17 @@ const ruleId = "7d0c3c43-8c39-4d8a-9a4c-0d6d1f0b8e11";
 type Log = { attributes?: AnyValueMap; body: AnyValue };
 
 // Encodes logs the way the OpenTelemetry JavaScript SDK sends them.
-function protobufLogs(logs: Log[], resource: AnyValueMap = { "service.name": "checkout" }): Uint8Array {
+function protobufLogs(
+  logs: Log[],
+  resource: AnyValueMap = { "service.name": "checkout" },
+  scopeAttributes?: AnyValueMap,
+): Uint8Array {
   const exporter = new InMemoryLogRecordExporter();
   const provider = new LoggerProvider({
     processors: [new SimpleLogRecordProcessor({ exporter })],
     resource: resourceFromAttributes(resource as Record<string, string>),
   });
-  const logger = provider.getLogger("test-scope", "1.0.0");
+  const logger = provider.getLogger("test-scope", "1.0.0", scopeAttributes ? { attributes: scopeAttributes } : undefined);
   for (const log of logs) logger.emit({ attributes: log.attributes, body: log.body, observedTimestamp: 1_700_000_000_001, timestamp: 1_700_000_000_000 });
   const encoded = ProtobufLogsSerializer.serializeRequest(exporter.getFinishedLogRecords());
   if (!encoded) throw new Error("serialize failed");
@@ -52,6 +56,8 @@ describe("detectors", () => {
     expect(mask.text("card 4242-4242-4242-4242")).toBe("card [CARD]");
     expect(mask.text("order 4242424242424241")).toBe("order 4242424242424241");
     expect(mask.text("ts 1700000000000")).toBe("ts 1700000000000");
+    // Passes the Luhn check but no card starts with 17.
+    expect(mask.text("ts 1700000000004")).toBe("ts 1700000000004");
   });
 
   it("masks IPv4 and IPv6 addresses but not times or scope operators", () => {
@@ -197,6 +203,17 @@ describe("OTLP JSON", () => {
     const snake = { resource_logs: [{ scope_logs: [{ log_records: [{ body: { string_value: "x@example.com" } }] }] }] };
     maskOtlpLogsJson(snake, mask);
     expect(snake.resource_logs[0]!.scope_logs[0]!.log_records[0]!.body).toEqual({ string_value: "[EMAIL]" });
+
+    const both = {
+      resourceLogs: [{ scopeLogs: [{ logRecords: [{ body: { stringValue: "a@example.com" } }] }] }],
+      resource_logs: [{
+        scope_logs: [{
+          log_records: [{ body: { string_value: "b@example.com" } }],
+          scope: { attributes: [{ key: "owner", value: { stringValue: "c@example.com" } }] },
+        }],
+      }],
+    };
+    expect(JSON.stringify(maskOtlpLogsJson(both, mask))).not.toMatch(/@example\.com/u);
   });
 });
 
@@ -214,7 +231,7 @@ describe("OTLP protobuf", () => {
       },
       { body: { auth: { token: "t0k3n" }, to: ["a@example.com", 1] } },
       { body: "nothing to mask" },
-    ], { "owner": "ops@example.com", "service.name": "checkout" });
+    ], { "owner": "ops@example.com", "service.name": "checkout" }, { "scope.owner": "lib@example.com" });
     const expected = protobufLogs([
       {
         attributes: { "count": 3, "db.password": "[REDACTED]", "note": "café ✓ [EMAIL]", "user.id": "[USER]" },
@@ -222,8 +239,8 @@ describe("OTLP protobuf", () => {
       },
       { body: { auth: { token: "[REDACTED]" }, to: ["[EMAIL]", 1] } },
       { body: "nothing to mask" },
-    ], { "owner": "[EMAIL]", "service.name": "checkout" });
-    for (const text of ["jane@example.com", "hunter2", "t0k3n", "nothing to mask"]) expect(Buffer.from(raw).includes(text)).toBe(true);
+    ], { "owner": "[EMAIL]", "service.name": "checkout" }, { "scope.owner": "[EMAIL]" });
+    for (const text of ["jane@example.com", "lib@example.com", "hunter2", "t0k3n", "nothing to mask"]) expect(Buffer.from(raw).includes(text)).toBe(true);
     const masked = Buffer.from(rewriteOtlpLogsProtobuf(raw, mask));
     expect(masked.includes("jane@example.com")).toBe(false);
     expect(masked.equals(Buffer.from(expected))).toBe(true);
@@ -278,5 +295,12 @@ describe("password fields in text", () => {
     expect(mask.text("db_password: 'it''s'")).toBe("db_password: '[REDACTED]''s'");
     expect(mask.text("refreshToken=xyz")).toBe("refreshToken=[REDACTED]");
     expect(mask.text("error: password incorrect")).toBe("error: password incorrect");
+    expect(mask.text('cut off password="abc def')).toBe('cut off password="[REDACTED]');
+  });
+
+  it("stays linear on many unclosed quotes", () => {
+    const started = performance.now();
+    mask.text('password="'.repeat(50_000));
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 });

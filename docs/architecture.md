@@ -43,6 +43,18 @@ types. `drizzle/` contains the ordered schema history.
 - Slack, GitHub, and Sentry webhook signatures are checked against the untouched
   request body. Dash0 webhooks require a random per-connection bearer secret.
   Retries are deduplicated with provider-specific keys.
+- Log masking (`telemetry_log_masking`, Settings > Log masking) replaces
+  sensitive values in a workspace's logs before ingest forwards them to the
+  collector, so the originals are never stored. A workspace turns on built-in
+  detectors and adds text-pattern or attribute-key rules; owners and admins
+  change them. Masking covers log bodies, log attributes, and resource and
+  scope attributes, in OTLP protobuf or JSON, plain or gzip, from every log
+  path: `/api/ingest/v1/logs`, Vercel drains, Firehose, CloudWatch Logs
+  subscriptions, and the worker's pulled sources. Patterns run on RE2
+  (`re2js`) in linear time. Logs that cannot be decoded are refused with
+  `400`, and when the rules cannot be read ingest answers `503`, so nothing
+  is stored unmasked. Rules are cached for 30 seconds per process. Traces
+  and metrics are not masked.
 - App-authored CloudWatch `ALARM` notifications in watched Slack channels use
   the existing Slack trigger. The control plane normalizes available alarm
   identity and location fields, ignores recovery states, and the worker uses
