@@ -140,10 +140,15 @@ describe("automation Slack tools", () => {
     expect(deps.postMessage).toHaveBeenCalledOnce();
   });
 
-  it("gives a run an alert started outside Slack no Slack writes", () => {
-    const names = toolNames(claim({ trigger: { provider: "sentry" } }));
+  it("gives a run an alert started outside Slack no Slack writes", async () => {
+    const alerted = claim({ trigger: { provider: "sentry" } });
+    const deps = dependencies();
 
-    expect(names).toEqual(["slack_search_channel", "slack_read_channel", "slack_read_thread"]);
+    expect(toolNames(alerted)).toEqual(["slack_search_channel", "slack_read_channel", "slack_read_thread"]);
+    // It has nowhere to post a file, so it cannot start an upload either.
+    await expect(call(alerted, deps, "slack_start_file_upload", { filename: "shot.png", length: 10 }))
+      .resolves.toMatchObject({ isError: true });
+    expect(deps.startFileUpload).not.toHaveBeenCalled();
   });
 
   it("limits a trigger-only connection to the thread that started the run", async () => {

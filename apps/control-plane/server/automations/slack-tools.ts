@@ -121,6 +121,11 @@ function canWriteChannel(scope: SlackToolScope, channelId: string): boolean {
   return scope.channelWrites && scope.channels.has(channelId);
 }
 
+// Whether the run has a channel or thread it may post to.
+function canWriteAnywhere(scope: SlackToolScope): boolean {
+  return scope.thread !== null || (scope.channelWrites && scope.channels.size > 0);
+}
+
 function inTriggerThread(
   scope: SlackToolScope,
   channelId: string,
@@ -540,6 +545,9 @@ async function runTool(
     });
   }
   if (name === "slack_start_file_upload") {
+    // An uploaded file is shown only once slack_finish_file_upload posts it,
+    // so a run with nowhere to post gets no upload either.
+    if (!canWriteAnywhere(scope)) return notAllowed;
     const parsed = startFileUploadInput.safeParse(args);
     if (!parsed.success) return failure("Invalid tool arguments");
     const upload = await dependencies.startFileUpload({
