@@ -67,7 +67,42 @@ export function sameSitePath(value: unknown): string | null {
   return value;
 }
 
+// The page a password reset link returns to, with the reset token added.
+export const passwordResetPagePath = "/reset-password";
+
+// Whether a reset link's return address is the reset page on this site. The
+// token travels with the redirect, so no other address will do, on this
+// origin or off it.
+export function isPasswordResetPage(value: unknown): boolean {
+  const path = sameSitePath(value);
+  if (!path) return false;
+  try {
+    const url = new URL(path, "http://localhost");
+    return (
+      url.origin === "http://localhost" &&
+      url.pathname === passwordResetPagePath &&
+      path.startsWith(passwordResetPagePath)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export const accountSecurityBeforeHook = createAuthMiddleware(async (ctx) => {
+  // Asking for a reset link, and opening one, both name where the link
+  // returns. Only the reset page is accepted.
+  if (ctx.path === "/request-password-reset") {
+    const redirectTo = (ctx.body as { redirectTo?: unknown } | undefined)?.redirectTo;
+    if (!isPasswordResetPage(redirectTo)) {
+      throw new APIError("BAD_REQUEST", { message: "A reset link returns to the reset page." });
+    }
+  }
+  if (ctx.path === "/reset-password/:token") {
+    if (!isPasswordResetPage(ctx.query?.callbackURL)) {
+      throw new APIError("BAD_REQUEST", { message: "This reset link is not valid. Ask for a new one." });
+    }
+  }
+
   // A banned person's session works for no auth endpoint. /get-session
   // answers null instead, in accountSecurityAfterHook.
   if (ctx.path !== "/get-session") {
