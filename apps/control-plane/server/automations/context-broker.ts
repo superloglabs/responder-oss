@@ -18,8 +18,9 @@ import { withIntegrationAccountCredentialLease } from "../../../../packages/core
 import { freshSentryCredentials } from "../../../../packages/core/src/db/investigations.js";
 import { awsConnectionCredentialsSchema } from "../../../../packages/core/src/integrations/aws.js";
 import {
+  axiomReadOnlyArguments,
+  axiomToolWithoutSaveResults,
   isAxiomReadOnlyTool,
-  isAxiomSavingQueryTool,
   parseAxiomCredentials,
 } from "../../../../packages/core/src/integrations/axiom.js";
 import {
@@ -92,7 +93,7 @@ import {
   selfHostedGrafanaAnswer,
   type SelfHostedGrafanaDependencies,
 } from "./grafana-context.js";
-import { managedMcpDecision, type ManagedMcpServer, type McpTool } from "./managed-mcp-context.js";
+import { managedMcpDecision, type ManagedMcpServer } from "./managed-mcp-context.js";
 import {
   callLinearTool,
   defaultLinearToolDependencies,
@@ -380,37 +381,6 @@ function customMcpContextServer(
     now: dependencies.customMcp.now,
     unavailableToolMessage: "Unknown tool or tool not allowed on this connection",
     url: mcpUrl,
-  };
-}
-
-// An Axiom query tool as an observer sees it: without saveResults, which
-// saves a result in Axiom.
-function axiomToolWithoutSaveResults(tool: McpTool): McpTool {
-  if (!isAxiomSavingQueryTool(tool.name)) return tool;
-  const schema = tool.inputSchema as
-    | { properties?: Record<string, unknown>; required?: string[] }
-    | undefined;
-  if (!schema?.properties || !("saveResults" in schema.properties)) return tool;
-  return {
-    ...tool,
-    inputSchema: {
-      ...schema,
-      properties: Object.fromEntries(
-        Object.entries(schema.properties).filter(([name]) => name !== "saveResults"),
-      ),
-      ...(schema.required
-        ? { required: schema.required.filter((name) => name !== "saveResults") }
-        : {}),
-    },
-  };
-}
-
-// An Axiom query tool's arguments with saveResults false, so the query only runs.
-function axiomReadOnlyArguments(name: string, args: unknown): unknown {
-  if (!isAxiomSavingQueryTool(name)) return args;
-  return {
-    ...(args && typeof args === "object" && !Array.isArray(args) ? args : {}),
-    saveResults: false,
   };
 }
 
