@@ -29,6 +29,7 @@ import {
   closeVercelSandbox,
   createVercelSandboxClient,
   createVercelSandboxSession,
+  PausedSandboxExpiredError,
   resumedSameVercelSandbox,
   resumeVercelSandbox,
 } from "./vercel-sandbox.js";
@@ -147,6 +148,12 @@ export function resumeSandbox(
   return config.vercel
     ? resumeVercelSandbox(client as VercelSandboxClient, persistedState, config)
     : resumeDaytonaSandbox(client as DaytonaClient, persistedState, config);
+}
+
+// A paused sandbox that expired before the next turn. Expected after a long
+// pause, so callers start a fresh sandbox without reporting an error.
+export function pausedSandboxExpired(error: unknown): boolean {
+  return error instanceof PausedSandboxExpiredError;
 }
 
 export function resumedSameSandbox(

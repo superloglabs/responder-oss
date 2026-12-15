@@ -5,6 +5,7 @@ import type {
 import { describe, expect, it, vi } from "vitest";
 import { runInFreshAutomationSandbox } from "./automation-sandbox.js";
 import { createDaytonaSandboxSession } from "./sandbox.js";
+import { PausedSandboxExpiredError } from "./vercel-sandbox.js";
 
 function harness() {
   const session = {
@@ -729,6 +730,27 @@ describe("fresh automation sandbox", () => {
     expect(dependencies.createSession).toHaveBeenCalledOnce();
     expect(dependencies.configure).toHaveBeenCalledOnce();
     expect(input.run).toHaveBeenLastCalledWith(session, expect.any(Function), undefined, false);
+  });
+
+  it("logs an expired paused sandbox as info, not an error", async () => {
+    const { client, dependencies, session } = harness();
+    Object.assign(session, { close: vi.fn() });
+    Object.assign(client, {
+      deserializeSessionState: vi.fn(async (state: unknown) => state),
+      resume: vi.fn().mockRejectedValue(new PausedSandboxExpiredError("expired")),
+      serializeSessionState: vi.fn().mockResolvedValue({ sandboxId: "sandbox-2" }),
+    });
+    // Earlier tests leave these spied, with their calls.
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    error.mockClear();
+    log.mockClear();
+
+    await runInFreshAutomationSandbox({ ...input, keepPaused: true, resumeState: { sandboxId: "sandbox-1" } }, dependencies);
+
+    expect(dependencies.createSession).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("automation_sandbox_resume_expired"));
+    expect(error).not.toHaveBeenCalledWith(expect.stringContaining("automation_sandbox_resume_failed"));
   });
 
   it("deletes the sandbox when it cannot be paused", async () => {

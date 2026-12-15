@@ -23,6 +23,7 @@ import {
   createSandboxClient,
   createSandboxSession,
   deleteSandboxByName,
+  pausedSandboxExpired,
   replaceSandboxSecrets,
   resumedSameSandbox,
   resumeSandbox,
@@ -317,11 +318,15 @@ export async function runInFreshAutomationSandbox<T>(
           await session.pathExists(automationSandboxReadyMarker);
       } catch (error) {
         input.signal?.throwIfAborted();
-        console.error(JSON.stringify({
-          errorCode: error instanceof Error ? error.name : typeof error,
-          event: "automation_sandbox_resume_failed",
-          runId: input.runId,
-        }));
+        if (pausedSandboxExpired(error)) {
+          console.log(JSON.stringify({ event: "automation_sandbox_resume_expired", runId: input.runId }));
+        } else {
+          console.error(JSON.stringify({
+            errorCode: error instanceof Error ? error.name : typeof error,
+            event: "automation_sandbox_resume_failed",
+            runId: input.runId,
+          }));
+        }
         session = null;
       }
     }
