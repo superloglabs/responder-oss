@@ -181,6 +181,17 @@ const initialSources: ScanSource[] = [
     resources: [],
   },
   {
+    id: "braintrust",
+    kind: "account",
+    connected: false,
+    description: "LLM logs, traces, scores, and experiments",
+    enabled: false,
+    name: "Braintrust",
+    provider: "braintrust",
+    resourceLabel: "organizations",
+    resources: [],
+  },
+  {
     id: "vercel",
     kind: "vercel",
     connected: false,
@@ -594,6 +605,7 @@ export function ScansPage() {
       "custom_mcp",
       "upstash",
       "langfuse",
+      "braintrust",
       "supabase",
       "clickstack",
     ]);

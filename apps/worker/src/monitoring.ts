@@ -28,12 +28,15 @@ export interface WorkerErrorContext {
     | "render_telemetry_pull"
     | "investigation"
     | "linear_ticket"
+    | "notification_emails"
     | "remediation"
     | "sandbox_cleanup"
     | "sandbox_image"
     | "slack_delivery"
     | "synthetic_checks"
     | "telemetry_alerts"
+    | "telemetry_archives"
+    | "telemetry_usage"
     | "log_watches"
     | "worker";
   investigationId?: string;

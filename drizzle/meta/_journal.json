@@ -866,8 +866,99 @@
     {
       "idx": 123,
       "version": "7",
-      "when": 1795622537669,
-      "tag": "0123_agent_read_only_workspace_prompts",
+      "when": 1795618899717,
+      "tag": "0123_automation_grant_provider_failed",
+      "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1795624924239,
+      "tag": "0124_sandbox_image_usage",
+      "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1795625549587,
+      "tag": "0125_legacy_mcp_forwards",
+      "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1795628349256,
+      "tag": "0126_agent_pull_request_safeguards",
+      "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1796385361583,
+      "tag": "0127_telemetry_usage",
+      "breakpoints": true
+    },
+    {
+      "idx": 128,
+      "version": "7",
+      "when": 1796399350092,
+      "tag": "0128_agent_setup_sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1796478984545,
+      "tag": "0129_telemetry_workspace_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 130,
+      "version": "7",
+      "when": 1796651041945,
+      "tag": "0130_user_signup_sources",
+      "breakpoints": true
+    },
+    {
+      "idx": 131,
+      "version": "7",
+      "when": 1796720165160,
+      "tag": "0131_freebuff_instant_setup",
+      "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1796916312168,
+      "tag": "0132_notification_emails",
+      "breakpoints": true
+    },
+    {
+      "idx": 133,
+      "version": "7",
+      "when": 1796982297852,
+      "tag": "0133_braintrust_context",
+      "breakpoints": true
+    },
+    {
+      "idx": 134,
+      "version": "7",
+      "when": 1797255281865,
+      "tag": "0134_telemetry_archives",
+      "breakpoints": true
+    },
+    {
+      "idx": 135,
+      "version": "7",
+      "when": 1797259812841,
+      "tag": "0135_telemetry_log_masking",
+      "breakpoints": true
+    },
+    {
+      "idx": 136,
+      "version": "7",
+      "when": 1797340871870,
+      "tag": "0136_agent_read_only_workspace_prompts",
       "breakpoints": true
     }
   ]

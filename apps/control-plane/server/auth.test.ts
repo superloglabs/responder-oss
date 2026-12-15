@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setOrganizationCapability } from "../../../packages/core/src/db/organization-capabilities.js";
 import {
   authSignupMethod,
+  signupPageUrl,
   canImpersonateSupportUser,
   configuredAuthTrustedOrigins,
   configuredSuperuserEmails,
@@ -174,5 +175,17 @@ describe("createResponderAuth", () => {
     expect(organization.options?.requireEmailVerificationOnInvitation).toBe(true);
     expect(auth.options.emailVerification?.sendVerificationEmail).toBeTypeOf("function");
     vi.unstubAllEnvs();
+  });
+});
+
+describe("signupPageUrl", () => {
+  it("uses the same-origin Referer outside an OAuth callback", async () => {
+    await expect(
+      signupPageUrl({ getHeader: (name) => (name === "referer" ? "https://app.example.test/app?utm_source=ad" : null) }),
+    ).resolves.toBe("https://app.example.test/app?utm_source=ad");
+  });
+
+  it("returns null without a context", async () => {
+    await expect(signupPageUrl(null)).resolves.toBeNull();
   });
 });

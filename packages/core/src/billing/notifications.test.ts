@@ -1,38 +1,33 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  billingLimitEmail,
-  billingLimitMessage,
-  billingLimitPeriodKey,
-  watchedChannelIds,
-} from "./notifications.js";
+import { billingLimitEmail, billingLimitPeriodKey } from "./notifications.js";
 import { usageLimitFromAllowance } from "./usage-limit.js";
 
 describe("billing limit notifications", () => {
   afterEach(() => vi.unstubAllEnvs());
 
   it("explains the limit and links the recipient to billing", () => {
-    expect(billingLimitMessage("https://responder.example/settings/billing")).toBe(
-      "Superlog has paused new investigations because this workspace used all 50 included investigations this month. Enable pay as you go ($1.50 per investigation) to resume: https://responder.example/settings/billing",
+    expect(billingLimitEmail("Acme", null, "https://responder.example/settings/billing").text).toBe(
+      "Workspace: Acme\n\nSuperlog has paused new investigations because this workspace used all 50 included investigations this month.\n\nEnable pay as you go ($1.50 per investigation) to resume: https://responder.example/settings/billing",
     );
   });
 
   it("tells a usage-billed workspace to upgrade its plan", () => {
-    expect(billingLimitMessage("https://responder.example/settings/billing", {
+    expect(billingLimitEmail("Acme", {
       balance: "machine_hours",
       investigations: true,
       modelRunsOnly: false,
-    })).toBe(
-      "Superlog has paused new investigations and automation runs because this workspace used its included machine hours for this billing period. Work already in progress finishes, and new work resumes when the allowance resets. Upgrade the plan to resume now: https://responder.example/settings/billing",
+    }, "https://responder.example/settings/billing").text).toBe(
+      "Workspace: Acme\n\nSuperlog has paused new investigations and automation runs because this workspace used its included machine hours for this billing period. Work already in progress finishes, and new work resumes when the allowance resets.\n\nUpgrade the plan to resume now: https://responder.example/settings/billing",
     );
   });
 
   it("names only the work a spent usage credit stops", () => {
-    expect(billingLimitMessage(null, {
+    expect(billingLimitEmail("Acme", {
       balance: "usage_credit",
       investigations: false,
       modelRunsOnly: true,
-    })).toBe(
-      "Superlog has paused new automation runs that use Superlog's models because this workspace used its included usage credit for this billing period. Work already in progress finishes, and new work resumes when the allowance resets. Upgrade the plan in Superlog Billing to resume now.",
+    }, null).text).toBe(
+      "Workspace: Acme\n\nSuperlog has paused new automation runs that use Superlog's models because this workspace used its included usage credit for this billing period. Work already in progress finishes, and new work resumes when the allowance resets.\n\nUpgrade the plan in Superlog Billing to resume now.",
     );
   });
 
@@ -46,7 +41,7 @@ describe("billing limit notifications", () => {
   it("links to billing inside workspace settings", () => {
     vi.stubEnv("CONTROL_PLANE_URL", "https://responder.example");
 
-    expect(billingLimitMessage()).toContain(
+    expect(billingLimitEmail("Acme", null).text).toContain(
       "https://responder.example/settings/billing",
     );
   });
@@ -73,23 +68,5 @@ describe("billing limit notifications", () => {
 
     expect(billingLimitPeriodKey(1_800_000_000, now)).toBe("reset:1800000000");
     expect(billingLimitPeriodKey(null, now)).toBe("month:2026-10");
-  });
-
-  it("alerts every member channel for an all-channel mention trigger", () => {
-    expect(
-      watchedChannelIds("slack_mention", [], ["channel-1", "channel-2"]),
-    ).toEqual(["channel-1", "channel-2"]);
-    expect(
-      watchedChannelIds("slack_mention", ["channel-2"], ["channel-1", "channel-2"]),
-    ).toEqual(["channel-2"]);
-  });
-
-  it("skips configured channels the bot has not joined", () => {
-    expect(
-      watchedChannelIds("slack_channel", ["channel-1"], ["channel-2"]),
-    ).toEqual([]);
-    expect(
-      watchedChannelIds("slack_mention", ["channel-1", "channel-2"], ["channel-2"]),
-    ).toEqual(["channel-2"]);
   });
 });

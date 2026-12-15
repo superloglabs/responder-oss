@@ -113,3 +113,23 @@ export function existingOpenTelemetryPrompt(origin: string, token: string = inge
     "Run the project's checks, then summarize what you changed and how to set the variable where the app is deployed.",
   ].join("\n");
 }
+
+// The prompt the web agent sign-up (/telemetry/start) ends with: the person
+// pastes it into their coding agent, which follows this cell's setup.md with
+// the new key. Dashboards and alerts need the MCP, so it says how to connect.
+export function agentSetupPrompt(origin: string, token: string): string {
+  const base = origin.replace(/\/+$/u, "");
+  return [
+    "Set up Superlog telemetry in this project.",
+    `Follow ${base}/setup.md.`,
+    "",
+    "Put these in the app's environment, never in a committed file:",
+    otlpEnvironment(base, token).replaceAll("export ", ""),
+    "",
+    "For dashboards and alerts, connect the Superlog MCP:",
+    `claude mcp add --transport http superlog ${base}/api/mcp`,
+  ].join("\n");
+}
+
+// The ingest key the web agent sign-up creates for the prompt.
+export const agentSetupKeyName = "Coding agent setup";

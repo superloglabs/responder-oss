@@ -173,6 +173,18 @@ export function manageView(provider: string, name: string, account: IntegrationA
         disconnect: `Signal deletes the stored keys and stops reading Langfuse. To stop the keys working, delete them in the project's settings in Langfuse. ${pastFindings}`,
       };
     }
+    case "braintrust": {
+      const organization = details.organizationName ?? account.displayName;
+      return {
+        connectedTo: organization,
+        rows: [
+          { label: "Organization", value: organization },
+          ...(details.url ? [{ label: "Data plane", value: details.url.replace(/^https?:\/\//u, "") }] : []),
+          { label: "API key", value: "Stored encrypted", action: "Replace key" },
+        ],
+        disconnect: `Signal deletes the stored key and stops reading Braintrust. To stop the key working, delete it in Braintrust's API key settings. ${pastFindings}`,
+      };
+    }
     default:
       return {
         connectedTo: account.displayName,

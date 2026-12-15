@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { gunzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { createGunzip, gunzip } from "node:zlib";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import {
@@ -7,7 +8,15 @@ import {
   hashTelemetryIngestToken,
   recordTelemetryIngestKeyUse,
 } from "../../../../packages/core/src/db/telemetry-ingest-keys.js";
+import {
+  TELEMETRY_TRIAL_PATH,
+  telemetryIngestAllowed,
+  telemetryIsMetered,
+} from "../../../../packages/core/src/billing/telemetry-billing.js";
 import { telemetryCollectorUrl } from "../../../../packages/core/src/telemetry/client.js";
+import { telemetryUsageMeter } from "../../../../packages/core/src/telemetry/usage-meter.js";
+import { type LogMasker, LogMaskingError, maskOtlpLogsBody } from "../../../../packages/core/src/telemetry/log-masking.js";
+import { workspaceLogMasking } from "../../../../packages/core/src/telemetry/log-masking-lookup.js";
 import { findAwsLogSubscriptionWorkspace } from "../../../../packages/core/src/db/aws-log-subscriptions.js";
 import { regionFromAwsLogSubscriptionPolicyName } from "../../../../packages/core/src/integrations/aws-log-subscriptions.js";
 import {
@@ -20,6 +29,8 @@ import {
   metricStreamRequest,
 } from "../../../../packages/core/src/telemetry/sources/aws-firehose.js";
 import { parseVercelLogs, vercelLogsToOtlp } from "../../../../packages/core/src/telemetry/sources/vercel-logs.js";
+import { cellOrigin } from "../integrations/urls.js";
+import { workspaceIngestRequests } from "../workspace-limits.js";
 
 // OTLP over HTTP from applications, at /api/ingest/v1/{logs,traces,metrics}.
 // The key decides the workspace. Its organization ID is stamped as the
@@ -39,12 +50,31 @@ import { parseVercelLogs, vercelLogsToOtlp } from "../../../../packages/core/src
 // customer accounts (ADR 0015) at /api/ingest/aws/cloudwatch-logs, with a
 // cell secret instead of an ingest key. Each record's owner and subscription
 // name decide the workspace.
+//
+// Logs of a workspace with log masking turned on are decoded and masked
+// before they are forwarded (see log-masking.ts). Logs that cannot be masked
+// are refused with 400 rather than stored unmasked.
+//
+// A workspace billed per GB (see telemetry-billing.ts) is refused with 402
+// until its trial has started, and the uncompressed OTLP bytes the collector
+// accepts for it are counted.
+export type TelemetryIngestBilling = {
+  allowed: (organizationId: string) => Promise<boolean>;
+  metered: (organizationId: string) => Promise<boolean>;
+  record: (organizationId: string, signal: "logs" | "metrics" | "traces", bytes: number) => void;
+};
+
 export type IngestRouteDependencies = {
+  billing?: TelemetryIngestBilling;
   cloudWatchLogsToken?: () => string | null;
   collectorUrl: () => string | null;
   findKey: typeof findTelemetryIngestKey;
   forward: typeof fetch;
+  // Requests one workspace may have in flight; see workspace-limits.ts.
+  inFlight?: { tryAcquire(organizationId: string): (() => void) | null };
   logSubscriptionWorkspace?: (awsAccountId: string, region: string) => Promise<string | null>;
+  // The workspace's log masking, or null when it has none.
+  logMasking?: (organizationId: string) => Promise<LogMasker | null>;
   now: () => number;
   recordUse: (keyId: string) => Promise<void>;
 };
@@ -67,18 +97,49 @@ const defaultDependencies: IngestRouteDependencies = {
   recordUse: (keyId) => recordTelemetryIngestKeyUse(keyId),
 };
 
+const defaultBilling: TelemetryIngestBilling = {
+  allowed: telemetryIngestAllowed,
+  metered: telemetryIsMetered,
+  record: (organizationId, signal, bytes) => telemetryUsageMeter.add(organizationId, signal, bytes),
+};
+
+function trialRequiredBody() {
+  return {
+    code: "telemetry_trial_required",
+    error: `This workspace sends telemetry after its free trial starts. Start it at ${cellOrigin()}${TELEMETRY_TRIAL_PATH}`,
+  };
+}
+
 const signals = new Set(["logs", "metrics", "traces"]);
+const busyBody = { error: "This workspace has too many ingest requests in progress. Retry shortly." };
 // How long a key lookup is reused. A revoked key stops working within it.
 const keyCacheMs = 60_000;
 const keyCacheLimit = 10_000;
-// Decompressed request bodies larger than this are refused.
-const maxDecompressedBytes = 64 * 1024 * 1024;
+// Decompressed request bodies larger than this are refused. Firehose streams
+// buffer 1 MiB, and Vercel drains send smaller batches.
+const maxDecompressedBytes = 16 * 1024 * 1024;
+const gunzipAsync = promisify(gunzip);
 
-// The request body, decompressed when it was sent with gzip.
+// The uncompressed size of a gzip body, counted as it streams so a body of
+// any size is measured without holding it decompressed. The forwarded body
+// is not capped here, so its billed size isn't either.
+function gunzippedSize(body: ArrayBuffer): Promise<number> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const stream = createGunzip();
+    stream.on("data", (chunk: Buffer) => { size += chunk.length; });
+    stream.on("end", () => resolve(size));
+    stream.on("error", reject);
+    stream.end(Buffer.from(body));
+  });
+}
+
+// The request body, decompressed off the event loop when it was sent with
+// gzip.
 async function requestBody(request: Request): Promise<Buffer> {
   const body = Buffer.from(await request.arrayBuffer());
   return request.headers.get("content-encoding")?.toLowerCase() === "gzip"
-    ? gunzipSync(body, { maxOutputLength: maxDecompressedBytes })
+    ? await gunzipAsync(body, { maxOutputLength: maxDecompressedBytes })
     : body;
 }
 
@@ -90,9 +151,43 @@ function bearerToken(headers: Headers): string | null {
 
 export function createIngestRoutes(dependencies: IngestRouteDependencies = defaultDependencies) {
   const keys = new Map<string, { expires: number; keyId: string | null; organizationId: string | null }>();
+  const lookups = new Map<string, Promise<{ keyId: string; organizationId: string } | null>>();
   const subscriptionWorkspaces = new Map<string, { expires: number; organizationId: string | null }>();
   const logSubscriptionWorkspace = dependencies.logSubscriptionWorkspace ?? findAwsLogSubscriptionWorkspace;
   const cloudWatchLogsToken = dependencies.cloudWatchLogsToken ?? cloudWatchLogsIngestToken;
+  const inFlight = dependencies.inFlight ?? workspaceIngestRequests;
+  const billing = dependencies.billing ?? defaultBilling;
+  const logMasking = dependencies.logMasking ?? workspaceLogMasking.masker;
+
+  // Whether the workspace may send telemetry. A failed billing check lets it
+  // through, as telemetry-billing.ts documents.
+  async function allowed(organizationId: string): Promise<boolean> {
+    try {
+      return await billing.allowed(organizationId);
+    } catch (error) {
+      console.warn(JSON.stringify({
+        errorMessage: error instanceof Error ? error.message : String(error),
+        event: "telemetry_billing_check_failed",
+        organizationId,
+      }));
+      return true;
+    }
+  }
+
+  // Counts accepted bytes for a workspace billed per GB. `size` is only
+  // computed for those, since it may decompress the body.
+  async function meter(organizationId: string, signal: "logs" | "metrics" | "traces", size: () => number | Promise<number>) {
+    try {
+      if (!(await billing.metered(organizationId))) return;
+      billing.record(organizationId, signal, await size());
+    } catch (error) {
+      console.warn(JSON.stringify({
+        errorMessage: error instanceof Error ? error.message : String(error),
+        event: "telemetry_usage_meter_failed",
+        organizationId,
+      }));
+    }
+  }
 
   // The workspace an AWS account's logs from a region belong to, cached like
   // ingest keys. A removed subscription stops being accepted within the cache
@@ -113,14 +208,22 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
     if (cached && cached.expires > dependencies.now()) {
       return cached.organizationId && cached.keyId ? { keyId: cached.keyId, organizationId: cached.organizationId } : null;
     }
-    const found = await dependencies.findKey(token);
-    if (keys.size >= keyCacheLimit) keys.clear();
-    keys.set(hash, {
-      expires: dependencies.now() + keyCacheMs,
-      keyId: found?.keyId ?? null,
-      organizationId: found?.organizationId ?? null,
-    });
-    return found ? { keyId: found.keyId, organizationId: found.organizationId } : null;
+    // Requests that miss the cache together share one lookup, so a burst
+    // with one key is one database query.
+    const pending = lookups.get(hash);
+    if (pending) return pending;
+    const lookup = (async () => {
+      const found = await dependencies.findKey(token);
+      if (keys.size >= keyCacheLimit) keys.clear();
+      keys.set(hash, {
+        expires: dependencies.now() + keyCacheMs,
+        keyId: found?.keyId ?? null,
+        organizationId: found?.organizationId ?? null,
+      });
+      return found ? { keyId: found.keyId, organizationId: found.organizationId } : null;
+    })().finally(() => lookups.delete(hash));
+    lookups.set(hash, lookup);
+    return lookup;
   }
 
   async function forward(input: {
@@ -131,11 +234,30 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
     organizationId: string;
     signal: string;
   }): Promise<Response | null> {
+    let body: ArrayBuffer | Uint8Array | string = input.body;
+    let contentEncoding = input.contentEncoding;
+    if (input.signal === "logs") {
+      try {
+        const masker = await logMasking(input.organizationId);
+        if (masker) {
+          body = (await maskOtlpLogsBody({ body, contentEncoding, contentType: input.contentType }, masker, maxDecompressedBytes)).body;
+          contentEncoding = null;
+        }
+      } catch (error) {
+        if (error instanceof LogMaskingError) return Response.json({ error: error.message }, { status: error.status });
+        console.warn(JSON.stringify({
+          errorMessage: error instanceof Error ? error.message : String(error),
+          event: "telemetry_log_masking_failed",
+          organizationId: input.organizationId,
+        }));
+        return null;
+      }
+    }
     const headers = new Headers({ "content-type": input.contentType, "x-superlog-project-id": input.organizationId });
-    if (input.contentEncoding) headers.set("content-encoding", input.contentEncoding);
+    if (contentEncoding) headers.set("content-encoding", contentEncoding);
     try {
       return await dependencies.forward(`${input.collector}/v1/${input.signal}`, {
-        body: input.body,
+        body: body as BodyInit,
         headers,
         method: "POST",
       });
@@ -143,6 +265,55 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
       console.warn(JSON.stringify({ error: error instanceof Error ? error.message : String(error), event: "telemetry_ingest_forward_failed" }));
       return null;
     }
+  }
+
+  // One Firehose delivery of CloudWatch metrics or logs, converted to OTLP and
+  // forwarded to the workspace's collector.
+  async function deliverFirehose(
+    signal: "logs" | "metrics",
+    collector: string,
+    key: { keyId: string; organizationId: string },
+    reply: (status: 200 | 400 | 401 | 402 | 503, errorMessage?: string, requestId?: string) => Response,
+    headerRequestId: string,
+    raw: Request,
+    sourceArn: string | undefined,
+  ): Promise<Response> {
+    let request: ReturnType<typeof firehoseRequestSchema.parse>;
+    try {
+      request = firehoseRequestSchema.parse(JSON.parse((await requestBody(raw)).toString("utf8")));
+    } catch {
+      return reply(400, "Invalid Firehose request body");
+    }
+    const requestId = headerRequestId || request.requestId;
+    let response: Response | null = null;
+    try {
+      if (signal === "metrics") {
+        const body = metricStreamRequest(request);
+        if (body.length > 0) {
+          response = await forward({ body, collector, contentType: "application/x-protobuf", organizationId: key.organizationId, signal });
+          if (!response) return reply(503, "Telemetry ingest is unavailable", requestId);
+          if (response.ok) await meter(key.organizationId, signal, () => body.length);
+        }
+      } else {
+        const logs = await cloudWatchLogsToOtlp(request, firehoseSource(sourceArn), dependencies.now());
+        if (logs.records > 0) {
+          const body = JSON.stringify(logs.payload);
+          response = await forward({ body, collector, contentType: "application/json", organizationId: key.organizationId, signal });
+          if (!response) return reply(503, "Telemetry ingest is unavailable", requestId);
+          if (response.ok) await meter(key.organizationId, signal, () => Buffer.byteLength(body));
+        }
+      }
+    } catch (error) {
+      return reply(400, error instanceof Error ? error.message : "Invalid Firehose records", requestId);
+    }
+    // A rejected payload will not succeed on retry; a busy collector will.
+    if (response && !response.ok) {
+      return response.status >= 500 || response.status === 429
+        ? reply(503, `Telemetry ingest answered HTTP ${response.status}`, requestId)
+        : reply(400, `Telemetry ingest rejected the records with HTTP ${response.status}`, requestId);
+    }
+    void dependencies.recordUse(key.keyId).catch(() => undefined);
+    return reply(200, undefined, requestId);
   }
 
   return new Hono()
@@ -163,17 +334,32 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
       const token = bearerToken(context.req.raw.headers);
       const key = token ? await workspaceFor(token) : null;
       if (!key) return context.json({ error: "Send a valid ingest key as Authorization: Bearer <key>" }, 401);
+      if (!(await allowed(key.organizationId))) return context.json(trialRequiredBody(), 402);
+      const release = inFlight.tryAcquire(key.organizationId);
+      if (!release) return context.json(busyBody, 429, { "retry-after": "1" });
 
-      const response = await forward({
-        body: await context.req.arrayBuffer(),
-        collector,
-        contentEncoding: context.req.header("content-encoding"),
-        contentType: context.req.header("content-type") ?? "application/x-protobuf",
-        organizationId: key.organizationId,
-        signal,
-      });
+      let response: Response | null;
+      const body = await context.req.arrayBuffer().catch(() => null);
+      const contentEncoding = context.req.header("content-encoding");
+      try {
+        if (!body) return context.json({ error: "Could not read the request body" }, 400);
+        response = await forward({
+          body,
+          collector,
+          contentEncoding,
+          contentType: context.req.header("content-type") ?? "application/x-protobuf",
+          organizationId: key.organizationId,
+          signal,
+        });
+      } finally {
+        release();
+      }
       if (!response) return context.json({ error: "Telemetry ingest is unavailable" }, 503);
       void dependencies.recordUse(key.keyId).catch(() => undefined);
+      if (response.ok) {
+        await meter(key.organizationId, signal as "logs" | "metrics" | "traces", async () =>
+          contentEncoding?.toLowerCase() === "gzip" ? await gunzippedSize(body) : body.byteLength);
+      }
       // The collector's answer, such as a partial success or a retry hint.
       const answer = new Headers({ "content-type": response.headers.get("content-type") ?? "application/json" });
       const retryAfter = response.headers.get("retry-after");
@@ -187,16 +373,30 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
       const token = bearerToken(context.req.raw.headers);
       const key = token ? await workspaceFor(token) : null;
       if (!key) return context.json({ error: "Send a valid ingest key as x-api-key" }, 401);
-      let payload: ReturnType<typeof vercelLogsToOtlp>;
+      if (!(await allowed(key.organizationId))) return context.json(trialRequiredBody(), 402);
+      const release = inFlight.tryAcquire(key.organizationId);
+      if (!release) return context.json(busyBody, 429, { "retry-after": "1" });
       try {
-        const body = await requestBody(context.req.raw);
-        payload = vercelLogsToOtlp(parseVercelLogs(body.toString("utf8"), context.req.header("content-type") ?? ""));
-      } catch {
-        return context.json({ error: "Send Vercel log drain records as JSON or NDJSON" }, 400);
-      }
-      if (payload.resourceLogs.length > 0) {
-        const response = await forward({ body: JSON.stringify(payload), collector, contentType: "application/json", organizationId: key.organizationId, signal: "logs" });
-        if (!response?.ok) return context.json({ error: "Telemetry ingest is unavailable" }, 503);
+        let payload: ReturnType<typeof vercelLogsToOtlp>;
+        try {
+          const body = await requestBody(context.req.raw);
+          payload = vercelLogsToOtlp(parseVercelLogs(body.toString("utf8"), context.req.header("content-type") ?? ""));
+        } catch {
+          return context.json({ error: "Send Vercel log drain records as JSON or NDJSON" }, 400);
+        }
+        if (payload.resourceLogs.length > 0) {
+          const body = JSON.stringify(payload);
+          const response = await forward({ body, collector, contentType: "application/json", organizationId: key.organizationId, signal: "logs" });
+          if (!response || response.status >= 500 || response.status === 429) {
+            return context.json({ error: "Telemetry ingest is unavailable" }, 503);
+          }
+          // A rejected batch, such as logs that could not be masked, will not
+          // succeed on retry.
+          if (!response.ok) return new Response(response.body, { headers: response.headers, status: response.status });
+          await meter(key.organizationId, "logs", () => Buffer.byteLength(body));
+        }
+      } finally {
+        release();
       }
       void dependencies.recordUse(key.keyId).catch(() => undefined);
       return context.body(null, 200);
@@ -208,44 +408,20 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
       const collector = dependencies.collectorUrl();
       if (!collector || (signal !== "logs" && signal !== "metrics")) return context.json({ error: "Not found" }, 404);
       const headerRequestId = context.req.header("x-amz-firehose-request-id") ?? "";
-      const reply = (status: 200 | 400 | 401 | 503, errorMessage?: string, requestId = headerRequestId) =>
+      const reply = (status: 200 | 400 | 401 | 402 | 503, errorMessage?: string, requestId = headerRequestId) =>
         context.json(firehoseAnswer(requestId, errorMessage, dependencies.now()), status);
       const token = context.req.header("x-amz-firehose-access-key")?.trim();
       const key = token ? await workspaceFor(token) : null;
       if (!key) return reply(401, "Invalid Superlog ingest key in the Firehose access key");
-      let request: ReturnType<typeof firehoseRequestSchema.parse>;
+      if (!(await allowed(key.organizationId))) return reply(402, trialRequiredBody().error);
+      // Firehose retries any answer other than 200.
+      const release = inFlight.tryAcquire(key.organizationId);
+      if (!release) return reply(503, busyBody.error);
       try {
-        request = firehoseRequestSchema.parse(JSON.parse((await requestBody(context.req.raw)).toString("utf8")));
-      } catch {
-        return reply(400, "Invalid Firehose request body");
+        return await deliverFirehose(signal as "logs" | "metrics", collector, key, reply, headerRequestId, context.req.raw, context.req.header("x-amz-firehose-source-arn"));
+      } finally {
+        release();
       }
-      const requestId = headerRequestId || request.requestId;
-      let response: Response | null = null;
-      try {
-        if (signal === "metrics") {
-          const body = metricStreamRequest(request);
-          if (body.length > 0) {
-            response = await forward({ body, collector, contentType: "application/x-protobuf", organizationId: key.organizationId, signal });
-            if (!response) return reply(503, "Telemetry ingest is unavailable", requestId);
-          }
-        } else {
-          const logs = cloudWatchLogsToOtlp(request, firehoseSource(context.req.header("x-amz-firehose-source-arn")), dependencies.now());
-          if (logs.records > 0) {
-            response = await forward({ body: JSON.stringify(logs.payload), collector, contentType: "application/json", organizationId: key.organizationId, signal });
-            if (!response) return reply(503, "Telemetry ingest is unavailable", requestId);
-          }
-        }
-      } catch (error) {
-        return reply(400, error instanceof Error ? error.message : "Invalid Firehose records", requestId);
-      }
-      // A rejected payload will not succeed on retry; a busy collector will.
-      if (response && !response.ok) {
-        return response.status >= 500 || response.status === 429
-          ? reply(503, `Telemetry ingest answered HTTP ${response.status}`, requestId)
-          : reply(400, `Telemetry ingest rejected the records with HTTP ${response.status}`, requestId);
-      }
-      void dependencies.recordUse(key.keyId).catch(() => undefined);
-      return reply(200, undefined, requestId);
     })
     // Superlog's own Firehose stream of customers' CloudWatch Logs
     // subscriptions. Records from accounts or regions without a subscription
@@ -268,7 +444,7 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
         return reply(400, "Invalid Firehose request body");
       }
       const requestId = headerRequestId || request.requestId;
-      const { messages } = decodeCloudWatchLogsRecords(request);
+      const { messages } = await decodeCloudWatchLogsRecords(request);
       const groups = new Map<string, { awsAccountId: string; messages: typeof messages; region: string }>();
       for (const message of messages) {
         const region = message.subscriptionFilters
@@ -284,13 +460,27 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
       let busy: string | null = null;
       for (const group of groups.values()) {
         const organizationId = await subscriptionWorkspaceFor(group.awsAccountId, group.region);
-        if (!organizationId) {
+        if (!organizationId || !(await allowed(organizationId))) {
           dropped += group.messages.length;
           continue;
         }
         const logs = cloudWatchLogsMessagesToOtlp(group.messages, { accountId: group.awsAccountId, region: group.region }, dependencies.now());
         if (logs.records === 0) continue;
-        const response = await forward({ body: JSON.stringify(logs.payload), collector, contentType: "application/json", organizationId, signal: "logs" });
+        // A workspace at its in-flight limit is retried with the whole batch;
+        // the other workspaces' logs are still sent now.
+        const release = inFlight.tryAcquire(organizationId);
+        if (!release) {
+          busy = busyBody.error;
+          continue;
+        }
+        let response: Response | null;
+        const body = JSON.stringify(logs.payload);
+        try {
+          response = await forward({ body, collector, contentType: "application/json", organizationId, signal: "logs" });
+        } finally {
+          release();
+        }
+        if (response?.ok) await meter(organizationId, "logs", () => Buffer.byteLength(body));
         if (!response || response.status >= 500 || response.status === 429) {
           busy = response ? `Telemetry ingest answered HTTP ${response.status}` : "Telemetry ingest is unavailable";
           continue;

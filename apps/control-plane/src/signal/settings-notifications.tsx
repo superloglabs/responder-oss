@@ -1,16 +1,20 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { IconAlertCircle, IconEye, IconEyeOff } from "@tabler/icons-react";
-import { Button } from "../design-system";
+import { IconAlertCircle, IconCheck, IconEye, IconEyeOff } from "@tabler/icons-react";
+import { Button, Switch } from "../design-system";
 import {
   fetchJiraIssueTypes,
   fetchJiraProjects,
+  savePagerDutyKey,
   saveReplicasWebhook,
+  sendPagerDutyTestPage,
   type SignalJiraIssueType,
   type SignalJiraMode,
   type SignalJiraProject,
   type SignalJiraSettings,
+  type SignalPagerDuty,
   type SignalSettings,
+  type SignalSeverity,
 } from "./model";
 import type { SaveSettings, SettingsPageProps } from "./settings";
 import { sourceActions, type SourceActions } from "./setup-data";
@@ -49,6 +53,25 @@ export function SettingsNotifications({ data, save, saved, setSettings, status }
           connectedDescription="Findings are posted to your Discord channel. Feedback, Jira, and coding agents are on each finding's page."
           // Only the webhook fields change, so changes still saving are kept.
           onSaved={(next) => saved({ discord: next.discord, delivery: next.delivery })} />
+      </div>
+    </SettingsGroup>
+    <SettingsGroup title="Email">
+      <div className="signalSettingsCard signalSettingsCard--rows">
+        <SettingsRow label="Email every finding"
+          description={settings.email
+            ? "Findings Signal posts are emailed to this workspace's members."
+            : "Owners and admins get SEV-1 and SEV-2 findings by email. Turn this on to email every posted finding to every member."}>
+          <Switch className="signalSwitch" aria-label="Email every finding" checked={settings.email}
+            label={settings.email ? "On" : "Off"} onCheckedChange={(email) => save({ email })} />
+        </SettingsRow>
+      </div>
+    </SettingsGroup>
+    <SettingsGroup title="PagerDuty">
+      <div className="signalSettingsCard signalSettingsCard--rows">
+        <PagerDutyKey value={settings.pagerduty}
+          onSeverityChange={(severities) => save({ pagerduty: { ...settings.pagerduty, severities } })}
+          // Only the PagerDuty fields change, so changes still saving are kept.
+          onSaved={(next) => saved({ pagerduty: next.pagerduty })} />
       </div>
     </SettingsGroup>
     {actions.summary("jira") && <JiraSettings actions={actions} value={settings.jira} save={save} />}
@@ -221,19 +244,121 @@ function ReplicasWebhook({ connected, onSaved }: { connected: boolean; onSaved: 
     connectLabel="Connect Replicas" />;
 }
 
-// A webhook URL. It is a secret, so once saved it can only be removed or
-// replaced, not shown.
-function WebhookRow({ connected, onSaved, save, label, connectedDescription, description, inputLabel, placeholder, note, connectLabel }: {
+// The integration key of a PagerDuty Events API v2 integration, which
+// SEV-1 findings page.
+function PagerDutyKey({ value, onSaved, onSeverityChange }: {
+  value: SignalPagerDuty;
+  onSaved: (settings: SignalSettings) => void;
+  onSeverityChange: (severities: SignalSeverity[]) => void;
+}) {
+  const [test, setTest] = useState<{ state: "sending" } | { state: "sent" } | { state: "failed"; error: string } | null>(null);
+
+  async function sendTest() {
+    setTest({ state: "sending" });
+    try {
+      await sendPagerDutyTestPage();
+      setTest({ state: "sent" });
+    } catch (failure) {
+      setTest({ state: "failed", error: failure instanceof Error ? failure.message : "Could not send the test page." });
+    }
+  }
+
+  const connectedDescription = test?.state === "failed"
+    ? <span className="signalError" role="alert">{test.error}</span>
+    : test?.state === "sent"
+      ? <span role="status">Test page sent. Check your PagerDuty service for an incident named "[TEST] Superlog Signal test page", then resolve it.</span>
+      : value.error
+        ? <span className="signalError" role="alert">
+          PagerDuty refused the last page on {new Date(value.error.since).toLocaleDateString(undefined, { month: "short", day: "numeric" })}: {value.error.message}. Replace the key to page again.
+        </span>
+        : "Findings Signal posts page your PagerDuty service. Acknowledge and resolve incidents in PagerDuty.";
+  return <>
+  <WebhookRow connected={value.connected}
+    onSaved={(next) => { setTest(null); onSaved(next); }}
+    save={savePagerDutyKey}
+    secretName="key"
+    label="PagerDuty service"
+    connectedDescription={connectedDescription}
+    // A test page and a change of key wait for each other, so a test result
+    // is never shown for a key that has been replaced.
+    locked={test?.state === "sending"}
+    connectedActions={(busy) => <Button disabled={busy || test?.state === "sending"} loading={test?.state === "sending"}
+      onClick={() => void sendTest()}>Send test page</Button>}
+    description="Page your on-call team when Signal finds a severe problem."
+    instructions={<ol className="signalInstructions" aria-label="Steps to connect PagerDuty">
+      <li>In PagerDuty, open Services › Service Directory and choose the service your on-call team is paged on.</li>
+      <li>
+        <span>On its Integrations tab, click Add another integration, choose Events API V2, then click Add. This needs the
+          Admin, Global Admin, or Account Owner role, or Manager on the service's team. <a href="https://docs.pagerduty.com/incident-management/services/services-and-integrations"
+          target="_blank" rel="noreferrer">PagerDuty's guide</a></span>
+      </li>
+      <li>Copy the Integration Key shown next to the new integration and paste it below.</li>
+    </ol>}
+    inputLabel="PagerDuty integration key"
+    placeholder="32-character integration key"
+    note="Stored encrypted. Anyone with the key can page this service."
+    connectLabel="Connect PagerDuty" />
+  {value.connected && <PagerDutySeverities value={value.severities} onChange={onSeverityChange} />}
+  </>;
+}
+
+const pagerDutySeverityOptions: Array<{ value: SignalSeverity; description: string }> = [
+  { value: "SEV-1", description: "Broad outages, data loss, and security breaches." },
+  { value: "SEV-2", description: "Features broken or badly degraded for real users." },
+  { value: "SEV-3", description: "Smaller problems." },
+];
+
+// The severities whose findings page PagerDuty. With none checked, nothing
+// pages.
+function PagerDutySeverities({ value, onChange }: { value: SignalSeverity[]; onChange: (value: SignalSeverity[]) => void }) {
+  return <SettingsRow stacked label="Page for" description={value.length
+    ? "Findings Signal posts with a checked severity page your PagerDuty service."
+    : "Nothing pages PagerDuty while no severity is checked."}>
+    <fieldset className="signalFieldset">
+      <legend className="srOnly">Severities that page PagerDuty</legend>
+      <div className="signalOptions">
+        {pagerDutySeverityOptions.map((option) => {
+          const checked = value.includes(option.value);
+          return <label key={option.value} className="signalOption signalOption--checkbox">
+            <span className="signalRepoCheckbox">
+              <input type="checkbox" checked={checked}
+                onChange={(e) => onChange(pagerDutySeverityOptions
+                  .map((candidate) => candidate.value)
+                  .filter((severity) => severity === option.value ? e.target.checked : value.includes(severity)))} />
+              <IconCheck aria-hidden="true" size={12} />
+            </span>
+            <span><strong>{option.value}</strong><small>{option.description}</small></span>
+          </label>;
+        })}
+      </div>
+    </fieldset>
+  </SettingsRow>;
+}
+
+// A webhook URL or key. It is a secret, so once saved it can only be
+// removed or replaced, not shown.
+function WebhookRow({
+  connected, onSaved, save, label, connectedDescription, connectedActions, locked = false, description, instructions, inputLabel,
+  placeholder, note, connectLabel, secretName = "URL",
+}: {
   connected: boolean;
   onSaved: (settings: SignalSettings) => void;
-  save: (webhookUrl: string | null) => Promise<SignalSettings>;
+  save: (secret: string | null) => Promise<SignalSettings>;
   label: string;
-  connectedDescription: string;
+  connectedDescription: ReactNode;
+  // Buttons shown before Replace and Remove while connected, told whether
+  // a save is running.
+  connectedActions?: (busy: boolean) => ReactNode;
+  // Keeps Replace and Remove disabled, while another action runs.
+  locked?: boolean;
   description: string;
+  // Steps to get the secret, shown above the field.
+  instructions?: ReactNode;
   inputLabel: string;
   placeholder: string;
   note: string;
   connectLabel: string;
+  secretName?: "URL" | "key";
 }) {
   const [url, setUrl] = useState("");
   const [show, setShow] = useState(false);
@@ -264,20 +389,22 @@ function WebhookRow({ connected, onSaved, save, label, connectedDescription, des
     return <SettingsRow label={label}
       description={error ? <span className="signalError" role="alert">{error}</span> : connectedDescription}>
       <span className="signalReplicasActions">
-        <Button disabled={busy} onClick={() => setReplacing(true)}>Replace URL</Button>
-        <Button disabled={busy} loading={busy} onClick={() => void submit(null)}>Remove</Button>
+        {connectedActions?.(busy)}
+        <Button disabled={busy || locked} onClick={() => setReplacing(true)}>Replace {secretName}</Button>
+        <Button disabled={busy || locked} loading={busy} onClick={() => void submit(null)}>Remove</Button>
       </span>
     </SettingsRow>;
   }
 
   return <SettingsRow stacked label={label} description={description}>
     <form className="signalReplicasForm" onSubmit={connect}>
+      {instructions}
       <div className={`signalInput${error ? " signalInput--error" : ""}`}>
         <div className="signalSecret">
           <input aria-label={inputLabel} type={show ? "text" : "password"} autoComplete="off" spellCheck={false}
             disabled={busy} placeholder={placeholder} value={url}
             onChange={(e) => { setUrl(e.target.value); setError(""); }} />
-          <button type="button" aria-label={show ? "Hide URL" : "Show URL"} onClick={() => setShow(!show)}>
+          <button type="button" aria-label={show ? `Hide ${secretName}` : `Show ${secretName}`} onClick={() => setShow(!show)}>
             {show ? <IconEyeOff size={14} /> : <IconEye size={14} />}
           </button>
         </div>

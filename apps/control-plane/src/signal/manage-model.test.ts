@@ -113,6 +113,20 @@ describe("Signal manage pages", () => {
     expect(view.disconnect).toContain("stops reading Langfuse");
   });
 
+  it("shows the Braintrust organization and data plane, and how to stop its key", () => {
+    const view = manageView("braintrust", "Braintrust", account({
+      displayName: "Acme",
+      details: { organizationName: "Acme", url: "https://api-eu.braintrust.dev" },
+    }));
+    expect(view.connectedTo).toBe("Acme");
+    expect(view.rows).toEqual([
+      { label: "Organization", value: "Acme" },
+      { label: "Data plane", value: "api-eu.braintrust.dev" },
+      { label: "API key", value: "Stored encrypted", action: "Replace key" },
+    ]);
+    expect(view.disconnect).toContain("stops reading Braintrust");
+  });
+
   it("leaves accounts that are still connecting off the page", () => {
     expect(manageableAccounts([
       account({ id: "a", status: "connected" }),

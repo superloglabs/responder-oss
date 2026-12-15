@@ -154,9 +154,11 @@ export function SlackChannelChecklist({ options, value, onChange }: {
 
 // A searchable list of the workspace's Slack channels. Typing filters them;
 // a leading "#" is ignored.
-export function ChannelSelect({ options, value, onChange, disabled = false, className }: {
+export function ChannelSelect({ options, value, onChange, disabled = false, className, id = "signal-findings-channel", label = "Findings channel" }: {
   options: AgentOptions;
   className?: string;
+  id?: string;
+  label?: string;
   value: { integrationAccountId: string; channelId: string } | null;
   onChange: (slack: { integrationAccountId: string; channelId: string } | null) => void;
   disabled?: boolean;
@@ -176,7 +178,7 @@ export function ChannelSelect({ options, value, onChange, disabled = false, clas
     >
       <Combobox.InputGroup className={["signalChannelPicker", className].filter(Boolean).join(" ")}>
         <span aria-hidden="true">#</span>
-        <Combobox.Input id="signal-findings-channel" aria-label="Findings channel" placeholder={channels.length ? "Choose a channel" : "No channels found"} />
+        <Combobox.Input id={id} aria-label={label} placeholder={channels.length ? "Choose a channel" : "No channels found"} />
         <Combobox.Trigger className="signalChannelPicker__trigger" aria-label="Show Slack channels">
           <IconChevronDown aria-hidden="true" size={14} />
         </Combobox.Trigger>

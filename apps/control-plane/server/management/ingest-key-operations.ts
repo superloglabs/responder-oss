@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TELEMETRY_TRIAL_PATH, telemetryBillingStatus } from "../../../../packages/core/src/billing/telemetry-billing.js";
 import { organizationReceivesTelemetry } from "../../../../packages/core/src/db/organization-capabilities.js";
 import {
   createTelemetryIngestKey,
@@ -19,9 +20,26 @@ const keySchema = z.object({
   prefix: z.string().describe("The start of the key, to tell keys apart."),
 });
 
+// A workspace billed per GB sends telemetry once its trial has started, so
+// its keys are refused until then with the page that starts it.
 async function requireIngest(context: ManagementContext): Promise<void> {
   if (!telemetryCollectorUrl() || !(await organizationReceivesTelemetry(context.organizationId))) {
     throw new ManagementError(404, "Sending telemetry is not available in this workspace.", "telemetry_unavailable");
+  }
+  const billing = await telemetryBillingStatus(context.organizationId).catch((error: unknown) => {
+    console.error(JSON.stringify({
+      errorMessage: error instanceof Error ? error.message : String(error),
+      event: "ingest_key_billing_check_failed",
+      organizationId: context.organizationId,
+    }));
+    throw new ManagementError(503, "Telemetry billing can't be read right now. Try again shortly.", "billing_unavailable");
+  });
+  if (billing.required && !billing.active) {
+    throw new ManagementError(
+      403,
+      `This workspace sends telemetry after its 7-day free trial starts, which needs a card. Send the person to ${cellOrigin()}${TELEMETRY_TRIAL_PATH} to start it, then try again.`,
+      "telemetry_trial_required",
+    );
   }
 }
 

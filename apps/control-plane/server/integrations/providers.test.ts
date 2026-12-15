@@ -350,7 +350,7 @@ describe("integration providers", () => {
     vi.stubEnv("SLACK_CLIENT_ID", "slack-client");
     vi.stubEnv("SLACK_CLIENT_SECRET", "slack-secret");
 
-    const url = new URL(slackAuthorizeUrl("state-token"));
+    const url = new URL(slackAuthorizeUrl("state-token", { postOnly: false }));
 
     expect(url.origin + url.pathname).toBe(
       "https://slack.com/oauth/v2/authorize",
@@ -376,7 +376,7 @@ describe("integration providers", () => {
     vi.stubEnv("SLACK_CLIENT_SECRET", "slack-secret");
     vi.stubEnv("BETTER_AUTH_URL", "https://responder.example");
     const scopes = () =>
-      new URL(slackAuthorizeUrl("state-token")).searchParams.get("scope")?.split(",") ?? [];
+      new URL(slackAuthorizeUrl("state-token", { postOnly: false })).searchParams.get("scope")?.split(",") ?? [];
 
     vi.stubEnv("SLACK_CONNECT_HOST_TOKEN", "");
     expect(scopes()).not.toContain("conversations.connect:write");
@@ -385,6 +385,52 @@ describe("integration providers", () => {
     vi.stubEnv("SLACK_CONNECT_HOST_TOKEN", "xoxb-host");
     expect(scopes()).toContain("conversations.connect:write");
     expect(scopes()).toContain("channels:write.invites");
+  });
+
+  it("asks a post-only workspace for write scopes and no user token", () => {
+    vi.stubEnv("BETTER_AUTH_URL", "https://responder.example");
+    vi.stubEnv("SLACK_CLIENT_ID", "slack-client");
+    vi.stubEnv("SLACK_CLIENT_SECRET", "slack-secret");
+    vi.stubEnv("SLACK_CONNECT_HOST_TOKEN", "");
+
+    const url = new URL(slackAuthorizeUrl("state-token", { postOnly: true }));
+
+    expect(url.searchParams.get("scope")?.split(",")).toEqual([
+      "channels:join",
+      "channels:read",
+      "chat:write",
+      "chat:write.public",
+      "files:write",
+      "groups:read",
+      "reactions:write",
+    ]);
+    expect(url.searchParams.has("user_scope")).toBe(false);
+  });
+
+  it("accepts a Slack install without a user token", async () => {
+    vi.stubEnv("BETTER_AUTH_URL", "https://responder.example");
+    vi.stubEnv("SLACK_CLIENT_ID", "slack-client");
+    vi.stubEnv("SLACK_CLIENT_SECRET", "slack-secret");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        Response.json({
+          ok: true,
+          access_token: "xoxb-bot-token",
+          token_type: "bot",
+          scope: "chat:write",
+          bot_user_id: "U-BOT",
+          app_id: "A123",
+          team: { id: "T123", name: "Example" },
+          authed_user: { id: "U123" },
+        }),
+      ),
+    );
+
+    await expect(exchangeSlackCode("one-time-code")).resolves.toMatchObject({
+      access_token: "xoxb-bot-token",
+      authed_user: { id: "U123" },
+    });
   });
 
   it("joins a selected public Slack channel", async () => {

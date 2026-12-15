@@ -88,7 +88,9 @@ async function fetchWorkspaceSeats(): Promise<WorkspaceSeats | null> {
 
 export function WorkspaceSettingsPage() {
   useDocumentTitle("Workspace settings");
-  const signal = useOrganizationCapabilities().includes("signal");
+  const capabilities = useOrganizationCapabilities();
+  const signal = capabilities.includes("signal");
+  const telemetry = capabilities.includes("telemetry");
   const session = authClient.useSession();
   const organization = authClient.useActiveOrganization();
   const activeMember = authClient.useActiveMember();
@@ -575,9 +577,12 @@ export function WorkspaceSettingsPage() {
           </div>
         ) : null}
 
+        {telemetry ? <EmailNotificationsSection /> : null}
+
         {!signal && <>
           <HandoffButtonsSection />
           <PullRequestAuthorSection currentUserId={session.data?.user.id} />
+          <PullRequestApprovalSection />
           <SandboxImageSection />
           <SandboxNetworkSection />
         </>}
@@ -689,6 +694,195 @@ function HandoffButtonsSection() {
                   ))
                 : <span className="handoffPreview__empty">No buttons</span>}
             </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+type EmailNotificationState = { alerts: boolean; canEdit: boolean; errorIssues: boolean; receive: boolean };
+type EmailNotificationSwitch = "alerts" | "errorIssues" | "receive";
+
+const emailNotificationRows: Array<{ description: string; key: EmailNotificationSwitch; label: string }> = [
+  {
+    description: "When an alert or synthetic check starts firing or failing, and when it recovers.",
+    key: "alerts",
+    label: "Alerts and checks",
+  },
+  {
+    description: "When an error issue is new, or was resolved and happens again. The workspace sends at most 30 emails an hour about new alerts, failing checks and errors; recoveries don't count.",
+    key: "errorIssues",
+    label: "Error issues",
+  },
+  {
+    description: "Your own copy. Turning it off doesn't change what other members get.",
+    key: "receive",
+    label: "Email me",
+  },
+];
+
+// Emails to every workspace member about alerts, synthetic checks and error
+// issues. Administrators turn each kind on for everyone; each member can
+// stop their own copy.
+function EmailNotificationsSection() {
+  const [state, setState] = useState<EmailNotificationState | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/email-notifications")
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not load notification emails");
+        return (await response.json()) as EmailNotificationState;
+      })
+      .then((next) => { if (active) setState(next); })
+      .catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : "Could not load notification emails"); });
+    return () => { active = false; };
+  }, []);
+
+  async function toggle(key: EmailNotificationSwitch) {
+    if (!state) return;
+    const previous = state;
+    const value = !state[key];
+    setState({ ...state, [key]: value });
+    setError(null);
+    setSaving(true);
+    try {
+      const response = await fetch("/api/email-notifications", {
+        body: JSON.stringify({ [key]: value }),
+        headers: { "content-type": "application/json" },
+        method: "PUT",
+      });
+      const body = (await response.json().catch(() => null)) as (EmailNotificationState & { error?: string }) | null;
+      if (!response.ok || typeof body?.alerts !== "boolean") throw new Error(body?.error ?? "Could not save notification emails");
+      setState(body);
+    } catch (cause) {
+      setState(previous);
+      setError(cause instanceof Error ? cause.message : "Could not save notification emails");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="memberSection emailNotifications">
+      <div className="memberSection__heading">
+        <h3>Notification emails</h3>
+        <p>
+          Emails every member of the workspace, with or without Slack.
+          {state && !state.canEdit ? " Admins can change which emails are sent." : null}
+        </p>
+      </div>
+      {error ? <p className="settingsNotice settingsNotice--error">{error}</p> : null}
+      {state ? (
+        <div className="memberList">
+          {emailNotificationRows.map((row) => (
+            <div className="memberRow" key={row.key}>
+              <span className="memberIdentity">
+                <strong>{row.label}</strong>
+                <span>{row.description}</span>
+              </span>
+              <button
+                aria-checked={state[row.key]}
+                aria-label={row.label}
+                className="dsSwitch handoffRow__switch"
+                disabled={saving || (row.key !== "receive" && !state.canEdit)}
+                onClick={() => void toggle(row.key)}
+                role="switch"
+                type="button"
+              >
+                <span aria-hidden="true" className="dsSwitch__track"><span /></span>
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// Whether pull requests from runs that an alert, a webhook request, or a
+// channel message started wait for a workspace member to approve them.
+function PullRequestApprovalSection() {
+  const [state, setState] = useState<{ canEdit: boolean; requireApproval: boolean } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/pull-request-approval")
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not load the pull request approval setting");
+        return (await response.json()) as { canEdit: boolean; requireApproval: boolean };
+      })
+      .then((next) => { if (active) setState(next); })
+      .catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : "Could not load the pull request approval setting"); });
+    return () => { active = false; };
+  }, []);
+
+  async function toggle() {
+    if (!state) return;
+    const previous = state;
+    const requireApproval = !state.requireApproval;
+    setState({ ...state, requireApproval });
+    setError(null);
+    setSaving(true);
+    try {
+      const response = await fetch("/api/pull-request-approval", {
+        body: JSON.stringify({ requireApproval }),
+        headers: { "content-type": "application/json" },
+        method: "PUT",
+      });
+      const body = (await response.json().catch(() => null)) as { error?: string; requireApproval?: boolean } | null;
+      if (!response.ok || typeof body?.requireApproval !== "boolean") {
+        throw new Error(body?.error ?? "Could not save the pull request approval setting");
+      }
+      setState({ canEdit: true, requireApproval: body.requireApproval });
+    } catch (cause) {
+      setState(previous);
+      setError(cause instanceof Error ? cause.message : "Could not save the pull request approval setting");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="memberSection pullRequestApproval">
+      <div className="memberSection__heading">
+        <h3>Pull request approval</h3>
+        <p>
+          Alerts, webhook requests and channel messages can carry text from
+          anyone who can send them.
+          {state && !state.canEdit ? " Admins can change this." : null}
+        </p>
+      </div>
+      {error ? <p className="settingsNotice settingsNotice--error">{error}</p> : null}
+      {state ? (
+        <div className="memberList">
+          <div className="memberRow">
+            <span className="memberIdentity">
+              <strong>Ask before opening pull requests from outside events</strong>
+              <span>
+                Covers runs started by alerts, error issues, webhooks,
+                schedules, channel messages and GitHub events. The agent posts
+                its fix with a button, or waits for a message on the run page,
+                and opens the pull request once a workspace member answers.
+                Runs a member starts are not affected.
+              </span>
+            </span>
+            <button
+              aria-checked={state.requireApproval}
+              aria-label="Ask before opening pull requests from outside events"
+              className="dsSwitch handoffRow__switch"
+              disabled={!state.canEdit || saving}
+              onClick={() => void toggle()}
+              role="switch"
+              type="button"
+            >
+              <span aria-hidden="true" className="dsSwitch__track"><span /></span>
+            </button>
           </div>
         </div>
       ) : null}

@@ -1,4 +1,5 @@
 import { and, eq, inArray } from "drizzle-orm";
+import { member, organization } from "./auth-schema.js";
 import { getDatabase } from "./client.js";
 import {
   organizationCapabilities,
@@ -143,4 +144,47 @@ export async function listEnabledOrganizationCapabilities(
       ),
     );
   return rows.map((row) => row.capability);
+}
+
+// The organizations a person belongs to that have a capability turned on.
+export async function listMemberOrganizationsWithCapability(
+  userId: string,
+  capability: OrganizationCapability,
+): Promise<Array<{ id: string; name: string }>> {
+  return getDatabase()
+    .select({ id: organization.id, name: organization.name })
+    .from(member)
+    .innerJoin(organization, eq(organization.id, member.organizationId))
+    .innerJoin(organizationCapabilities, and(
+      eq(organizationCapabilities.organizationId, member.organizationId),
+      eq(organizationCapabilities.capability, capability),
+      eq(organizationCapabilities.enabled, true),
+    ))
+    .where(eq(member.userId, userId));
+}
+
+// Removes an organization created moments ago whose setup failed. It holds
+// only its member and capability rows, which its foreign keys delete with it.
+export async function deleteNewOrganization(organizationId: string): Promise<void> {
+  await getDatabase().delete(organization).where(eq(organization.id, organizationId));
+}
+
+// Runs one person's sign-ups one at a time in this process, so their
+// concurrent requests check for a workspace waiting for its trial and create
+// a new one in turn. It holds no database connection: `run` calls Autumn and
+// Better Auth, which need pool connections of their own, and a lock held in a
+// transaction for that long could take the whole pool. Requests that land on
+// different control-plane tasks can still both pass the check; each extra
+// workspace still needs its own card to start a trial.
+const signupChains = new Map<string, Promise<unknown>>();
+
+export function withSignupLock<T>(userId: string, run: () => Promise<T>): Promise<T> {
+  const previous = signupChains.get(userId) ?? Promise.resolve();
+  const result = previous.then(run, run);
+  const settled = result.then(() => undefined, () => undefined);
+  signupChains.set(userId, settled);
+  void settled.then(() => {
+    if (signupChains.get(userId) === settled) signupChains.delete(userId);
+  });
+  return result;
 }

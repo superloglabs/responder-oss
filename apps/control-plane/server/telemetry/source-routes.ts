@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { decryptCredentials } from "../../../../packages/core/src/credentials/encryption.js";
 import { getOrganizationIntegrationAccount } from "../../../../packages/core/src/db/integrations.js";
@@ -151,17 +151,15 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function createSourceRoutes(dependencies: SourceRouteDependencies = defaultDependencies) {
-  async function access(headers: Headers): Promise<
-    | { ok: true; organizationId: string; role: string; userId: string }
-    | { code?: typeof telemetryUnavailableCode; error: string; ok: false; status: 401 | 403 | 404 | 409 }
-  > {
-    const tenant = await dependencies.tenant(headers);
-    if (tenant.ok === false) return { error: tenant.error, ok: false, status: tenant.status };
-    if (!dependencies.collectorUrl() || !(await dependencies.receivesTelemetry(tenant.organizationId))) {
-      return { code: telemetryUnavailableCode, error: "Sending telemetry is not available", ok: false, status: 404 };
-    }
-    return { ok: true, organizationId: tenant.organizationId, role: tenant.role, userId: tenant.user.id };
+export type SourceCaller = { organizationId: string; role: string; userId: string };
+export type SourceResult = { body: Record<string, unknown>; status: 200 | 201 | 204 | 400 | 403 | 404 | 409 | 429 | 502 };
+
+// What each route does once the caller is known, so the management API and
+// MCP server can add sources too. Each takes the request body as sent.
+export function createSourceActions(dependencies: SourceRouteDependencies = defaultDependencies) {
+  // Whether the workspace can receive telemetry at all.
+  async function available(organizationId: string): Promise<boolean> {
+    return Boolean(dependencies.collectorUrl()) && (await dependencies.receivesTelemetry(organizationId));
   }
 
   async function sourceKey(input: { name: string; organizationId: string; userId: string }) {
@@ -225,15 +223,14 @@ export function createSourceRoutes(dependencies: SourceRouteDependencies = defau
     }
   }
 
-  return new Hono()
-    .get("/", async (context) => {
-      const granted = await access(context.req.raw.headers);
-      if (!granted.ok) return context.json(deniedBody(granted), granted.status);
+  return {
+    available,
+    async list(granted: SourceCaller): Promise<SourceResult> {
       const [sources, accounts] = await Promise.all([
         dependencies.listSources(granted.organizationId),
         dependencies.accounts(granted.organizationId),
       ]);
-      return context.json({
+      return { status: 200, body: {
         accounts,
         providers: {
           gcp: dependencies.providerConfigured("gcp"),
@@ -242,19 +239,11 @@ export function createSourceRoutes(dependencies: SourceRouteDependencies = defau
           vercel: dependencies.providerConfigured("vercel"),
         },
         sources,
-      });
-    })
-    .get("/aws/template", (context) =>
-      context.body(awsTelemetryCloudFormationTemplate(), 200, {
-        "content-disposition": 'attachment; filename="superlog-aws-telemetry.yaml"',
-        "content-type": "application/yaml; charset=utf-8",
-      }),
-    )
-    .post("/aws", async (context) => {
-      const granted = await access(context.req.raw.headers);
-      if (!granted.ok) return context.json(deniedBody(granted), granted.status);
-      const body = awsSchema.safeParse(await context.req.json().catch(() => null));
-      if (!body.success) return context.json({ error: "Choose a commercial AWS region" }, 400);
+      } };
+    },
+    async addAws(granted: SourceCaller, input: unknown): Promise<SourceResult> {
+      const body = awsSchema.safeParse(input);
+      if (!body.success) return { status: 400, body: { error: "Choose a commercial AWS region" } };
       const resourcePrefix = createAwsTelemetryResourcePrefix();
       const created = await sourceKey({ ...granted, name: `AWS ${body.data.region} (${resourcePrefix})` });
       const stackName = awsTelemetryStackName(resourcePrefix);
@@ -274,23 +263,18 @@ export function createSourceRoutes(dependencies: SourceRouteDependencies = defau
         status: "pending",
       });
       const templateUrl = await dependencies.awsTemplateUrl().catch(() => null);
-      return context.json(
-        {
-          deployCommand: awsTelemetryDeployCommand({ parameters, region: body.data.region, stackName }),
-          launchUrl: templateUrl
-            ? awsTelemetryQuickCreateUrl({ parameters, region: body.data.region, stackName, templateUrl })
-            : null,
-          sourceId: saved.id,
-          stackName,
-        },
-        201,
-      );
-    })
-    .post("/gcp", async (context) => {
-      const granted = await access(context.req.raw.headers);
-      if (!granted.ok) return context.json(deniedBody(granted), granted.status);
-      const body = accountSchema.safeParse(await context.req.json().catch(() => null));
-      if (!body.success) return context.json({ error: "Choose a Google Cloud connection" }, 400);
+      return { status: 201, body: {
+        deployCommand: awsTelemetryDeployCommand({ parameters, region: body.data.region, stackName }),
+        launchUrl: templateUrl
+          ? awsTelemetryQuickCreateUrl({ parameters, region: body.data.region, stackName, templateUrl })
+          : null,
+        sourceId: saved.id,
+        stackName,
+      } };
+    },
+    async addGcp(granted: SourceCaller, input: unknown): Promise<SourceResult> {
+      const body = accountSchema.safeParse(input);
+      if (!body.success) return { status: 400, body: { error: "Choose a Google Cloud connection" } };
       const account = await dependencies.getAccount({
         integrationAccountId: body.data.integrationAccountId,
         organizationId: granted.organizationId,
@@ -299,7 +283,7 @@ export function createSourceRoutes(dependencies: SourceRouteDependencies = defau
       const credentials = account?.encryptedCredentials && account.status === "connected"
         ? gcpConnectionCredentialsSchema.safeParse(dependencies.decrypt(account.encryptedCredentials))
         : null;
-      if (!credentials?.success) return context.json({ error: "Connect Google Cloud first" }, 404);
+      if (!credentials?.success) return { status: 404, body: { error: "Connect Google Cloud first" } };
       // The worker reads with the connection's identity, so no key is made.
       const saved = await dependencies.saveSource({
         createdBy: granted.userId,
@@ -310,42 +294,38 @@ export function createSourceRoutes(dependencies: SourceRouteDependencies = defau
         provider: "gcp",
         status: "pending",
       });
-      return context.json({ sourceId: saved.id }, 201);
-    })
+      return { status: 201, body: { sourceId: saved.id } };
+    },
     // Railway environments one connection shares, and those already read.
-    .get("/railway/:integrationAccountId", async (context) => {
-      const granted = await access(context.req.raw.headers);
-      if (!granted.ok) return context.json(deniedBody(granted), granted.status);
-      const integrationAccountId = z.uuid().safeParse(context.req.param("integrationAccountId"));
-      if (!integrationAccountId.success) return context.json({ error: "Connect Railway first" }, 404);
+    async railwayChoices(granted: SourceCaller, accountId: string): Promise<SourceResult> {
+      const integrationAccountId = z.uuid().safeParse(accountId);
+      if (!integrationAccountId.success) return { status: 404, body: { error: "Connect Railway first" } };
       const [listed, sources] = await Promise.all([
         railwayEnvironmentsFor(granted.organizationId, integrationAccountId.data),
         dependencies.listSources(granted.organizationId),
       ]);
-      if (!listed.ok) return context.json({ error: listed.error }, listed.status);
-      return context.json({
+      if (!listed.ok) return { status: listed.status, body: { error: listed.error } };
+      return { status: 200, body: {
         environments: listed.environments,
         sources: sources.filter(
           (source) => source.provider === "railway" && source.integrationAccountId === integrationAccountId.data,
         ),
-      });
-    })
-    .post("/railway", async (context) => {
-      const granted = await access(context.req.raw.headers);
-      if (!granted.ok) return context.json(deniedBody(granted), granted.status);
-      const body = railwaySchema.safeParse(await context.req.json().catch(() => null));
-      if (!body.success) return context.json({ error: "Choose a Railway environment" }, 400);
+      } };
+    },
+    async addRailway(granted: SourceCaller, input: unknown): Promise<SourceResult> {
+      const body = railwaySchema.safeParse(input);
+      if (!body.success) return { status: 400, body: { error: "Choose a Railway environment" } };
       const listed = await railwayEnvironmentsFor(granted.organizationId, body.data.integrationAccountId);
-      if (!listed.ok) return context.json({ error: listed.error }, listed.status);
+      if (!listed.ok) return { status: listed.status, body: { error: listed.error } };
       const environment = listed.environments.find((item) => item.environmentId === body.data.environmentId);
-      if (!environment) return context.json({ error: "Choose an environment this Railway connection shares" }, 404);
+      if (!environment) return { status: 404, body: { error: "Choose an environment this Railway connection shares" } };
       // An environment already read keeps its cursor, so no logs are sent
       // twice. Added from another connection, it moves to this one.
       const existing = (await dependencies.listSources(granted.organizationId)).find(
         (source) => source.provider === "railway" && source.externalId === environment.environmentId,
       );
       if (existing?.integrationAccountId === body.data.integrationAccountId) {
-        return context.json({ sourceId: existing.id }, 200);
+        return { status: 200, body: { sourceId: existing.id } };
       }
       // The worker reads with the connection's token, so no key is made.
       const saved = await dependencies.saveSource({
@@ -365,43 +345,39 @@ export function createSourceRoutes(dependencies: SourceRouteDependencies = defau
         },
         status: existing?.status ?? "pending",
       });
-      return context.json({ sourceId: saved.id }, existing ? 200 : 201);
-    })
+      return { status: existing ? 200 : 201, body: { sourceId: saved.id } };
+    },
     // Render workspaces and services one connection's key reads, and those
     // whose logs Superlog reads.
-    .get("/render/:integrationAccountId", async (context) => {
-      const granted = await access(context.req.raw.headers);
-      if (!granted.ok) return context.json(deniedBody(granted), granted.status);
-      const integrationAccountId = z.uuid().safeParse(context.req.param("integrationAccountId"));
-      if (!integrationAccountId.success) return context.json({ error: "Connect Render first" }, 404);
+    async renderChoices(granted: SourceCaller, accountId: string): Promise<SourceResult> {
+      const integrationAccountId = z.uuid().safeParse(accountId);
+      if (!integrationAccountId.success) return { status: 404, body: { error: "Connect Render first" } };
       const [listed, sources] = await Promise.all([
         renderReadablesFor(granted.organizationId, integrationAccountId.data),
         dependencies.listSources(granted.organizationId),
       ]);
-      if (!listed.ok) return context.json({ error: listed.error }, listed.status);
-      return context.json({
+      if (!listed.ok) return { status: listed.status, body: { error: listed.error } };
+      return { status: 200, body: {
         readables: listed.readables,
         sources: sources.filter(
           (source) => source.provider === "render" && source.integrationAccountId === integrationAccountId.data,
         ),
-      });
-    })
-    .post("/render", async (context) => {
-      const granted = await access(context.req.raw.headers);
-      if (!granted.ok) return context.json(deniedBody(granted), granted.status);
-      const body = renderSchema.safeParse(await context.req.json().catch(() => null));
-      if (!body.success) return context.json({ error: "Choose a Render service or workspace" }, 400);
+      } };
+    },
+    async addRender(granted: SourceCaller, input: unknown): Promise<SourceResult> {
+      const body = renderSchema.safeParse(input);
+      if (!body.success) return { status: 400, body: { error: "Choose a Render service or workspace" } };
       const listed = await renderReadablesFor(granted.organizationId, body.data.integrationAccountId);
-      if (!listed.ok) return context.json({ error: listed.error }, listed.status);
+      if (!listed.ok) return { status: listed.status, body: { error: listed.error } };
       const readable = listed.readables.find((item) => item.id === body.data.resourceId);
-      if (!readable) return context.json({ error: "Choose a service or workspace this Render key reads" }, 404);
+      if (!readable) return { status: 404, body: { error: "Choose a service or workspace this Render key reads" } };
       // A service or workspace already read keeps its cursors, so no line is
       // sent twice. Added from another connection, it moves to this one.
       const existing = (await dependencies.listSources(granted.organizationId)).find(
         (source) => source.provider === "render" && source.externalId === readable.id,
       );
       if (existing?.integrationAccountId === body.data.integrationAccountId) {
-        return context.json({ sourceId: existing.id }, 200);
+        return { status: 200, body: { sourceId: existing.id } };
       }
       // The worker reads with the connection's key, so no ingest key is made.
       const saved = await dependencies.saveSource({
@@ -426,43 +402,39 @@ export function createSourceRoutes(dependencies: SourceRouteDependencies = defau
         },
         status: existing?.status ?? "pending",
       });
-      return context.json({ sourceId: saved.id }, existing ? 200 : 201);
-    })
+      return { status: existing ? 200 : 201, body: { sourceId: saved.id } };
+    },
     // PostHog projects one connection reads, and those whose logs Superlog
     // reads.
-    .get("/posthog/:integrationAccountId", async (context) => {
-      const granted = await access(context.req.raw.headers);
-      if (!granted.ok) return context.json(deniedBody(granted), granted.status);
-      const integrationAccountId = z.uuid().safeParse(context.req.param("integrationAccountId"));
-      if (!integrationAccountId.success) return context.json({ error: "Connect PostHog first" }, 404);
+    async postHogChoices(granted: SourceCaller, accountId: string): Promise<SourceResult> {
+      const integrationAccountId = z.uuid().safeParse(accountId);
+      if (!integrationAccountId.success) return { status: 404, body: { error: "Connect PostHog first" } };
       const [listed, sources] = await Promise.all([
         postHogProjectsFor(granted.organizationId, integrationAccountId.data),
         dependencies.listSources(granted.organizationId),
       ]);
-      if (!listed.ok) return context.json({ error: listed.error }, listed.status);
-      return context.json({
+      if (!listed.ok) return { status: listed.status, body: { error: listed.error } };
+      return { status: 200, body: {
         projects: listed.projects,
         sources: sources.filter(
           (source) => source.provider === "posthog" && source.integrationAccountId === integrationAccountId.data,
         ),
-      });
-    })
-    .post("/posthog", async (context) => {
-      const granted = await access(context.req.raw.headers);
-      if (!granted.ok) return context.json(deniedBody(granted), granted.status);
-      const body = postHogSchema.safeParse(await context.req.json().catch(() => null));
-      if (!body.success) return context.json({ error: "Choose a PostHog project" }, 400);
+      } };
+    },
+    async addPostHog(granted: SourceCaller, input: unknown): Promise<SourceResult> {
+      const body = postHogSchema.safeParse(input);
+      if (!body.success) return { status: 400, body: { error: "Choose a PostHog project" } };
       const listed = await postHogProjectsFor(granted.organizationId, body.data.integrationAccountId);
-      if (!listed.ok) return context.json({ error: listed.error }, listed.status);
+      if (!listed.ok) return { status: listed.status, body: { error: listed.error } };
       const project = listed.projects.find((item) => item.id === body.data.projectId);
-      if (!project) return context.json({ error: "Choose a project this PostHog connection reads" }, 404);
+      if (!project) return { status: 404, body: { error: "Choose a project this PostHog connection reads" } };
       // A project already read keeps its cursor, so no line is sent twice.
       // Added from another connection, it moves to this one.
       const existing = (await dependencies.listSources(granted.organizationId)).find(
         (source) => source.provider === "posthog" && source.externalId === project.id,
       );
       if (existing?.integrationAccountId === body.data.integrationAccountId) {
-        return context.json({ sourceId: existing.id }, 200);
+        return { status: 200, body: { sourceId: existing.id } };
       }
       // The worker reads with the connection's token, so no key is made.
       const saved = await dependencies.saveSource({
@@ -480,30 +452,26 @@ export function createSourceRoutes(dependencies: SourceRouteDependencies = defau
         },
         status: existing?.status ?? "pending",
       });
-      return context.json({ sourceId: saved.id }, existing ? 200 : 201);
-    })
-    .post("/vercel", async (context) => {
-      const granted = await access(context.req.raw.headers);
-      if (!granted.ok) return context.json(deniedBody(granted), granted.status);
-      const body = accountSchema.safeParse(await context.req.json().catch(() => null));
-      if (!body.success) return context.json({ error: "Choose a Vercel connection" }, 400);
+      return { status: existing ? 200 : 201, body: { sourceId: saved.id } };
+    },
+    async addVercel(granted: SourceCaller, input: unknown): Promise<SourceResult> {
+      const body = accountSchema.safeParse(input);
+      if (!body.success) return { status: 400, body: { error: "Choose a Vercel connection" } };
       const created = await createVercelSource({ ...body.data, organizationId: granted.organizationId, userId: granted.userId }, dependencies);
-      if (!created.ok) return context.json({ error: created.error }, created.status);
-      return context.json({ sourceId: created.sourceId }, 201);
-    })
-    .delete("/:sourceId", async (context) => {
-      const granted = await access(context.req.raw.headers);
-      if (!granted.ok) return context.json(deniedBody(granted), granted.status);
-      const sourceId = z.uuid().safeParse(context.req.param("sourceId"));
+      if (!created.ok) return { status: created.status, body: { error: created.error } };
+      return { status: 201, body: { sourceId: created.sourceId } };
+    },
+    async remove(granted: SourceCaller, id: string): Promise<SourceResult> {
+      const sourceId = z.uuid().safeParse(id);
       const source = sourceId.success
         ? await dependencies.getSource({ id: sourceId.data, organizationId: granted.organizationId })
         : null;
-      if (!source) return context.json({ error: "Source not found" }, 404);
+      if (!source) return { status: 404, body: { error: "Source not found" } };
       // As with ingest keys, members remove their own sources; owners and
       // admins remove any.
       const canRemoveAny = granted.role.split(",").some((role) => role === "admin" || role === "owner");
       if (!canRemoveAny && source.createdBy !== granted.userId) {
-        return context.json({ error: "Only the source's creator, a workspace owner, or an admin can remove it" }, 403);
+        return { status: 403, body: { error: "Only the source's creator, a workspace owner, or an admin can remove it" } };
       }
       if (source.provider === "vercel" && source.integrationAccountId) {
         const target = await vercelTarget(dependencies, granted.organizationId, source.integrationAccountId).catch(() => null);
@@ -514,12 +482,59 @@ export function createSourceRoutes(dependencies: SourceRouteDependencies = defau
             vercelDrainIds(source.state),
           );
           if (failed.length > 0) {
-            return context.json({ error: `Vercel could not remove the drains: ${errorMessage(reason)}` }, 502);
+            return { status: 502, body: { error: `Vercel could not remove the drains: ${errorMessage(reason)}` } };
           }
         }
       }
       if (source.ingestKeyId) await dependencies.revokeKey(source.ingestKeyId);
       await dependencies.deleteSource({ id: source.id, organizationId: granted.organizationId });
-      return context.body(null, 204);
-    });
+      return { status: 204, body: {} };
+    },
+  };
+}
+
+export function createSourceRoutes(dependencies: SourceRouteDependencies = defaultDependencies) {
+  const actions = createSourceActions(dependencies);
+
+  async function access(headers: Headers): Promise<
+    | { ok: true; organizationId: string; role: string; userId: string }
+    | { code?: typeof telemetryUnavailableCode; error: string; ok: false; status: 401 | 403 | 404 | 409 }
+  > {
+    const tenant = await dependencies.tenant(headers);
+    if (tenant.ok === false) return { error: tenant.error, ok: false, status: tenant.status };
+    if (!(await actions.available(tenant.organizationId))) {
+      return { code: telemetryUnavailableCode, error: "Sending telemetry is not available", ok: false, status: 404 };
+    }
+    return { ok: true, organizationId: tenant.organizationId, role: tenant.role, userId: tenant.user.id };
+  }
+
+  // Runs an action for the signed-in caller.
+  function handle(run: (granted: SourceCaller, context: Context) => Promise<SourceResult>) {
+    return async (context: Context) => {
+      const granted = await access(context.req.raw.headers);
+      if (!granted.ok) return context.json(deniedBody(granted), granted.status);
+      const result = await run(granted, context);
+      return result.status === 204 ? context.body(null, 204) : context.json(result.body, result.status);
+    };
+  }
+  const json = (context: Context) => context.req.json().catch(() => null);
+
+  return new Hono()
+    .get("/", handle((granted) => actions.list(granted)))
+    .get("/aws/template", (context) =>
+      context.body(awsTelemetryCloudFormationTemplate(), 200, {
+        "content-disposition": 'attachment; filename="superlog-aws-telemetry.yaml"',
+        "content-type": "application/yaml; charset=utf-8",
+      }),
+    )
+    .post("/aws", handle(async (granted, context) => actions.addAws(granted, await json(context))))
+    .post("/gcp", handle(async (granted, context) => actions.addGcp(granted, await json(context))))
+    .get("/railway/:integrationAccountId", handle((granted, context) => actions.railwayChoices(granted, context.req.param("integrationAccountId") ?? "")))
+    .post("/railway", handle(async (granted, context) => actions.addRailway(granted, await json(context))))
+    .get("/render/:integrationAccountId", handle((granted, context) => actions.renderChoices(granted, context.req.param("integrationAccountId") ?? "")))
+    .post("/render", handle(async (granted, context) => actions.addRender(granted, await json(context))))
+    .get("/posthog/:integrationAccountId", handle((granted, context) => actions.postHogChoices(granted, context.req.param("integrationAccountId") ?? "")))
+    .post("/posthog", handle(async (granted, context) => actions.addPostHog(granted, await json(context))))
+    .post("/vercel", handle(async (granted, context) => actions.addVercel(granted, await json(context))))
+    .delete("/:sourceId", handle((granted, context) => actions.remove(granted, context.req.param("sourceId") ?? "")));
 }

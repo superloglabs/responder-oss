@@ -82,6 +82,11 @@ export function integrationAccountDetails(account: {
         organizationName: text(metadata.organizationName),
         projectName: text(metadata.projectName),
       });
+    case "braintrust":
+      return withoutEmpty({
+        url: text(metadata.apiUrl),
+        organizationName: text(metadata.organizationName),
+      });
     default:
       return undefined;
   }

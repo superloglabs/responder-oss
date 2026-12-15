@@ -2,14 +2,18 @@ import { Hono } from "hono";
 import { z } from "zod";
 import {
   createApiKey,
+  EndedSessionError,
   listApiKeys,
   revokeApiKey,
 } from "../../../../packages/core/src/db/api-keys.js";
 import { captureAnalyticsEvent } from "../../../../packages/core/src/analytics.js";
-import { getActiveTenant } from "../tenant.js";
+import { getActiveTenant, getActiveTenantSession } from "../tenant.js";
 
 const apiKeyInputSchema = z.object({
   name: z.string().trim().min(1, "Name the key").max(120),
+  // `full` reaches the whole management API and MCP server; a scope limits
+  // the key to that one thing.
+  scope: z.enum(["full", "source_maps:write"]).default("full"),
 });
 
 function managesAllKeys(role: string): boolean {
@@ -36,7 +40,7 @@ export const apiKeyRoutes = new Hono()
     });
   })
   .post("/", async (context) => {
-    const tenant = await getActiveTenant(context.req.raw.headers);
+    const tenant = await getActiveTenantSession(context.req.raw.headers);
     if (tenant.ok === false) return context.json({ error: tenant.error }, tenant.status);
     const parsed = apiKeyInputSchema.safeParse(await context.req.json().catch(() => null));
     if (!parsed.success) {
@@ -45,16 +49,26 @@ export const apiKeyRoutes = new Hono()
         400,
       );
     }
-    const created = await createApiKey({
-      name: parsed.data.name,
-      organizationId: tenant.organizationId,
-      user: tenant.user,
-    });
+    let created: Awaited<ReturnType<typeof createApiKey>>;
+    try {
+      // Every key made in Settings is created under the session lock, so it
+      // can't appear after a password reset or ban ends that session.
+      created = await createApiKey({
+        name: parsed.data.name,
+        organizationId: tenant.organizationId,
+        ...(parsed.data.scope === "full" ? {} : { scopes: [parsed.data.scope] }),
+        sessionId: tenant.sessionId,
+        user: tenant.user,
+      });
+    } catch (error) {
+      if (error instanceof EndedSessionError) return context.json({ error: "Unauthorized" }, 401);
+      throw error;
+    }
     await captureAnalyticsEvent({
       distinctId: tenant.user.id,
       event: "api key created",
       organizationId: tenant.organizationId,
-      properties: { api_key_id: created.key.id },
+      properties: { api_key_id: created.key.id, scope: parsed.data.scope },
     }).catch(() => undefined);
     return context.json({ apiKey: { ...created.key, canRevoke: true }, token: created.token }, 201);
   })

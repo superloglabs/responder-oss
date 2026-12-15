@@ -9,6 +9,7 @@ import {
   defaultAutomationModelSettings,
 } from "../../../../packages/core/src/automations/config.js";
 import { slackThreadModeConfigurationSchema } from "../../../../packages/core/src/agents/config.js";
+import { apiKeyScopes } from "../../../../packages/core/src/db/schema.js";
 
 // Request and response shapes of the management API. Responses are parsed
 // with these schemas before they are sent, so only documented fields leave
@@ -77,15 +78,20 @@ export const membersSchema = z.object({
   members: z.array(memberSchema),
 });
 
-const apiKeySchema = z
+export const apiKeySchema = z
   .object({
     createdAt: timestamp("When the key was created."),
     createdBy: z.object({ email: z.string(), id: id("User ID."), name: z.string() })
       .describe("The member the key acts as."),
+    expiresAt: timestamp("When the key stops working. Null never expires.").nullable(),
     id: id("API key ID."),
     lastUsedAt: timestamp("When the key was last used, to the minute.").nullable(),
     name: z.string(),
     prefix: z.string().describe("The first characters of the key."),
+    scopes: z
+      .array(z.enum(apiKeyScopes))
+      .nullable()
+      .describe("What the key is limited to, such as `source_maps:write`. Null is full access."),
   });
 
 export const apiKeysSchema = z.object({ apiKeys: z.array(apiKeySchema) });
@@ -126,6 +132,8 @@ const configurationShape = automationConfigurationSchema.shape;
 
 export const automationConfigurationOutputSchema = z
   .object({
+    allowDependencyChanges: z.boolean()
+      .describe("Whether pull requests the agent opens may change dependency manifests and lockfiles."),
     contextAccountIds: z.array(z.uuid())
       .describe("Integration accounts the agent can read from, besides GitHub."),
     harness: automationConfigurationHarnessSchema.describe("The agent program that runs the model."),
@@ -202,6 +210,7 @@ function changed<Schema extends z.ZodType>(schema: Schema) {
 const shape = describedConfigurationShape;
 export const automationConfigurationChangesSchema = z
   .object({
+    allowDependencyChanges: changed(shape.allowDependencyChanges),
     contextAccountIds: changed(shape.contextAccountIds),
     harness: changed(shape.harness),
     maxModelRequests: changed(shape.maxModelRequests),

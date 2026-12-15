@@ -176,6 +176,7 @@ function humanizeToolName(value: string): string {
     supabase: "Supabase",
     upstash: "Upstash",
     langfuse: "Langfuse",
+    braintrust: "Braintrust",
     slo: "SLO",
     slos: "SLOs",
     sql: "SQL",

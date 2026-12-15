@@ -16,6 +16,7 @@ export interface AnalyticsEvent {
     | "investigation created"
     | "investigation feedback submitted"
     | "investigation rerun"
+    | "mcp tool called"
     | "organization created"
     | "pr merged"
     | "pr opened"

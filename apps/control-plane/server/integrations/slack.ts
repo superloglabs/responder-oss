@@ -25,11 +25,13 @@ const slackOAuthResponseSchema = z.object({
     })
     .nullable()
     .optional(),
+  // A post-only install asks for no user scopes, so Slack returns the
+  // installing user without a token.
   authed_user: z.object({
     id: z.string().min(1),
-    access_token: z.string().min(1),
-    token_type: z.string().min(1),
-    scope: z.string(),
+    access_token: z.string().min(1).optional(),
+    token_type: z.string().min(1).optional(),
+    scope: z.string().optional(),
   }),
 });
 
@@ -47,12 +49,24 @@ const SLACK_BOT_SCOPES = [
   "reactions:write",
 ];
 
+// Scopes that read messages or receive them as events. A post-only install
+// leaves them out.
+const SLACK_READ_SCOPES = new Set([
+  "app_mentions:read",
+  "channels:history",
+  "groups:history",
+  "im:history",
+]);
+
 // The Slack Connect scopes are asked for only when the operator's Slack is
 // set up to share channels with workspaces.
-function slackBotScopes(): string {
+function slackBotScopes(options: { postOnly: boolean }): string {
+  const scopes = options.postOnly
+    ? SLACK_BOT_SCOPES.filter((scope) => !SLACK_READ_SCOPES.has(scope))
+    : SLACK_BOT_SCOPES;
   return (slackConnectConfig()
-    ? [...SLACK_BOT_SCOPES, ...slackConnectCustomerScopes]
-    : SLACK_BOT_SCOPES
+    ? [...scopes, ...slackConnectCustomerScopes]
+    : scopes
   ).join(",");
 }
 
@@ -79,12 +93,15 @@ function slackEnvironment() {
   return { clientId, clientSecret };
 }
 
-export function slackAuthorizeUrl(state: string): string {
+export function slackAuthorizeUrl(
+  state: string,
+  options: { postOnly: boolean },
+): string {
   const { clientId } = slackEnvironment();
   const url = new URL("https://slack.com/oauth/v2/authorize");
   url.searchParams.set("client_id", clientId);
-  url.searchParams.set("scope", slackBotScopes());
-  url.searchParams.set("user_scope", SLACK_USER_SCOPES);
+  url.searchParams.set("scope", slackBotScopes(options));
+  if (!options.postOnly) url.searchParams.set("user_scope", SLACK_USER_SCOPES);
   url.searchParams.set("redirect_uri", integrationCallbackUrl("slack"));
   url.searchParams.set("state", state);
   return url.toString();

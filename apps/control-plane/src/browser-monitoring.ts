@@ -1,7 +1,9 @@
 import * as Sentry from "@sentry/react";
-import { setAttributes, setUser } from "@superlog/browser/api";
+import { captureException, setAttributes, setUser } from "@superlog/browser/api";
+import { reactErrorHandler } from "@superlog/react";
 import { sentrySampleRate } from "@responder/core/observability/sentry";
 import { startBrowserTelemetry } from "./browser-telemetry";
+import type { LoadedMonitoring } from "./deferred-monitoring";
 
 export interface BrowserMonitoringConfig {
   dsn?: string;
@@ -101,4 +103,40 @@ export function setBrowserMonitoringIdentity(
   Sentry.setTag("organization_name", organizationId ? organizationName ?? "" : "");
   identity = { organizationId, organizationName, userId, userName };
   applyTelemetryIdentity();
+}
+
+// Starts Sentry and browser telemetry. The page loads this module as a
+// separate chunk without waiting for it (see monitoring.ts) and hands it what
+// happened before it loaded.
+export function startBrowserMonitoring(
+  config: BrowserMonitoringConfig = defaultConfig,
+  telemetryConfig: BrowserTelemetryEnvironment = defaultTelemetryConfig,
+): LoadedMonitoring {
+  initializeBrowserMonitoring(config);
+  initializeBrowserTelemetry(telemetryConfig);
+  const reactError = reactErrorHandler();
+  return {
+    captureBoundaryError(error, componentStack) {
+      if (!Sentry.isInitialized()) return undefined;
+      return Sentry.captureException(
+        error,
+        componentStack ? { contexts: { react: { componentStack } } } : undefined,
+      );
+    },
+    captureGlobalError(error, mechanism) {
+      if (Sentry.isInitialized()) Sentry.captureException(error);
+      captureException(error, { handled: false, mechanism });
+    },
+    reportReactError(_kind, error, info) {
+      reactError(error, { componentStack: info.componentStack ?? undefined });
+    },
+    setIdentity(identity) {
+      setBrowserMonitoringIdentity(
+        identity.userId,
+        identity.organizationId,
+        identity.userName,
+        identity.organizationName,
+      );
+    },
+  };
 }

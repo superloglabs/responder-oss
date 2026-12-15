@@ -1,15 +1,7 @@
-import { decryptCredentials } from "../credentials/encryption.js";
 import { and, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
 import { member, organization, user } from "../db/auth-schema.js";
 import { getDatabase } from "../db/client.js";
-import {
-  agentConfigVersions,
-  agents,
-  billingNotificationDeliveries,
-  integrationAccounts,
-  integrationResources,
-  type AgentTriggerConfig,
-} from "../db/schema.js";
+import { billingNotificationDeliveries } from "../db/schema.js";
 import { escapeHtml, sendEmail } from "../email.js";
 import type { UsageLimit } from "./usage-limit.js";
 
@@ -18,25 +10,6 @@ export const BILLING_NOTICE_RETRY_AFTER_MS = 5 * 60 * 1_000;
 // Resend keeps idempotency keys for 24 hours, so a delivery that failed after
 // an uncertain response is retried only inside that window.
 export const BILLING_NOTICE_RETRY_WINDOW_MS = 23 * 60 * 60 * 1_000;
-
-interface SlackAccount {
-  accessToken: string;
-  id: string;
-  installerUserId: string | null;
-}
-
-interface SlackDestination {
-  account: SlackAccount;
-  channel: string;
-  kind: "channel" | "installer_dm";
-}
-
-interface EmailDestination {
-  address: string;
-  kind: "email";
-}
-
-type Destination = EmailDestination | SlackDestination;
 
 function billingUrl(): string | null {
   const configuredUrl = process.env.CONTROL_PLANE_URL ?? process.env.BETTER_AUTH_URL;
@@ -82,13 +55,6 @@ function limitAction(usageBased: boolean, url: string | null): string {
 }
 
 // A null usage limit is the investigation credit notice.
-export function billingLimitMessage(
-  url = billingUrl(),
-  usage: UsageLimit | null = null,
-): string {
-  return `${limitSentence(usage)} ${limitAction(usage !== null, url)}`;
-}
-
 export function billingLimitEmail(
   organizationName: string,
   usage: UsageLimit | null,
@@ -108,206 +74,43 @@ ${action}`,
   };
 }
 
-async function slackAccounts(organizationId: string): Promise<SlackAccount[]> {
+// A member's role can list several roles separated by commas.
+export function isOwnerOrAdmin(role: string): boolean {
+  return role.split(",").some((value) => ["owner", "admin"].includes(value.trim()));
+}
+
+// Only workspace owners and admins can change the plan, so the notice goes to
+// their email and nowhere else.
+export async function ownerAndAdminEmails(organizationId: string): Promise<string[]> {
   const rows = await getDatabase()
-    .select({
-      encryptedCredentials: integrationAccounts.encryptedCredentials,
-      id: integrationAccounts.id,
-      metadata: integrationAccounts.metadata,
-    })
-    .from(integrationAccounts)
-    .where(
-      and(
-        eq(integrationAccounts.organizationId, organizationId),
-        eq(integrationAccounts.provider, "slack"),
-        eq(integrationAccounts.status, "connected"),
-      ),
-    );
-
-  return rows.flatMap((row) => {
-    if (!row.encryptedCredentials) return [];
-    // An unreadable Slack account must not stop email and other accounts.
-    let credentials: Record<string, unknown>;
-    try {
-      credentials = decryptCredentials<Record<string, unknown>>(row.encryptedCredentials);
-    } catch (error) {
-      console.error(JSON.stringify({
-        error: error instanceof Error ? error.message : String(error),
-        event: "billing_notice_slack_account_unreadable",
-        integrationAccountId: row.id,
-        organizationId,
-      }));
-      return [];
-    }
-    if (typeof credentials.accessToken !== "string") return [];
-    return [{
-      accessToken: credentials.accessToken,
-      id: row.id,
-      installerUserId:
-        typeof row.metadata.connectedBySlackUserId === "string"
-          ? row.metadata.connectedBySlackUserId
-          : null,
-    }];
-  });
-}
-
-function triggerChannels(
-  trigger: "slack_channel" | "slack_mention",
-  config: AgentTriggerConfig,
-): { accountId: string; channelIds: string[] } | null {
-  if (!("integrationAccountId" in config)) return null;
-  if (trigger === "slack_channel" && "channelId" in config) {
-    return { accountId: config.integrationAccountId, channelIds: [config.channelId] };
-  }
-  if (trigger === "slack_mention" && "channelIds" in config) {
-    return { accountId: config.integrationAccountId, channelIds: config.channelIds };
-  }
-  return null;
-}
-
-// Slack's chat:write.public scope lets the bot post in public channels it has
-// not joined, so notices are limited to channels where the bot is a member.
-export function watchedChannelIds(
-  trigger: "slack_channel" | "slack_mention",
-  configuredChannelIds: string[],
-  memberChannelIds: string[],
-): string[] {
-  if (trigger === "slack_mention" && configuredChannelIds.length === 0) {
-    return memberChannelIds;
-  }
-  const members = new Set(memberChannelIds);
-  return configuredChannelIds.filter((channelId) => members.has(channelId));
-}
-
-async function watchedChannelDestinations(
-  organizationId: string,
-  accounts: SlackAccount[],
-): Promise<SlackDestination[]> {
-  const triggerRows = await getDatabase()
-    .select({
-      trigger: agentConfigVersions.trigger,
-      triggerConfig: agentConfigVersions.triggerConfig,
-    })
-    .from(agents)
-    .innerJoin(
-      agentConfigVersions,
-      eq(agentConfigVersions.id, agents.activeVersionId),
-    )
-    .where(
-      and(
-        eq(agents.organizationId, organizationId),
-        eq(agents.enabled, true),
-      ),
-    );
-  const accountById = new Map(accounts.map((account) => [account.id, account]));
-  const resourceRows = accounts.length === 0
-    ? []
-    : await getDatabase()
-        .select({
-          accountId: integrationResources.integrationAccountId,
-          channelId: integrationResources.externalId,
-          metadata: integrationResources.metadata,
-        })
-        .from(integrationResources)
-        .where(
-          and(
-            inArray(
-              integrationResources.integrationAccountId,
-              accounts.map((account) => account.id),
-            ),
-            eq(integrationResources.kind, "slack_channel"),
-            eq(integrationResources.available, true),
-          ),
-        );
-  const memberChannels = new Map<string, string[]>();
-  for (const resource of resourceRows) {
-    if (resource.metadata.isMember !== true) continue;
-    memberChannels.set(resource.accountId, [
-      ...(memberChannels.get(resource.accountId) ?? []),
-      resource.channelId,
-    ]);
-  }
-  const destinations = new Map<string, SlackDestination>();
-  for (const row of triggerRows) {
-    if (row.trigger !== "slack_channel" && row.trigger !== "slack_mention") {
-      continue;
-    }
-    const watched = triggerChannels(row.trigger, row.triggerConfig);
-    const account = watched ? accountById.get(watched.accountId) : null;
-    if (!watched || !account) continue;
-    const watchedChannels = watchedChannelIds(
-      row.trigger,
-      watched.channelIds,
-      memberChannels.get(account.id) ?? [],
-    );
-    for (const channel of watchedChannels) {
-      destinations.set(`${account.id}:${channel}`, {
-        account,
-        channel,
-        kind: "channel",
-      });
-    }
-  }
-  return [...destinations.values()];
-}
-
-// Workspace owners and admins can change the plan, so they receive email.
-async function emailDestinations(organizationId: string): Promise<EmailDestination[]> {
-  const rows = await getDatabase()
-    .select({ email: user.email })
+    .select({ email: user.email, role: member.role })
     .from(member)
     .innerJoin(user, eq(user.id, member.userId))
-    .where(
-      and(
-        eq(member.organizationId, organizationId),
-        inArray(member.role, ["owner", "admin"]),
-      ),
-    );
-  const addresses = new Set(rows.map((row) => row.email.trim().toLowerCase()));
-  return [...addresses].map((address) => ({ address, kind: "email" }));
-}
-
-async function notificationDestinations(
-  organizationId: string,
-): Promise<Destination[]> {
-  const accounts = await slackAccounts(organizationId);
-  const [channels, emails] = await Promise.all([
-    watchedChannelDestinations(organizationId, accounts),
-    emailDestinations(organizationId),
-  ]);
-  const directMessages = accounts.flatMap((account): SlackDestination[] =>
-    account.installerUserId
-      ? [{ account, channel: account.installerUserId, kind: "installer_dm" }]
-      : [],
-  );
-  return [...channels, ...directMessages, ...emails];
-}
-
-function deliveryTarget(destination: Destination): {
-  destination: string;
-  integrationAccountId: string | null;
-  kind: string;
-} {
-  return destination.kind === "email"
-    ? { destination: destination.address, integrationAccountId: null, kind: "email" }
-    : {
-        destination: destination.channel,
-        integrationAccountId: destination.account.id,
-        kind: destination.kind,
-      };
+    .where(eq(member.organizationId, organizationId));
+  return [
+    ...new Set(
+      rows.filter((row) => isOwnerOrAdmin(row.role)).map((row) => row.email.trim().toLowerCase()),
+    ),
+  ];
 }
 
 async function claimDelivery(
   organizationId: string,
   periodKey: string,
-  destination: Destination,
+  address: string,
   usageBased: boolean,
 ): Promise<string | null> {
   const db = getDatabase();
-  const target = deliveryTarget(destination);
   const inserted = await db
     .insert(billingNotificationDeliveries)
-    .values({ organizationId, periodKey, usageBased, ...target })
+    .values({
+      destination: address,
+      integrationAccountId: null,
+      kind: "email",
+      organizationId,
+      periodKey,
+      usageBased,
+    })
     .onConflictDoNothing()
     .returning({ id: billingNotificationDeliveries.id });
   if (inserted[0]) return inserted[0].id;
@@ -321,11 +124,9 @@ async function claimDelivery(
       and(
         eq(billingNotificationDeliveries.organizationId, organizationId),
         eq(billingNotificationDeliveries.periodKey, periodKey),
-        target.integrationAccountId
-          ? eq(billingNotificationDeliveries.integrationAccountId, target.integrationAccountId)
-          : isNull(billingNotificationDeliveries.integrationAccountId),
-        eq(billingNotificationDeliveries.kind, target.kind),
-        eq(billingNotificationDeliveries.destination, target.destination),
+        isNull(billingNotificationDeliveries.integrationAccountId),
+        eq(billingNotificationDeliveries.kind, "email"),
+        eq(billingNotificationDeliveries.destination, address),
         gt(billingNotificationDeliveries.createdAt, retryAfter),
         // A failed delivery waits as long as an abandoned claim before it is
         // tried again, so repeated blocked work does not retry it each time.
@@ -337,35 +138,68 @@ async function claimDelivery(
   return claimed[0]?.id ?? null;
 }
 
-async function postSlackMessage(
-  accessToken: string,
-  channel: string,
-  text: string,
-): Promise<void> {
-  const response = await fetch("https://slack.com/api/chat.postMessage", {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${accessToken}`,
-      "content-type": "application/json; charset=utf-8",
-    },
-    body: JSON.stringify({ channel, text, unfurl_links: false }),
-  });
-  const payload = await response.json().catch(() => null);
-  if (
-    !response.ok ||
-    !payload ||
-    typeof payload !== "object" ||
-    !("ok" in payload) ||
-    payload.ok !== true
-  ) {
-    const reason =
-      payload &&
-      typeof payload === "object" &&
-      "error" in payload &&
-      typeof payload.error === "string"
-        ? payload.error
-        : `HTTP ${response.status}`;
-    throw new Error(`Slack message failed: ${reason}`);
+async function finishDelivery(deliveryId: string, error: string | null): Promise<void> {
+  await getDatabase()
+    .update(billingNotificationDeliveries)
+    .set({
+      status: error ? "failed" : "sent",
+      attemptCount: sql`${billingNotificationDeliveries.attemptCount} + 1`,
+      lastError: error,
+      updatedAt: new Date(),
+    })
+    .where(eq(billingNotificationDeliveries.id, deliveryId));
+}
+
+// Whether an email that could not be claimed needs no more attempts: it was
+// sent, or its retry window has passed.
+async function deliverySettled(organizationId: string, periodKey: string, address: string): Promise<boolean> {
+  const [row] = await getDatabase()
+    .select({ createdAt: billingNotificationDeliveries.createdAt, status: billingNotificationDeliveries.status })
+    .from(billingNotificationDeliveries)
+    .where(
+      and(
+        eq(billingNotificationDeliveries.organizationId, organizationId),
+        eq(billingNotificationDeliveries.periodKey, periodKey),
+        isNull(billingNotificationDeliveries.integrationAccountId),
+        eq(billingNotificationDeliveries.kind, "email"),
+        eq(billingNotificationDeliveries.destination, address),
+      ),
+    )
+    .limit(1);
+  if (!row) return false;
+  return row.status === "sent" || row.createdAt.getTime() <= Date.now() - BILLING_NOTICE_RETRY_WINDOW_MS;
+}
+
+// Sends an email to one address once per period key, with the same claim and
+// retry rules as the billing limit notice. Returns "done" when the address
+// has its email or its retry window has passed, and "retry" when a later
+// pass should try again.
+export async function deliverEmailOnce(input: {
+  address: string;
+  email: { html: string; subject: string; text: string };
+  organizationId: string;
+  periodKey: string;
+}): Promise<"done" | "retry"> {
+  const deliveryId = await claimDelivery(input.organizationId, input.periodKey, input.address, false);
+  if (!deliveryId) {
+    return (await deliverySettled(input.organizationId, input.periodKey, input.address)) ? "done" : "retry";
+  }
+  try {
+    const sent = await sendEmail({ ...input.email, idempotencyKey: `billing-notice/${deliveryId}`, to: input.address });
+    if (!sent) throw new Error("Email is not configured");
+    await finishDelivery(deliveryId, null);
+    return "done";
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown delivery error";
+    console.error(JSON.stringify({
+      deliveryId,
+      error: message,
+      event: "billing_notice_delivery_failed",
+      kind: "email",
+      organizationId: input.organizationId,
+    }));
+    await finishDelivery(deliveryId, message);
+    return "retry";
   }
 }
 
@@ -381,76 +215,35 @@ async function organizationName(organizationId: string): Promise<string> {
 async function deliverNotification(
   organizationId: string,
   periodKey: string,
-  destination: Destination,
+  address: string,
   usage: UsageLimit | null,
   name: () => Promise<string>,
 ): Promise<void> {
-  const deliveryId = await claimDelivery(organizationId, periodKey, destination, usage !== null);
+  const deliveryId = await claimDelivery(organizationId, periodKey, address, usage !== null);
   if (!deliveryId) return;
 
   try {
-    if (destination.kind === "email") {
-      const sent = await sendEmail({
-        ...billingLimitEmail(await name(), usage),
-        idempotencyKey: `billing-notice/${deliveryId}`,
-        to: destination.address,
-      });
-      if (!sent) throw new Error("Email is not configured");
-    } else {
-      await postSlackMessage(
-        destination.account.accessToken,
-        destination.channel,
-        billingLimitMessage(undefined, usage),
-      );
-    }
-    await getDatabase()
-      .update(billingNotificationDeliveries)
-      .set({
-        status: "sent",
-        attemptCount: sql`${billingNotificationDeliveries.attemptCount} + 1`,
-        lastError: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(billingNotificationDeliveries.id, deliveryId));
+    const sent = await sendEmail({
+      ...billingLimitEmail(await name(), usage),
+      idempotencyKey: `billing-notice/${deliveryId}`,
+      to: address,
+    });
+    if (!sent) throw new Error("Email is not configured");
+    await finishDelivery(deliveryId, null);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown delivery error";
     console.error(JSON.stringify({
       deliveryId,
       error: message,
       event: "billing_notice_delivery_failed",
-      kind: destination.kind,
+      kind: "email",
       organizationId,
     }));
-    await getDatabase()
-      .update(billingNotificationDeliveries)
-      .set({
-        status: "failed",
-        attemptCount: sql`${billingNotificationDeliveries.attemptCount} + 1`,
-        lastError: message,
-        updatedAt: new Date(),
-      })
-      .where(eq(billingNotificationDeliveries.id, deliveryId));
+    await finishDelivery(deliveryId, message);
   }
 }
 
-async function hasDeliveriesForPeriod(
-  organizationId: string,
-  periodKey: string,
-): Promise<boolean> {
-  const rows = await getDatabase()
-    .select({ id: billingNotificationDeliveries.id })
-    .from(billingNotificationDeliveries)
-    .where(
-      and(
-        eq(billingNotificationDeliveries.organizationId, organizationId),
-        eq(billingNotificationDeliveries.periodKey, periodKey),
-      ),
-    )
-    .limit(1);
-  return rows.length > 0;
-}
-
-// Each destination receives the notice once per billing period.
+// Each address receives the notice once per billing period.
 export function billingLimitPeriodKey(
   nextResetAt: number | null,
   now = new Date(),
@@ -464,7 +257,6 @@ export async function notifyBillingLimitReached(
   organizationId: string,
   nextResetAt: number | null,
   options: {
-    refreshSlackChannels?: (organizationId: string) => Promise<void>;
     // The balance and work, when known; defaults to all new work.
     usage?: UsageLimit | null;
     usageBased?: boolean;
@@ -472,24 +264,12 @@ export async function notifyBillingLimitReached(
 ): Promise<void> {
   const periodKey = billingLimitPeriodKey(nextResetAt);
   const usage = options.usageBased ? (options.usage ?? unknownUsageLimit) : null;
-  // Channel membership is cached, so refresh it once before the first notice
-  // of a period rather than on every blocked investigation.
-  if (
-    options.refreshSlackChannels &&
-    !(await hasDeliveriesForPeriod(organizationId, periodKey))
-  ) {
-    // A failed refresh falls back to the cached channels, so email and
-    // direct messages still go out.
-    await options.refreshSlackChannels(organizationId).catch((error: unknown) => {
-      console.error("Unable to refresh Slack channels for billing notices", error);
-    });
-  }
-  const destinations = await notificationDestinations(organizationId);
+  const addresses = await ownerAndAdminEmails(organizationId);
   let name: Promise<string> | undefined;
   const lookupName = () => (name ??= organizationName(organizationId));
   await Promise.all(
-    destinations.map((destination) =>
-      deliverNotification(organizationId, periodKey, destination, usage, lookupName),
+    addresses.map((address) =>
+      deliverNotification(organizationId, periodKey, address, usage, lookupName),
     ),
   );
 }

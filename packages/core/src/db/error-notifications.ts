@@ -9,6 +9,9 @@ import {
   type ErrorNotificationSettings, type ErrorNotificationSnapshot,
 } from "../telemetry/error-notifications.js";
 import type { ErrorIssueActivity, ErrorIssueActor, ErrorIssueClaim, ErrorIssueStatus } from "../telemetry/error-issues.js";
+import { errorIssueEmail } from "../notification-emails.js";
+import { responderErrorIssueUrl } from "../responder-urls.js";
+import { enqueueNotificationEmail } from "./notification-emails.js";
 
 type Database = ReturnType<typeof getDatabase>;
 export type ErrorNotificationTransaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -35,6 +38,17 @@ export async function enqueueErrorNotifications(tx: Database | ErrorNotification
   const { exception, ...delivery } = input;
   const [pause] = await tx.select().from(telemetryNotificationPauses).where(eq(telemetryNotificationPauses.organizationId, input.organizationId));
   if (pause) return;
+  // The workspace's members get an email when it has them on, apart from
+  // Slack.
+  const origin = process.env.RESPONDER_APP_URL ?? process.env.BETTER_AUTH_URL ?? null;
+  await enqueueNotificationEmail(tx, {
+    category: "errorIssues",
+    content: errorIssueEmail(input.snapshot, origin ? responderErrorIssueUrl(input.issueId, origin) : null),
+    eventKey: `error-issue:${input.issueId}:${input.eventKey}`,
+    opensThread: true,
+    organizationId: input.organizationId,
+    threadKey: `error-issue:${input.issueId}:${input.eventKey}`,
+  });
   const [row] = await tx.select().from(errorNotificationSettings).where(eq(errorNotificationSettings.organizationId, input.organizationId));
   if (!row || !notifiesErrorIssue(row.settings, exception) || row.settings.targets.length === 0) return;
   await tx.insert(errorNotificationDeliveries).values(row.settings.targets.map((target) => ({

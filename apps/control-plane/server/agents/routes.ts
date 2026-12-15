@@ -474,11 +474,17 @@ export const agentRoutes = new Hono()
       return context.json({ error: "Invalid agent status" }, 400);
     }
 
-    const updated = await setAgentEnabled({
-      agentId: context.req.param("agentId"),
-      organizationId: tenant.organizationId,
-      enabled: parsed.data.enabled,
-    });
+    let updated: boolean;
+    try {
+      updated = await setAgentEnabled({
+        agentId: context.req.param("agentId"),
+        organizationId: tenant.organizationId,
+        enabled: parsed.data.enabled,
+      });
+    } catch (error) {
+      const response = configurationError(error);
+      return context.json(response.body, response.status);
+    }
     if (!updated) return context.json({ error: "Agent not found" }, 404);
 
     return context.json({
