@@ -953,6 +953,13 @@
       "when": 1797259812841,
       "tag": "0135_telemetry_log_masking",
       "breakpoints": true
+    },
+    {
+      "idx": 136,
+      "version": "7",
+      "when": 1797340871870,
+      "tag": "0136_agent_read_only_workspace_prompts",
+      "breakpoints": true
     }
   ]
 }
