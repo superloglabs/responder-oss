@@ -1,3 +1,4 @@
+import { subscriptionCliVersion } from "@responder/core/automations/chatgpt-subscription";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { claudeAgentSdkVersion } from "./claude-automation-harness.js";
 import { codexCliVersion } from "./codex-automation-harness.js";
@@ -19,6 +20,8 @@ describe("sandbox snapshot", () => {
     const commands = sandboxSnapshotCommands().join("\n");
     expect(commands).toContain(`/opt/responder/codex/${codexCliVersion} `);
     expect(commands).toContain(`@openai/codex@${codexCliVersion}`);
+    expect(commands).toContain(`/opt/responder/codex/${subscriptionCliVersion} `);
+    expect(commands).toContain(`@openai/codex@${subscriptionCliVersion}`);
     expect(commands).toContain(`/opt/responder/claude-agent-sdk/${claudeAgentSdkVersion} `);
     expect(commands).toContain(`/opt/responder/opencode/${openCodeVersion}/node_modules/opencode-ai/postinstall.mjs`);
     expect(commands).toContain("build-essential ca-certificates curl git python3 ripgrep tar unzip xz-utils");

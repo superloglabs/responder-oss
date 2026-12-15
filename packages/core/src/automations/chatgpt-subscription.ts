@@ -1,6 +1,8 @@
 import { z } from "zod";
 
-export const subscriptionCliVersion = "0.161.0";
+// ChatGPT serves newer models only to newer clients, so subscription runs
+// keep to a recent release.
+export const subscriptionCliVersion = "0.177.4";
 // This is the official client's file-based credential cache, not an API key.
 // Only the managed client may create or refresh it.
 const nativeAuthSchema = z.object({
