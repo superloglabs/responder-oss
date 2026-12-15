@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { subscriptionCliVersion } from "@responder/core/automations/chatgpt-subscription";
 import { requireSandboxConfig, sandboxHome, sandboxWorkspaceRoot } from "@responder/core/sandbox-config";
 import { expect, it, vi } from "vitest";
 import {
@@ -10,7 +11,6 @@ import {
   type PausedAutomationSandbox,
 } from "./automation-sandbox.js";
 import {
-  codexCliVersion,
   prepareCodexAutomationHarness,
   subscriptionPermissionConfig,
 } from "./codex-automation-harness.js";
@@ -169,7 +169,7 @@ it.skipIf(process.env.LIVE_VERCEL_SANDBOX_TEST !== "1")("enforces the native cre
       expect(ready).toContain("Process exited with code 0");
       await prepareCodexAutomationHarness(session, true);
       const quote = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`;
-      const executable = `/opt/responder/codex/${codexCliVersion}/node_modules/.bin/codex`;
+      const executable = `/opt/responder/codex/${subscriptionCliVersion}/node_modules/.bin/codex`;
       const prefix = `sudo -n --preserve-env=PATH -- ${executable} sandbox --permission-profile subscription ${subscriptionPermissionConfig.flatMap((value) => ["--config", quote(value)]).join(" ")} -- /bin/sh -c `;
       for (const [command, succeeds] of [
         [`echo ok > ${sandboxWorkspaceRoot}/result && cat ${sandboxWorkspaceRoot}/result`, true],

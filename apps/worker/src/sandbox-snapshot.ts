@@ -3,6 +3,7 @@ import { sandboxProvider } from "@responder/core/sandbox-config";
 import { prebuiltHarnessRoot } from "./automation-harness.js";
 import type { SandboxSession } from "./sandbox-session.js";
 import { claudeAgentSdkVersion } from "./claude-automation-harness.js";
+import { subscriptionCliVersion } from "@responder/core/automations/chatgpt-subscription";
 import { codexCliVersion } from "./codex-automation-harness.js";
 import { openCodeVersion } from "./opencode-automation-harness.js";
 
@@ -77,16 +78,17 @@ function npmInstall(root: string, packageSpec: string): string {
 // Installs what prepareDaytonaSandbox and the automation harnesses otherwise
 // install at the start of every run.
 function harnessInstallCommands(): string[] {
-  const codexRoot = `${prebuiltHarnessRoot}/codex/${codexCliVersion}`;
+  const codexVersions = [...new Set([codexCliVersion, subscriptionCliVersion])];
   const claudeRoot = `${prebuiltHarnessRoot}/claude-agent-sdk/${claudeAgentSdkVersion}`;
   const openCodeRoot = `${prebuiltHarnessRoot}/opencode/${openCodeVersion}`;
   return [
-    npmInstall(codexRoot, `@openai/codex@${codexCliVersion}`),
+    ...codexVersions.map((version) => npmInstall(`${prebuiltHarnessRoot}/codex/${version}`, `@openai/codex@${version}`)),
     npmInstall(claudeRoot, `@anthropic-ai/claude-agent-sdk@${claudeAgentSdkVersion}`),
     npmInstall(openCodeRoot, `opencode-ai@${openCodeVersion}`),
     // Scripts stay off for dependencies; this one links the platform binary.
     `node ${openCodeRoot}/node_modules/opencode-ai/postinstall.mjs`,
-    `[ "$(${codexRoot}/node_modules/.bin/codex --version)" = "codex-cli ${codexCliVersion}" ]`,
+    ...codexVersions.map((version) =>
+      `[ "$(${prebuiltHarnessRoot}/codex/${version}/node_modules/.bin/codex --version)" = "codex-cli ${version}" ]`),
     `[ -f ${claudeRoot}/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs ]`,
     `${openCodeRoot}/node_modules/.bin/opencode --version | grep -Fqx ${openCodeVersion}`,
   ];

@@ -27,7 +27,10 @@ import {
   validateBrokerBaseUrl,
 } from "./automation-harness.js";
 
-export const codexCliVersion = subscriptionCliVersion;
+// Runs on Responder or customer API keys go through the model broker, which
+// has been checked with this release only. Subscription runs use
+// subscriptionCliVersion.
+export const codexCliVersion = "0.161.0";
 const subscriptionHome = `${sandboxHome}/.responder-subscription-auth`;
 // Native authentication stays in the trusted parent; all model tools use this
 // OS-enforced profile. Never fall back to an unsandboxed subscription run.
@@ -40,7 +43,8 @@ export const subscriptionPermissionConfig = [
 
 const codexMinimumNodeMajorVersion = 16;
 const codexInstallRoot = `${automationWorkspaceRoot}/.responder/codex/${codexCliVersion}`;
-const subscriptionInstallRoot = `${prebuiltHarnessRoot}/codex/${codexCliVersion}`;
+const codexPrebuiltExecutable = `${prebuiltHarnessRoot}/codex/${codexCliVersion}/node_modules/.bin/codex`;
+const subscriptionInstallRoot = `${prebuiltHarnessRoot}/codex/${subscriptionCliVersion}`;
 const subscriptionExecutable = `${subscriptionInstallRoot}/node_modules/.bin/codex`;
 const codexExecutable = `${codexInstallRoot}/node_modules/.bin/codex`;
 const codexHome = `${automationWorkspaceRoot}/.responder/codex-home`;
@@ -98,14 +102,19 @@ function harnessFailure(output: string): string {
 // answers 401 when it has revoked the access token, which happens when the
 // account's plan or workspace changes. The token has not expired, so the
 // stored login is refreshed after the run.
-const loginRejectedFailure = "workspace routing discovery unauthorized (401)";
+// Newer clients answer the 401 by refreshing the login, which a run cannot do
+// with its run-only refresh token, and report that instead.
+const loginRejectedFailures = [
+  "workspace routing discovery unauthorized (401)",
+  "Your access token could not be refreshed.",
+];
 const loginRejectedRefusal =
   "ChatGPT rejected the login of the connected subscription. This happens when the ChatGPT plan or workspace changes. If the next run fails the same way, reconnect ChatGPT in model settings.";
 
 // Names the ChatGPT refusals the organization can fix itself.
 function subscriptionRefusal(output: string, model: string): string | null {
   const failure = turnFailure(output) ?? codexError(output) ?? "";
-  if (failure.includes(loginRejectedFailure)) return loginRejectedRefusal;
+  if (loginRejectedFailures.some((text) => failure.includes(text))) return loginRejectedRefusal;
   // A ChatGPT account serves fewer models than the included catalog.
   if (failure.includes("model is not supported when using Codex with a ChatGPT account"))
     return `${model} is not available with the connected ChatGPT subscription. Choose another model for this automation.`;
@@ -306,17 +315,19 @@ export async function prepareCodexAutomationHarness(
   session: SandboxSession,
   subscription = false,
 ): Promise<string> {
+  const version = subscription ? subscriptionCliVersion : codexCliVersion;
   const installRoot = subscription ? subscriptionInstallRoot : codexInstallRoot;
   const executable = subscription ? subscriptionExecutable : codexExecutable;
-  const expectedVersion = `codex-cli ${codexCliVersion}`;
+  const prebuiltExecutable = subscription ? subscriptionExecutable : codexPrebuiltExecutable;
+  const expectedVersion = `codex-cli ${version}`;
   const command = [
     "set -eu",
     `unset ${modelBrokerTokenEnvironmentVariable}`,
-    `if [ -x ${shellQuote(subscriptionExecutable)} ] && [ "$(${shellQuote(subscriptionExecutable)} --version)" = ${shellQuote(expectedVersion)} ]; then echo ${shellQuote(prebuiltHarnessMarker)}; exit 0; fi`,
+    `if [ -x ${shellQuote(prebuiltExecutable)} ] && [ "$(${shellQuote(prebuiltExecutable)} --version)" = ${shellQuote(expectedVersion)} ]; then echo ${shellQuote(prebuiltHarnessMarker)}; exit 0; fi`,
     `mkdir -p ${shellQuote(installRoot)}`,
     `if [ -x ${shellQuote(executable)} ] && [ "$(${shellQuote(executable)} --version)" = ${shellQuote(expectedVersion)} ]; then exit 0; fi`,
     `node -e ${shellQuote(`if (Number(process.versions.node.split(".")[0]) < ${codexMinimumNodeMajorVersion}) process.exit(1)`)}`,
-    `npm install --prefix ${shellQuote(installRoot)} --ignore-scripts --no-audit --no-fund --no-package-lock --no-save ${shellQuote(`@openai/codex@${codexCliVersion}`)}`,
+    `npm install --prefix ${shellQuote(installRoot)} --ignore-scripts --no-audit --no-fund --no-package-lock --no-save ${shellQuote(`@openai/codex@${version}`)}`,
     `[ "$(${shellQuote(executable)} --version)" = ${shellQuote(expectedVersion)} ]`,
   ].join("\n");
   const output = await session.execCommand({
@@ -327,7 +338,7 @@ export async function prepareCodexAutomationHarness(
   if (!commandSucceeded(output)) {
     throw new Error("Unable to prepare the pinned Codex automation harness");
   }
-  return output.includes(prebuiltHarnessMarker) ? subscriptionExecutable : executable;
+  return output.includes(prebuiltHarnessMarker) ? prebuiltExecutable : executable;
 }
 
 export async function runCodexAutomation(

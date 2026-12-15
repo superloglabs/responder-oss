@@ -1,5 +1,5 @@
 import type { DaytonaSandboxSession } from "@openai/agents-extensions/sandbox/daytona";
-import { runOnlyRefreshToken } from "@responder/core/automations/chatgpt-subscription";
+import { runOnlyRefreshToken, subscriptionCliVersion } from "@responder/core/automations/chatgpt-subscription";
 import { describe, expect, it, vi } from "vitest";
 import {
   AutomationHarnessError,
@@ -90,6 +90,26 @@ describe("Codex automation harness", () => {
     );
     expect(buildCodexAutomationCommand(input, `/opt/responder/codex/${codexCliVersion}/node_modules/.bin/codex`))
       .toContain(`'/opt/responder/codex/${codexCliVersion}/node_modules/.bin/codex' 'exec'`);
+  });
+
+  it("prepares the subscription release for subscription runs and keeps broker runs on theirs", async () => {
+    const execCommand = vi.fn().mockResolvedValue(
+      "Chunk ID: install\nProcess exited with code 0\nOutput:\nresponder-harness=prebuilt\n",
+    );
+    const session = { execCommand } as unknown as DaytonaSandboxSession;
+
+    await expect(prepareCodexAutomationHarness(session, true)).resolves.toBe(
+      `/opt/responder/codex/${subscriptionCliVersion}/node_modules/.bin/codex`,
+    );
+    await expect(prepareCodexAutomationHarness(session)).resolves.toBe(
+      `/opt/responder/codex/${codexCliVersion}/node_modules/.bin/codex`,
+    );
+    const [subscriptionCommand, brokerCommand] = execCommand.mock.calls.map(([call]) => call.cmd as string);
+    expect(subscriptionCommand).toContain(`codex-cli ${subscriptionCliVersion}`);
+    expect(subscriptionCommand).toContain(`@openai/codex@${subscriptionCliVersion}`);
+    expect(brokerCommand).toContain(`codex-cli ${codexCliVersion}`);
+    expect(brokerCommand).toContain(`@openai/codex@${codexCliVersion}`);
+    expect(brokerCommand).not.toContain(`/opt/responder/codex/${subscriptionCliVersion}/`);
   });
 
   it("writes events to a file while it runs and prints them at the end", () => {
@@ -426,7 +446,13 @@ it("says so when the ChatGPT workspace behind the subscription is deactivated", 
   await expect(run).rejects.toBeInstanceOf(AutomationSubscriptionRefusalError);
 });
 
-it("asks for a refresh of the stored login when ChatGPT rejects its access token", async () => {
+it.each([
+  ["the access token is rejected", [JSON.stringify({ type: "error", message: "workspace routing discovery unauthorized (401)" })]],
+  ["the client cannot refresh the access token", [
+    JSON.stringify({ type: "error", message: "Your access token could not be refreshed. Please log out and sign in again." }),
+    JSON.stringify({ type: "turn.failed", error: { message: "Your access token could not be refreshed. Please log out and sign in again." } }),
+  ]],
+])("asks for a refresh of the stored login when %s", async (_case, events) => {
   const authJson = JSON.stringify({
     tokens: {
       id_token: "id-token",
@@ -435,7 +461,7 @@ it("asks for a refresh of the stored login when ChatGPT rejects its access token
       account_id: "account",
     },
   });
-  const rejection = JSON.stringify({ type: "error", message: "workspace routing discovery unauthorized (401)" });
+  const rejection = events.join("\n");
   const session = {
     execCommand: vi
       .fn()
