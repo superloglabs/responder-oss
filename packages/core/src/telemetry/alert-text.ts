@@ -149,7 +149,8 @@ export function alertFiringMessage(input: AlertMessageInput): { markdown: string
   };
 }
 
-function durationLabel(milliseconds: number): string {
+// "5 minutes" or "1 hour 30 minutes", for how long something lasted.
+export function durationLabel(milliseconds: number): string {
   const minutes = Math.max(1, Math.round(milliseconds / 60_000));
   if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"}`;
   const hours = Math.floor(minutes / 60);

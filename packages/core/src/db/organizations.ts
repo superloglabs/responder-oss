@@ -1,4 +1,4 @@
-import { and, asc, eq, gt } from "drizzle-orm";
+import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { invitation, member, organization, user } from "./auth-schema.js";
 import { getDatabase } from "./client.js";
 
@@ -87,4 +87,48 @@ export async function getOldestOrganizationOwner(
     .orderBy(member.createdAt)
     .limit(1);
   return owners[0]?.userId ?? null;
+}
+
+// Whether the invitation is pending, unexpired, and for this address.
+export async function isPendingInvitationFor(
+  invitationId: string,
+  email: string,
+  now = new Date(),
+): Promise<boolean> {
+  const rows = await getDatabase()
+    .select({ id: invitation.id })
+    .from(invitation)
+    .where(
+      and(
+        eq(invitation.id, invitationId),
+        eq(sql`lower(${invitation.email})`, email.trim().toLowerCase()),
+        eq(invitation.status, "pending"),
+        gt(invitation.expiresAt, now),
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
+}
+
+// Members plus invitations that can still be accepted, read in one
+// statement so an invitation being accepted is not counted twice or missed.
+// Plans are offered for this many people.
+export async function countWorkspacePeople(
+  organizationId: string,
+  now = new Date(),
+): Promise<number> {
+  const rows = await getDatabase()
+    .select({
+      count: sql<number>`(
+        (select count(*) from ${member} where ${eq(member.organizationId, organizationId)}) +
+        (select count(*) from ${invitation} where ${and(
+          eq(invitation.organizationId, organizationId),
+          eq(invitation.status, "pending"),
+          gt(invitation.expiresAt, now),
+        )})
+      )::int`,
+    })
+    .from(organization)
+    .where(eq(organization.id, organizationId));
+  return rows[0]?.count ?? 0;
 }

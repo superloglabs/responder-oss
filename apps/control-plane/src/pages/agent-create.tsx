@@ -58,6 +58,7 @@ import { AwsConnectionDialog } from "../components/aws-connection-dialog";
 import { GcpConnectionDialog } from "../components/gcp-connection-dialog";
 import { CustomMcpConnectionDialog } from "../components/custom-mcp-dialog";
 import { UpstashConnectionDialog } from "../components/upstash-connection-dialog";
+import { BraintrustConnectionDialog } from "../components/braintrust-connection-dialog";
 import { LangfuseConnectionDialog } from "../components/langfuse-connection-dialog";
 import { SupabaseConnectionDialog } from "../components/supabase-connection-dialog";
 import { RailwayConnectionDialog } from "../components/railway-connection-dialog";
@@ -105,6 +106,7 @@ const MULTI_ACCOUNT_CONTEXT_PROVIDERS = new Set<IntegrationSummary["id"]>([
   "gcp",
   "custom_mcp",
   "langfuse",
+  "braintrust",
   "supabase",
   "dash0",
   "posthog",
@@ -456,6 +458,7 @@ export function AgentCreatePage({ initialAgent }: { initialAgent?: AgentDetail }
   const axiomJustConnected = successfulConnectionReturn("axiom");
   const upstashJustConnected = successfulConnectionReturn("upstash");
   const langfuseJustConnected = successfulConnectionReturn("langfuse");
+  const braintrustJustConnected = successfulConnectionReturn("braintrust");
   const supabaseJustConnected = successfulConnectionReturn("supabase");
   const customMcpJustConnected = successfulConnectionReturn("custom_mcp");
   const clickStackJustConnected = successfulConnectionReturn("clickstack");
@@ -503,6 +506,7 @@ export function AgentCreatePage({ initialAgent }: { initialAgent?: AgentDetail }
   const [configuringCustomMcp, setConfiguringCustomMcp] = useState(false);
   const [connectingUpstash, setConnectingUpstash] = useState(false);
   const [connectingLangfuse, setConnectingLangfuse] = useState(false);
+  const [connectingBraintrust, setConnectingBraintrust] = useState(false);
   const supabaseSelectionState = currentProjectSelectionState("supabase");
   const [connectingRailway, setConnectingRailway] = useState(false);
   const [connectingSupabase, setConnectingSupabase] = useState(
@@ -810,6 +814,18 @@ export function AgentCreatePage({ initialAgent }: { initialAgent?: AgentDetail }
           loadedDraft.contextAccountIds.push(returnedIntegrationAccountId);
         }
         if (
+          braintrustJustConnected &&
+          returnedIntegrationAccountId &&
+          loadedOptions.accounts.some(
+            (account) =>
+              account.id === returnedIntegrationAccountId &&
+              account.provider === "braintrust",
+          ) &&
+          !loadedDraft.contextAccountIds.includes(returnedIntegrationAccountId)
+        ) {
+          loadedDraft.contextAccountIds.push(returnedIntegrationAccountId);
+        }
+        if (
           supabaseJustConnected &&
           returnedIntegrationAccountId &&
           loadedOptions.accounts.some(
@@ -928,6 +944,7 @@ export function AgentCreatePage({ initialAgent }: { initialAgent?: AgentDetail }
     isEditing,
     upstashJustConnected,
     langfuseJustConnected,
+    braintrustJustConnected,
     supabaseJustConnected,
     linearJustConnected,
     returnedIntegrationAccountId,
@@ -1007,6 +1024,10 @@ export function AgentCreatePage({ initialAgent }: { initialAgent?: AgentDetail }
   );
   const langfuseAccounts = useMemo(
     () => accountsFor(options, "langfuse"),
+    [options],
+  );
+  const braintrustAccounts = useMemo(
+    () => accountsFor(options, "braintrust"),
     [options],
   );
   const supabaseAccounts = useMemo(
@@ -1249,6 +1270,7 @@ export function AgentCreatePage({ initialAgent }: { initialAgent?: AgentDetail }
       provider === "clickstack" ||
       provider === "upstash" ||
       provider === "langfuse" ||
+      provider === "braintrust" ||
       provider === "supabase" ||
       provider === "railway"
     ) {
@@ -1260,6 +1282,7 @@ export function AgentCreatePage({ initialAgent }: { initialAgent?: AgentDetail }
       else if (provider === "clickstack") setConnectingClickStack(true);
       else if (provider === "grafana") setConnectingGrafana(true);
       else if (provider === "langfuse") setConnectingLangfuse(true);
+      else if (provider === "braintrust") setConnectingBraintrust(true);
       else if (provider === "supabase") setConnectingSupabase(true);
       else if (provider === "railway") setConnectingRailway(true);
       else setConnectingUpstash(true);
@@ -1616,6 +1639,9 @@ export function AgentCreatePage({ initialAgent }: { initialAgent?: AgentDetail }
     langfuseAccounts.filter((account) =>
       draft.contextAccountIds.includes(account.id),
     ).length +
+    braintrustAccounts.filter((account) =>
+      draft.contextAccountIds.includes(account.id),
+    ).length +
     supabaseAccounts.filter((account) =>
       draft.contextAccountIds.includes(account.id),
     ).length +
@@ -1687,6 +1713,12 @@ export function AgentCreatePage({ initialAgent }: { initialAgent?: AgentDetail }
         connectUrl={integrationFor("langfuse")?.connectUrl ?? ""}
         onCancel={() => setConnectingLangfuse(false)}
         open={connectingLangfuse}
+        returnTo={returnTo}
+      />
+      <BraintrustConnectionDialog
+        connectUrl={integrationFor("braintrust")?.connectUrl ?? ""}
+        onCancel={() => setConnectingBraintrust(false)}
+        open={connectingBraintrust}
         returnTo={returnTo}
       />
       <SupabaseConnectionDialog
@@ -2627,6 +2659,27 @@ export function AgentCreatePage({ initialAgent }: { initialAgent?: AgentDetail }
                         key={account.id}
                         label={account.displayName}
                         provider="langfuse"
+                      />
+                    );
+                  })}
+
+                  {braintrustAccounts.map((account) => {
+                    const connected = draft.contextAccountIds.includes(account.id);
+                    return (
+                      <ContextRow
+                        action={
+                          <ContextIntegrationControls
+                            showConfigureLabel
+                            enabled={connected}
+                            label={account.displayName}
+                            onConfigure={() => setConnectionSettingsOpen(account)}
+                            onToggle={() => toggleContextAccount(account.id)}
+                          />
+                        }
+                        detail="LLM logs, traces, scores, and experiments"
+                        key={account.id}
+                        label={account.displayName}
+                        provider="braintrust"
                       />
                     );
                   })}

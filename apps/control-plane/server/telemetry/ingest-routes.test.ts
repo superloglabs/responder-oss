@@ -1,5 +1,6 @@
 import { gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
+import { compileLogMasking } from "../../../../packages/core/src/telemetry/log-masking.js";
 import { createIngestRoutes, type IngestRouteDependencies } from "./ingest-routes.js";
 
 const token = `sl_ingest_${"a".repeat(43)}`;
@@ -10,6 +11,7 @@ function routes(overrides: Partial<IngestRouteDependencies> = {}) {
   const dependencies: IngestRouteDependencies = {
     collectorUrl: () => "http://collector.telemetry.internal:4318",
     findKey: vi.fn(async () => ({ keyId: "key-1", lastUsedAt: null, organizationId })),
+    logMasking: async () => null,
     forward: vi.fn(async () => new Response("{}", { headers: { "content-type": "application/json" }, status: 200 })),
     now: () => now,
     recordUse: vi.fn(async () => undefined),
@@ -128,6 +130,20 @@ describe("Vercel log drain ingest", () => {
     expect((await app.request("/vercel/logs", { body: "[]", headers: { "x-api-key": token }, method: "POST" })).status).toBe(401);
     const valid = routes();
     expect((await valid.app.request("/vercel/logs", { body: "{", headers: { "x-api-key": token }, method: "POST" })).status).toBe(400);
+    expect(dependencies.forward).not.toHaveBeenCalled();
+  });
+
+  it("refuses a body that decompresses past 16 MiB", async () => {
+    const { app, dependencies } = routes();
+    const record = JSON.stringify({ message: "x".repeat(17 * 1024 * 1024), projectName: "shop", timestamp: 1 });
+
+    const response = await app.request("/vercel/logs", {
+      body: gzipSync(record),
+      headers: { "content-encoding": "gzip", "content-type": "application/x-ndjson", "x-api-key": token },
+      method: "POST",
+    });
+
+    expect(response.status).toBe(400);
     expect(dependencies.forward).not.toHaveBeenCalled();
   });
 });
@@ -262,6 +278,20 @@ describe("CloudWatch Logs subscriptions through Superlog's Firehose stream", () 
     expect(second.resourceLogs[0].resource.attributes).toContainEqual({ key: "cloud.region", value: { stringValue: "us-east-1" } });
   });
 
+  it("sends the other workspaces' logs and asks for a retry when one workspace is at its limit", async () => {
+    const inFlight = { tryAcquire: vi.fn((id: string) => (id === organizationId ? null : () => undefined)) };
+    const { app, dependencies } = subscriptionRoutes({ inFlight });
+
+    const response = await deliver(app, [
+      { data: message() },
+      { data: message({ owner: "222233334444", subscriptionFilters: ["superlog-us-east-1"] }) },
+    ]);
+
+    expect(response.status).toBe(503);
+    const calls = vi.mocked(dependencies.forward).mock.calls;
+    expect(calls.map(([, init]) => (init!.headers as Headers).get("x-superlog-project-id"))).toEqual([otherOrganizationId]);
+  });
+
   it("drops accounts and regions without a subscription, and policies that are not Superlog's", async () => {
     const { app, dependencies } = subscriptionRoutes();
     const response = await deliver(app, [
@@ -303,5 +333,233 @@ describe("CloudWatch Logs subscriptions through Superlog's Firehose stream", () 
 
     const off = routes({ cloudWatchLogsToken: () => null });
     expect((await deliver(off.app, [{ data: message() }])).status).toBe(404);
+  });
+});
+
+describe("ingest requests in flight per workspace", () => {
+  it("refuses a workspace's request past its limit and frees the slot when done", async () => {
+    let held = 0;
+    const inFlight = {
+      tryAcquire: vi.fn(() => {
+        if (held >= 1) return null;
+        held += 1;
+        return () => { held -= 1; };
+      }),
+    };
+    let finish!: () => void;
+    const forward = vi.fn(() => new Promise<Response>((resolve) => {
+      finish = () => resolve(new Response("{}", { status: 200 }));
+    }));
+    const { app } = routes({ forward, inFlight });
+
+    const first = send(app, "/v1/logs");
+    await vi.waitFor(() => expect(forward).toHaveBeenCalledTimes(1));
+    const refused = await send(app, "/v1/logs");
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get("retry-after")).toBe("1");
+    const firehoseRefused = await app.request("/aws/firehose/logs", {
+      body: JSON.stringify({ records: [], requestId: "r" }),
+      headers: { "content-type": "application/json", "x-amz-firehose-access-key": token },
+      method: "POST",
+    });
+    expect(firehoseRefused.status).toBe(503);
+
+    finish();
+    expect((await first).status).toBe(200);
+    expect(held).toBe(0);
+  });
+});
+
+describe("ingest key lookups", () => {
+  it("shares one lookup among requests that miss the cache together", async () => {
+    let finish!: (value: { keyId: string; lastUsedAt: null; organizationId: string }) => void;
+    const findKey = vi.fn(() => new Promise<{ keyId: string; lastUsedAt: null; organizationId: string }>((resolve) => { finish = resolve; }));
+    const { app } = routes({ findKey });
+
+    const requests = Array.from({ length: 5 }, () => send(app, "/v1/logs"));
+    await vi.waitFor(() => expect(findKey).toHaveBeenCalled());
+    finish({ keyId: "key-1", lastUsedAt: null, organizationId });
+
+    expect((await Promise.all(requests)).map((response) => response.status)).toEqual([200, 200, 200, 200, 200]);
+    expect(findKey).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ingest for a workspace billed per GB", () => {
+  function billing(overrides: { allowed?: boolean; metered?: boolean } = {}) {
+    return {
+      allowed: vi.fn(async () => overrides.allowed ?? true),
+      metered: vi.fn(async () => overrides.metered ?? true),
+      record: vi.fn(),
+    };
+  }
+
+  it("counts the uncompressed bytes of telemetry the collector accepts", async () => {
+    const meter = billing();
+    const { app } = routes({ billing: meter });
+    const payload = new Uint8Array(1_000).fill(7);
+
+    const response = await app.request("/v1/logs", {
+      body: gzipSync(payload),
+      headers: { authorization: `Bearer ${token}`, "content-encoding": "gzip", "content-type": "application/x-protobuf" },
+      method: "POST",
+    });
+
+    expect(response.status).toBe(200);
+    expect(meter.record).toHaveBeenCalledWith(organizationId, "logs", 1_000);
+
+    await app.request("/v1/traces", {
+      body: payload,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/x-protobuf" },
+      method: "POST",
+    });
+    expect(meter.record).toHaveBeenLastCalledWith(organizationId, "traces", 1_000);
+  });
+
+  it("counts nothing the collector refused, or for a workspace that is not metered", async () => {
+    const refused = billing();
+    const rejected = routes({ billing: refused, forward: vi.fn(async () => new Response("bad", { status: 400 })) });
+    expect((await send(rejected.app, "/v1/logs")).status).toBe(400);
+    expect(refused.record).not.toHaveBeenCalled();
+
+    const free = billing({ metered: false });
+    expect((await send(routes({ billing: free }).app, "/v1/logs")).status).toBe(200);
+    expect(free.record).not.toHaveBeenCalled();
+  });
+
+  it("refuses telemetry with 402 until the trial starts, pointing to the trial page", async () => {
+    const meter = billing({ allowed: false });
+    const { app, dependencies } = routes({ billing: meter });
+
+    const response = await send(app, "/v1/logs");
+
+    expect(response.status).toBe(402);
+    expect(await response.json()).toMatchObject({
+      code: "telemetry_trial_required",
+      error: expect.stringContaining("/telemetry/trial"),
+    });
+    const drain = await app.request("/vercel/logs", { body: "[]", headers: { "x-api-key": token }, method: "POST" });
+    expect(drain.status).toBe(402);
+    expect(dependencies.forward).not.toHaveBeenCalled();
+    expect(meter.record).not.toHaveBeenCalled();
+  });
+
+  it("counts a gzip body that decompresses past 16 MiB", async () => {
+    const meter = billing();
+    const { app } = routes({ billing: meter });
+    const size = 17 * 1024 * 1024;
+
+    const response = await app.request("/v1/logs", {
+      body: gzipSync(new Uint8Array(size)),
+      headers: { authorization: `Bearer ${token}`, "content-encoding": "gzip", "content-type": "application/x-protobuf" },
+      method: "POST",
+    });
+
+    expect(response.status).toBe(200);
+    expect(meter.record).toHaveBeenCalledWith(organizationId, "logs", size);
+  });
+
+  it("lets telemetry through when the billing check fails", async () => {
+    const meter = { ...billing(), allowed: vi.fn(async () => { throw new Error("database down"); }) };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { app, dependencies } = routes({ billing: meter });
+
+    expect((await send(app, "/v1/logs")).status).toBe(200);
+    const drain = await app.request("/vercel/logs", { body: "[]", headers: { "x-api-key": token }, method: "POST" });
+    expect(drain.status).toBe(200);
+    expect(dependencies.forward).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("telemetry_billing_check_failed"));
+    warn.mockRestore();
+  });
+
+  it("counts the converted OTLP of a Vercel drain", async () => {
+    const meter = billing();
+    const { app, dependencies } = routes({ billing: meter });
+
+    await app.request("/vercel/logs", {
+      body: JSON.stringify([{ message: "hello", projectName: "shop", timestamp: 1 }]),
+      headers: { "content-type": "application/json", "x-api-key": token },
+      method: "POST",
+    });
+
+    const [, init] = vi.mocked(dependencies.forward).mock.calls[0]!;
+    expect(meter.record).toHaveBeenCalledWith(organizationId, "logs", Buffer.byteLength(init!.body as string));
+  });
+});
+
+describe("log masking at ingest", () => {
+  const masker = compileLogMasking({ detectors: ["email"], rules: [] });
+  const logs = { resourceLogs: [{ scopeLogs: [{ logRecords: [{ body: { stringValue: "signup jane@example.com" } }] }] }] };
+
+  it("masks a workspace's gzip logs and forwards them uncompressed", async () => {
+    const { app, dependencies } = routes({ logMasking: async () => masker });
+    const response = await app.request("/v1/logs", {
+      body: gzipSync(JSON.stringify(logs)),
+      headers: { authorization: `Bearer ${token}`, "content-encoding": "gzip", "content-type": "application/json" },
+      method: "POST",
+    });
+    expect(response.status).toBe(200);
+    const [, init] = vi.mocked(dependencies.forward).mock.calls[0]!;
+    expect((init!.headers as Headers).get("content-encoding")).toBeNull();
+    expect(JSON.parse(init!.body as string)).toEqual({
+      resourceLogs: [{ scopeLogs: [{ logRecords: [{ body: { stringValue: "signup [EMAIL]" } }] }] }],
+    });
+  });
+
+  it("masks logs converted from Vercel drains", async () => {
+    const { app, dependencies } = routes({ logMasking: async () => masker });
+    await app.request("/vercel/logs", {
+      body: JSON.stringify([{ id: "1", message: "to bob@example.com", source: "lambda", timestamp: 1_700_000_000_000 }]),
+      headers: { "content-type": "application/json", "x-api-key": token },
+      method: "POST",
+    });
+    const [, init] = vi.mocked(dependencies.forward).mock.calls[0]!;
+    expect(init!.body as string).toContain("to [EMAIL]");
+    expect(init!.body as string).not.toContain("bob@example.com");
+  });
+
+  it("refuses logs it cannot mask, and asks for a retry when the rules cannot be read", async () => {
+    const masked = routes({ logMasking: async () => masker });
+    expect((await send(masked.app, "/v1/logs")).status).toBe(400);
+    expect(masked.dependencies.forward).not.toHaveBeenCalled();
+
+    const unreadable = routes({ logMasking: async () => { throw new Error("db down"); } });
+    expect((await send(unreadable.app, "/v1/logs")).status).toBe(503);
+    expect(unreadable.dependencies.forward).not.toHaveBeenCalled();
+  });
+
+  it("leaves traces and metrics alone", async () => {
+    const lookup = vi.fn(async () => masker);
+    const { app, dependencies } = routes({ logMasking: lookup });
+    expect((await send(app, "/v1/traces")).status).toBe(200);
+    expect((await send(app, "/v1/metrics")).status).toBe(200);
+    expect(lookup).not.toHaveBeenCalled();
+    for (const [, init] of vi.mocked(dependencies.forward).mock.calls) {
+      expect((init!.headers as Headers).get("content-encoding")).toBe("gzip");
+    }
+  });
+
+  it("answers 413 for logs too large to mask, compressed or not", async () => {
+    const { app, dependencies } = routes({ logMasking: async () => masker });
+    const large = Buffer.alloc(20 * 1024 * 1024, 0x20);
+    for (const [body, encoding] of [[gzipSync(large), { "content-encoding": "gzip" }], [large, {}]] as const) {
+      const response = await app.request("/v1/logs", {
+        body,
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...encoding },
+        method: "POST",
+      });
+      expect(response.status).toBe(413);
+    }
+    expect(dependencies.forward).not.toHaveBeenCalled();
+  });
+
+  it("passes a rejected Vercel drain batch through instead of asking for a retry", async () => {
+    const { app } = routes({ forward: vi.fn(async () => Response.json({ error: "bad logs" }, { status: 400 })) });
+    const response = await app.request("/vercel/logs", {
+      body: JSON.stringify([{ message: "hello", projectName: "shop", timestamp: 1 }]),
+      headers: { "content-type": "application/json", "x-api-key": token },
+      method: "POST",
+    });
+    expect(response.status).toBe(400);
   });
 });

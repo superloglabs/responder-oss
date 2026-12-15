@@ -105,13 +105,14 @@ describe("SNS signatures", () => {
 
   beforeEach(() => loadSigningKey.mockClear());
 
-  it("verifies SHA256 and SHA1 signatures", async () => {
+  it("verifies SHA256 signatures and refuses SHA1 signatures", async () => {
     await expect(
       verifySnsMessageSignature(signed(notification, "2"), loadSigningKey),
     ).resolves.toBe(true);
     await expect(
       verifySnsMessageSignature(signed(notification, "1"), loadSigningKey),
-    ).resolves.toBe(true);
+    ).resolves.toBe(false);
+    expect(loadSigningKey).toHaveBeenCalledTimes(1);
   });
 
   it("signs a notification's subject only when it has one", async () => {

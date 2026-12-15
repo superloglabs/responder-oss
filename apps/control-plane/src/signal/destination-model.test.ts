@@ -3,17 +3,20 @@ import { destinationBlocker, discordProblemText, initialDestination, slackSignIn
 import { discordWebhookUrlProblem } from "./model";
 
 const slack = { integrationAccountId: "a", channelId: "C1" };
-const none = { slack: null, discord: { connected: false } };
+const none = { slack: null, discord: { connected: false }, email: false };
 
 describe("findings destination", () => {
   it("starts on the destination the workspace already has", () => {
     expect(initialDestination(none)).toBeNull();
-    expect(initialDestination({ slack, discord: { connected: false } })).toBe("slack");
-    expect(initialDestination({ slack: null, discord: { connected: true } })).toBe("discord");
+    expect(initialDestination({ ...none, slack })).toBe("slack");
+    expect(initialDestination({ ...none, discord: { connected: true } })).toBe("discord");
+    expect(initialDestination({ ...none, email: true })).toBe("email");
   });
 
   it("says why setup cannot continue yet", () => {
-    expect(destinationBlocker(null, none, false)).toBe("Choose Slack or Discord to continue.");
+    expect(destinationBlocker(null, none, false)).toBe("Choose Slack, Discord, or email to continue.");
+    // Email needs nothing connected.
+    expect(destinationBlocker("email", none, false)).toBeNull();
     expect(destinationBlocker("slack", none, false)).toBe("Connect Slack to continue.");
     expect(destinationBlocker("slack", none, true)).toBe("Choose a findings channel to continue.");
     expect(destinationBlocker("slack", { slack, discord: { connected: false } }, true)).toBeNull();

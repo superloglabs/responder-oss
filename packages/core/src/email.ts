@@ -13,6 +13,7 @@ type EmailDelivery = (
 ) => Promise<CreateEmailResponse>;
 
 export interface EmailMessage {
+  headers?: Record<string, string>;
   html: string;
   idempotencyKey: string;
   subject: string;
@@ -56,6 +57,7 @@ export async function sendEmail(
   const { error } = await deliver(
     {
       from: environment.RESPONDER_FROM_EMAIL?.trim() || defaultFrom,
+      ...(message.headers ? { headers: message.headers } : {}),
       html: message.html,
       replyTo: environment.RESPONDER_REPLY_TO_EMAIL?.trim() || undefined,
       subject: message.subject,

@@ -13,6 +13,9 @@ import {
   type DueTelemetryAlert,
   type OpenTelemetryAlertEpisode,
 } from "@responder/core/db/telemetry-alerts";
+import { getDatabase } from "@responder/core/db/client";
+import { enqueueNotificationEmail, getEmailNotificationSettings } from "@responder/core/db/notification-emails";
+import { alertFiringEmail, alertRecoveredEmail } from "@responder/core/notification-emails";
 import { responderAlertUrl } from "@responder/core/responder-urls";
 import { alertValues } from "@responder/core/telemetry/alert-values";
 import {
@@ -39,12 +42,17 @@ export interface TelemetryAlertDependencies {
   claim: typeof claimDueTelemetryAlerts;
   client: () => TelemetryClient | null;
   continueEpisode: typeof continueTelemetryAlertEpisode;
+  // Whether the workspace emails its members about alerts. Read once per
+  // check, so open episodes of a workspace without the emails cost nothing.
+  emailsOn?: (organizationId: string) => Promise<boolean>;
   markRecoveryNotified: typeof markTelemetryAlertRecoveryNotified;
   now: () => Date;
   openEpisode: typeof openTelemetryAlertEpisode;
   openEpisodes: typeof openTelemetryAlertEpisodes;
   origin: string | null;
   post: typeof postAutomationNotification;
+  // Queues an email to the workspace's members, when it has them on.
+  queueEmail?: (input: Parameters<typeof enqueueNotificationEmail>[1]) => Promise<boolean>;
   recordCheck: typeof recordTelemetryAlertCheck;
   renderChart: typeof renderAlertChart;
   resolveEpisode: typeof resolveTelemetryAlertEpisode;
@@ -60,12 +68,14 @@ export const defaultTelemetryAlertDependencies: TelemetryAlertDependencies = {
   claim: claimDueTelemetryAlerts,
   client: getTelemetryClient,
   continueEpisode: continueTelemetryAlertEpisode,
+  emailsOn: async (organizationId) => (await getEmailNotificationSettings(organizationId)).alerts,
   markRecoveryNotified: markTelemetryAlertRecoveryNotified,
   now: () => new Date(),
   openEpisode: openTelemetryAlertEpisode,
   openEpisodes: openTelemetryAlertEpisodes,
   origin: process.env.RESPONDER_APP_URL ?? process.env.BETTER_AUTH_URL ?? null,
   post: postAutomationNotification,
+  queueEmail: (input) => enqueueNotificationEmail(getDatabase(), input),
   recordCheck: recordTelemetryAlertCheck,
   renderChart: renderAlertChart,
   resolveEpisode: resolveTelemetryAlertEpisode,
@@ -150,6 +160,32 @@ export async function checkTelemetryAlert(
     }
   }
 
+  // Emails don't depend on Slack. A failure to queue one is logged and
+  // doesn't stop the check.
+  let emailsOn: Promise<boolean> | null = null;
+  async function queueEmail(
+    episode: Pick<OpenTelemetryAlertEpisode, "groupKey" | "id" | "startedAt">,
+    value: number,
+    recovered: { endedAt: Date } | null,
+  ) {
+    if (!dependencies.queueEmail) return;
+    emailsOn ??= dependencies.emailsOn ? dependencies.emailsOn(alert.organizationId) : Promise.resolve(true);
+    if (!(await emailsOn.catch(() => true))) return;
+    const content = recovered
+      ? alertRecoveredEmail({ ...message(episode.groupKey, value), firingForMs: recovered.endedAt.getTime() - episode.startedAt.getTime() })
+      : alertFiringEmail(message(episode.groupKey, value));
+    await dependencies.queueEmail({
+      category: "alerts",
+      content,
+      eventKey: `telemetry-alert-episode:${episode.id}:${recovered ? "recovered" : "firing"}`,
+      opensThread: !recovered,
+      organizationId: alert.organizationId,
+      threadKey: `telemetry-alert-episode:${episode.id}`,
+    }).catch((error: unknown) => {
+      console.warn(JSON.stringify({ alertId: alert.id, error: errorText(error), event: "telemetry_alert_email_failed" }));
+    });
+  }
+
   async function announceRecovery(
     episode: OpenTelemetryAlertEpisode & { endedAt: Date },
     value: number,
@@ -201,12 +237,15 @@ export async function checkTelemetryAlert(
               alertId: alert.id, episodeId: opened.id, group: opened.groupKey, name: alert.name,
               state: "firing", value: evaluation.value,
             });
+            await queueEmail(opened, evaluation.value, null);
           }
           await announce(opened, evaluation.value);
         }
       } else if (transition === "continued" && episode) {
         await dependencies.continueEpisode(episode, alert.comparator, evaluation.value);
-        // An announcement that failed before is retried.
+        // An announcement that failed before is retried. Queueing the email
+        // again does nothing once it is queued.
+        if (!alert.notificationsPaused && !episode.notificationsPaused) await queueEmail(episode, evaluation.value, null);
         await announce(episode, evaluation.value);
       } else if (transition === "recovered" && episode) {
         if (await dependencies.resolveEpisode(episode.id, evaluation.value)) {
@@ -217,6 +256,8 @@ export async function checkTelemetryAlert(
               state: "resolved", value: evaluation.value,
             });
           }
+          // Queued only if the firing email was, and not while paused.
+          if (!alert.notificationsPaused) await queueEmail(episode, evaluation.value, { endedAt: now });
           await announceRecovery({ ...episode, endedAt: now }, evaluation.value);
         }
       }

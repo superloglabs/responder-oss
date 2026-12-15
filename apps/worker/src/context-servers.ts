@@ -9,6 +9,7 @@ import {
   getRuntimeGcpConnections,
   getRuntimeGrafanaConnections,
   getRuntimeHoneycombConnections,
+  getRuntimeBraintrustConnections,
   getRuntimeLangfuseConnections,
   getRuntimeLinearConnection,
   getRuntimePostHogConnections,
@@ -24,7 +25,7 @@ import { isObservationTool } from "@responder/core/integrations/mcp-observation"
 import { supabaseMcpUrl } from "@responder/core/integrations/supabase";
 import { createAwsMcpServer } from "./aws.js";
 import { createAwsInspectionTools } from "./aws-inspection-tools.js";
-import { createAxiomMcpServer } from "./axiom.js";
+import { createAxiomMcpServer, isAxiomObservationTool } from "./axiom.js";
 import { createClickStackMcpServer } from "./clickstack.js";
 import { createCloudflareMcpServer } from "./cloudflare.js";
 import { createLinearMcpServer } from "./custom-mcp.js";
@@ -33,6 +34,7 @@ import { createDatadogMcpServer } from "./datadog.js";
 import { createGcpMcpServers } from "./gcp.js";
 import { createGrafanaMcpServer } from "./grafana.js";
 import { createHoneycombMcpServer } from "./honeycomb.js";
+import { createBraintrustMcpServer, isBraintrustContextTool } from "./braintrust.js";
 import { createLangfuseMcpServer } from "./langfuse.js";
 import { createPostHogMcpServer } from "./posthog.js";
 import { createRailwayTools } from "./railway.js";
@@ -179,6 +181,7 @@ export async function openWorkspaceContext(input: {
   const [
     aws, gcp, axiom, datadog, dash0, postHog, grafana, cloudflare, railway,
     sentry, clickStack, linear, vercel, upstash, langfuse, supabase, honeycomb,
+    braintrust,
   ] = await Promise.all([
     load("aws", getRuntimeAwsConnections(scope), []),
     load("gcp", getRuntimeGcpConnections(scope), []),
@@ -197,10 +200,12 @@ export async function openWorkspaceContext(input: {
     load("langfuse", getRuntimeLangfuseConnections(scope), []),
     load("supabase", getRuntimeSupabaseConnections(scope, options), []),
     load("honeycomb", getRuntimeHoneycombConnections(scope), []),
+    load("braintrust", getRuntimeBraintrustConnections(scope), []),
   ]);
   const secrets = connectionSecrets([
     ...aws, axiom, datadog, ...dash0, ...postHog, ...grafana, ...cloudflare, ...railway,
     sentry, clickStack, linear, ...vercel, upstash, ...langfuse, ...supabase, ...honeycomb,
+    ...braintrust,
   ]);
   const describeError = (error: unknown) =>
     redactSecrets(error instanceof Error ? error.message : String(error), secrets).slice(0, 1_000);
@@ -208,7 +213,6 @@ export async function openWorkspaceContext(input: {
   const awsServers = await Promise.all(aws.map((connection) => createAwsMcpServer(connection, environment)));
   const servers: MCPServer[] = [
     ...gcp.flatMap((connection) => createGcpMcpServers(connection, environment)),
-    ...(axiom ? [createAxiomMcpServer(axiom, { readOnly: true })] : []),
     ...(datadog ? [createDatadogMcpServer({ ...datadog, mcpUrl: datadogObservationUrl(datadog.mcpUrl) })] : []),
     ...dash0.map(createDash0McpServer),
     ...postHog.map(createPostHogMcpServer),
@@ -231,6 +235,12 @@ export async function openWorkspaceContext(input: {
     // AWS marks its script runner as able to write. It stays, because the
     // role session it runs in allows only read-only actions.
     ...awsServers.map((server) => new ObservationMcpServer(server, describeError, isAwsSessionLimitedMcpTool)),
+    // Axiom marks its query tools as able to write, because they can save a
+    // result. They stay, because the read-only server never saves.
+    ...(axiom ? [new ObservationMcpServer(createAxiomMcpServer(axiom, { readOnly: true }), describeError, isAxiomObservationTool)] : []),
+    // Braintrust's tools are a reviewed allowlist of reads; some, such as
+    // resolve_object, have names the write check would leave out.
+    ...braintrust.map((connection) => new ObservationMcpServer(createBraintrustMcpServer(connection), describeError, isBraintrustContextTool)),
     ...servers.map((server) => new ObservationMcpServer(server, describeError)),
   ];
   await Promise.all(observed.map((server) => server.connect()));

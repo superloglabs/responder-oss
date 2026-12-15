@@ -16,6 +16,7 @@ const DIRECT_CONTEXT_PROVIDERS = new Set<
   "clickstack",
   "upstash",
   "langfuse",
+  "braintrust",
   "supabase",
   "custom_mcp",
   "linear",

@@ -1,43 +1,41 @@
 import "./replace-blocked-storage";
 import "@fontsource-variable/inter";
-import * as Sentry from "@sentry/react";
 import { StrictMode } from "react";
 import { createRoot, hydrateRoot } from "react-dom/client";
-import { reactErrorHandler } from "@superlog/react";
 import { BrowserRouter } from "react-router-dom";
 import { Application } from "./application";
-import { initializeBrowserMonitoring, initializeBrowserTelemetry } from "./browser-monitoring";
 import { ApplicationError } from "./components/application-error";
+import { ReportingErrorBoundary } from "./components/reporting-error-boundary";
+import { setConsentLandingSearch } from "./consent-preferences";
+import { monitoring, startMonitoring } from "./monitoring";
 import "./styles.css";
 import "./design-system/design-system.css";
 import "./design-system/design-library.css";
-import "@c15t/react/styles.css";
 
-initializeBrowserMonitoring();
-initializeBrowserTelemetry();
+void startMonitoring();
 // Ad click ids arrive in the landing URL; they are stored only after consent.
-const landingSearch = window.location.search;
+setConsentLandingSearch(window.location.search);
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Root element is missing");
 
 const application = (
   <StrictMode>
-    <Sentry.ErrorBoundary
-      fallback={({ eventId }) => <ApplicationError eventId={eventId} />}
-    >
+    <ReportingErrorBoundary fallback={(eventId) => <ApplicationError eventId={eventId} />}>
       <BrowserRouter>
-        <Application landingSearch={landingSearch} />
+        <Application />
       </BrowserRouter>
-    </Sentry.ErrorBoundary>
+    </ReportingErrorBoundary>
   </StrictMode>
 );
 
 // Errors React recovers from, such as hydration mismatches, and errors the
 // boundary catches go to browser telemetry once it starts.
 const rootOptions = {
-  onCaughtError: reactErrorHandler(),
-  onRecoverableError: reactErrorHandler(),
+  onCaughtError: (error: unknown, info: { componentStack?: string }) =>
+    monitoring.reportReactError("caught", error, info),
+  onRecoverableError: (error: unknown, info: { componentStack?: string }) =>
+    monitoring.reportReactError("recoverable", error, info),
 };
 
 if (root.hasChildNodes()) {

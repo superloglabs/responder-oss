@@ -24,10 +24,10 @@ const headings: Record<Step, string> = {
   plan: "Choose your plan",
 };
 const descriptions: Record<Step, string> = {
-  telemetry: "Signal investigates your telemetry and sends issues with real impact to Slack or Discord.",
+  telemetry: "Signal investigates your telemetry and sends issues with real impact to Slack, Discord, or email.",
   code: "Connect GitHub to choose the repositories Signal can read.",
   repositories: "Signal reads these repositories to find the cause of a problem. It never changes them.",
-  slack: "Pick one. You can add the other later in Setup › Notifications.",
+  slack: "Pick one. You can add more later in Setup › Notifications.",
   context: "Signal skips problems already tracked in tickets, alerts, or Slack.",
   plan: "Start a monthly subscription to receive investigated findings.",
 };
@@ -72,6 +72,9 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
   const otel = useOtelServices(step === "telemetry" || page === "otel" ? `${step}/${page}` : null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  // A Discord webhook being checked could be saved after another choice,
+  // so Continue waits for it.
+  const [discordBusy, setDiscordBusy] = useState(false);
   // Where findings go. A failed Slack sign-in comes back to Slack.
   const [destination, setDestination] = useState<FindingsDestination | null>(() =>
     searchParams.get("status") === "error" && searchParams.get("integration") === "slack" ? "slack" : initialDestination(settings));
@@ -84,6 +87,8 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
   const actions = sourceActions({ integrations, otelServices: otel.count, listPath: returnTo, navigate });
   const index = steps.indexOf(step);
   const go = (target: Step) => navigate(`/signal/setup/${target}`);
+  // Skipping GitHub skips choosing repositories too, so Back skips it.
+  const previous = step === "slack" && !actions.connected("github") ? "code" : steps[index - 1];
 
   async function save(next: SignalSettings, then?: Step | "findings") {
     setSaving(true);
@@ -100,21 +105,30 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
     }
   }
 
-  // Findings go to the one destination chosen: choosing Slack removes a
-  // Discord webhook saved earlier in this step, and choosing Discord drops
-  // the Slack channel.
+  // Findings go to the one destination chosen: choosing Slack or email
+  // removes a Discord webhook saved earlier in this step, and choosing
+  // Discord or email drops the Slack channel. The choice is saved before
+  // Discord is removed, so the workspace always has somewhere to post.
   async function continueFromDestination() {
-    if (destination === "slack" && draft.discord.connected) {
-      setSaving(true);
-      try {
-        setSettings(await saveDiscordWebhook(null), true);
-      } catch (failure) {
-        setError(failure instanceof Error ? failure.message : "Could not remove the Discord webhook.");
-        setSaving(false);
-        return;
+    setSaving(true);
+    setError("");
+    try {
+      let saved = await saveSignalSettings({
+        ...draft,
+        slack: destination === "slack" ? draft.slack : null,
+        email: destination === "email",
+      });
+      setSettings(saved, true);
+      if (destination !== "discord" && saved.discord.connected) {
+        saved = await saveDiscordWebhook(null);
+        setSettings(saved, true);
       }
+      go("context");
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not save.");
+    } finally {
+      setSaving(false);
     }
-    await save({ ...draft, slack: destination === "slack" ? draft.slack : null, discord: { connected: destination === "discord" } }, "context");
   }
 
   // A provider's own site sends people back here with the outcome.
@@ -147,6 +161,7 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
     {step === "slack" && <FindingsDestinationPicker choice={destination} onChoose={setDestination}
       actions={actions} options={options} onOptions={setOptions} draft={draft} onDraft={setDraft}
       slackFailure={failedProvider === "slack" ? slackSignInProblem(searchParams.get("reason")) : null}
+      onDiscordBusy={setDiscordBusy}
       // Saved at once, since Signal checks the URL with a post. Choices made
       // while it was checking are kept: they are read from the latest edit.
       onDiscordSaved={(saved) => {
@@ -177,7 +192,7 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
       onTurnOff={() => save({ ...draft, enabled: false })} />}
 
     {step !== "plan" && <footer className={`signalSetupActions${step === "code" ? " signalSetupActions--inline" : ""}`}>
-      {index > 0 ? <Button onClick={() => go(steps[index - 1]!)}>Back</Button> : <span />}
+      {previous ? <Button onClick={() => go(previous)}>Back</Button> : <span />}
       {step === "code" && !actions.connected("github")
         // Without GitHub, Signal explains problems from telemetry alone.
         ? <div className="signalSetupChoice">
@@ -187,7 +202,7 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
         : step === "repositories" ? <Button variant={draft.repositoryIds.length ? "primary" : "secondary"} disabled={saving} onClick={() => void save(draft, "slack")}>
           {draft.repositoryIds.length ? "Continue" : "Skip for now"}
         </Button>
-        : step === "slack" ? <DestinationContinue blocker={destinationBlocker(destination, draft, actions.connected("slack"))} saving={saving}
+        : step === "slack" ? <DestinationContinue blocker={destinationBlocker(destination, draft, actions.connected("slack"))} saving={saving || discordBusy}
           // Only the chosen destination is kept, so findings go where the person picked.
           onContinue={() => void continueFromDestination()} />
         : step === "context" ? <ContextContinue draft={draft} saving={saving}

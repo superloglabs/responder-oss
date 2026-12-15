@@ -18,8 +18,8 @@ vi.mock("../auth-client", () => ({ authClient: {
     return { ...mocks.organization, refetch: mocks.refetch };
   },
 } }));
-vi.mock("../browser-monitoring", () => ({
-  setBrowserMonitoringIdentity: mocks.setIdentity,
+vi.mock("../monitoring", () => ({
+  monitoring: { setIdentity: mocks.setIdentity },
 }));
 
 // Renders the component and the organization child it returns, without React.
@@ -38,7 +38,7 @@ describe("monitoring a signed-out visitor", () => {
     render();
     expect(mocks.organizationRequests).not.toHaveBeenCalled();
     expect(mocks.refetch).not.toHaveBeenCalled();
-    expect(mocks.setIdentity).toHaveBeenCalledWith(undefined, undefined, undefined, undefined);
+    expect(mocks.setIdentity).toHaveBeenCalledWith({ organizationId: undefined, organizationName: undefined, userId: undefined, userName: undefined });
   });
 });
 
@@ -57,24 +57,24 @@ describe("monitoring after sign-in with a restored organization", () => {
     render();
     await Promise.resolve();
     render();
-    expect(mocks.setIdentity).toHaveBeenLastCalledWith("user-1", "org-1", "Ada", "Acme");
+    expect(mocks.setIdentity).toHaveBeenLastCalledWith({ organizationId: "org-1", organizationName: "Acme", userId: "user-1", userName: "Ada" });
   });
 
   it("does not report a cached name for another organization", () => {
     mocks.organization.data = { id: "old-org", name: "Old workspace" };
     render();
-    expect(mocks.setIdentity).toHaveBeenLastCalledWith("user-1", "org-1", "Ada", undefined);
+    expect(mocks.setIdentity).toHaveBeenLastCalledWith({ organizationId: "org-1", organizationName: undefined, userId: "user-1", userName: "Ada" });
   });
 
   it("keeps identity reporting working when the refresh rejects", async () => {
     mocks.refetch.mockRejectedValueOnce(new Error("Network unavailable"));
     render();
     await Promise.resolve();
-    expect(mocks.setIdentity).toHaveBeenCalledWith("user-1", "org-1", "Ada", undefined);
+    expect(mocks.setIdentity).toHaveBeenCalledWith({ organizationId: "org-1", organizationName: undefined, userId: "user-1", userName: "Ada" });
   });
   it("refreshes the organization even when its cached response is null", () => {
     render();
     expect(mocks.refetch).toHaveBeenCalledOnce();
-    expect(mocks.setIdentity).toHaveBeenCalledWith("user-1", "org-1", "Ada", undefined);
+    expect(mocks.setIdentity).toHaveBeenCalledWith({ organizationId: "org-1", organizationName: undefined, userId: "user-1", userName: "Ada" });
   });
 });

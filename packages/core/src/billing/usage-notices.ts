@@ -13,7 +13,6 @@ import {
   minimumMachineHours,
   type AutomationBillingSummary,
 } from "./autumn.js";
-import { refreshSlackChannelResources } from "../integrations/slack-channels.js";
 import {
   BILLING_NOTICE_RETRY_AFTER_MS,
   BILLING_NOTICE_RETRY_WINDOW_MS,
@@ -112,7 +111,6 @@ interface UsageNoticeDependencies {
   getSummary: (organizationId: string) => Promise<AutomationBillingSummary>;
   listOrganizations: (since: Date) => Promise<string[]>;
   notify: typeof notifyBillingLimitReached;
-  refreshSlackChannels?: (organizationId: string) => Promise<void>;
   usesUsageBilling: (organizationId: string) => Promise<boolean>;
 }
 
@@ -120,7 +118,6 @@ const defaultDependencies: UsageNoticeDependencies = {
   getSummary: (organizationId) => getAutomationBillingSummary(organizationId),
   listOrganizations: organizationsToCheckForUsageNotices,
   notify: notifyBillingLimitReached,
-  refreshSlackChannels: (organizationId) => refreshSlackChannelResources(organizationId),
   usesUsageBilling: organizationUsesUsageBilling,
 };
 
@@ -144,7 +141,6 @@ export async function sendUsageNotices(
       if (!limit) continue;
       const { nextResetAt, ...stopped } = limit;
       await dependencies.notify(organizationId, nextResetAt, {
-        refreshSlackChannels: dependencies.refreshSlackChannels,
         // Investigations stop only where they are paid from usage.
         usage: { ...stopped, investigations: await dependencies.usesUsageBilling(organizationId) },
         usageBased: true,

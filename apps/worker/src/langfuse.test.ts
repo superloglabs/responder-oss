@@ -6,8 +6,8 @@ import {
   ScopedLangfuseMcpServer,
   langfuseMcpHeaders,
   normalizedLangfuseArgs,
-  sanitizeLangfuseOutput,
 } from "./langfuse.js";
+import { sanitizeMcpOutput } from "./mcp-output.js";
 
 const connection: RuntimeLangfuseConnection = {
   accountId: "account-1",
@@ -72,7 +72,7 @@ describe("Langfuse investigation context", () => {
 
   it("redacts credential-shaped output", () => {
     expect(
-      sanitizeLangfuseOutput(
+      sanitizeMcpOutput(
         {
           nested: "value sk-lf-secret-key",
           token: "provider-token",
@@ -84,7 +84,7 @@ describe("Langfuse investigation context", () => {
 
   it("redacts short secrets and sensitive fields inside serialized JSON", () => {
     expect(
-      sanitizeLangfuseOutput(
+      sanitizeMcpOutput(
         JSON.stringify({ nested: { apiKey: "provider-key" }, value: "key=abc" }),
         ["abc"],
       ),

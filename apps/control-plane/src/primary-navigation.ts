@@ -5,6 +5,7 @@ export type NavigationSection =
   | "automations"
   | "dashboards"
   | "errors"
+  | "home"
   | "integrations"
   | "issues"
   | "logs"
@@ -16,14 +17,19 @@ export type NavigationSection =
   | "signal-usage"
   | "scans"
   | "settings"
+  | "shield-overview"
+  | "shield-users"
+  | "shield-blocklist"
+  | "shield-setup"
   | "skills"
   | "suggestions"
   | "synthetics"
   | "tag-mode"
   | "telemetry-overview"
-  | "traces";
+  | "traces"
+  | "usage-billing";
 
-export type NavigationGroup = "Automation" | "Detect" | "Explore" | "Signal" | "Workspace";
+export type NavigationGroup = "Automation" | "Detect" | "Explore" | "Shield" | "Signal" | "Workspace";
 
 export interface NavigationItem {
   // Pages within the section, listed under it while it is open.
@@ -42,6 +48,8 @@ interface NavigationOptions {
   // Shown only with telemetry.
   dashboards?: boolean;
   simplified: boolean;
+  shield?: boolean;
+  shieldSetupComplete?: boolean;
   signal?: boolean;
   // False until a Signal workspace finishes setup; it then sees only setup.
   signalSetupComplete?: boolean;
@@ -53,7 +61,7 @@ interface NavigationOptions {
 // With telemetry the sidebar groups automation and telemetry pages under
 // labels, and lists the remaining product areas above them.
 export function primaryNavigation(options: NavigationOptions): NavigationItem[] {
-  const grouped = Boolean(options.telemetry || options.signal);
+  const grouped = Boolean(options.telemetry || options.signal || options.shield);
   const inGroup = (group: NavigationGroup, items: NavigationItem[]) =>
     grouped ? items.map((item) => ({ ...item, group })) : items;
   // Skills and memory extend automations and pull requests come from their
@@ -95,23 +103,56 @@ export function primaryNavigation(options: NavigationOptions): NavigationItem[] 
         ]),
       ]
     : [];
-  // A Signal workspace that also has automations or telemetry lists them
-  // below Signal.
+  // A workspace with telemetry opens on Home, and sees its telemetry spend
+  // in Usage and billing.
+  const home: NavigationItem[] = options.telemetry ? [{ label: "Home", section: "home", to: "/app" }] : [];
+  const usage = (group?: NavigationGroup): NavigationItem[] => options.telemetry
+    ? [{ ...(group ? { group } : {}), label: "Usage and billing", section: "usage-billing", to: "/settings/usage" }]
+    : [];
+  const shieldItems: NavigationItem[] = options.shield
+    ? options.shieldSetupComplete === false
+      ? [
+          { group: "Shield", label: "Setup", section: "shield-setup", to: "/shield/setup" },
+          { group: "Shield", label: "Users", section: "shield-users", to: "/shield/users" },
+          { group: "Shield", label: "Blocklist", section: "shield-blocklist", to: "/shield/blocklist" },
+        ]
+      : [
+          { group: "Shield", label: "Overview", section: "shield-overview", to: "/shield/overview" },
+          { group: "Shield", label: "Users", section: "shield-users", to: "/shield/users" },
+          { group: "Shield", label: "Blocklist", section: "shield-blocklist", to: "/shield/blocklist" },
+          { group: "Shield", label: "Setup", section: "shield-setup", to: "/shield/setup" },
+        ]
+    : [];
+  // A Signal workspace that also has Shield, automations, or telemetry lists
+  // them below Signal.
   if (options.signal) return [
+    ...home,
     ...(options.signalSetupComplete === false ? [] : [
       { group: "Signal" as const, label: "Findings", section: "signal-findings" as const, to: "/signal/findings" },
       { group: "Signal" as const, label: "Usage", section: "signal-usage" as const, to: "/signal/usage" },
     ]),
     { group: "Signal", label: "Setup", section: "signal-setup", to: "/signal/setup" },
+    ...shieldItems,
     ...automations,
     ...telemetry,
+    ...usage("Workspace"),
+    { group: "Workspace", label: "Settings", section: "settings", to: "/settings/workspace" },
+  ];
+  if (options.shield) return [
+    ...home,
+    ...shieldItems,
+    ...automations,
+    ...telemetry,
+    ...usage("Workspace"),
     { group: "Workspace", label: "Settings", section: "settings", to: "/settings/workspace" },
   ];
   if (options.simplified) {
     const sidebarSettings = settingsInSidebar(options);
     return [
+      ...home,
       ...automations,
       ...telemetry,
+      ...usage(),
       ...(sidebarSettings
         ? [
             { label: "Integrations", section: "integrations" as const, to: "/settings" },
@@ -130,7 +171,7 @@ export function primaryNavigation(options: NavigationOptions): NavigationItem[] 
   const settings: NavigationItem = { label: "Settings", section: "settings", to: "/settings" };
   // Ungrouped pages go above the groups so none reads as part of one.
   return grouped
-    ? [agents, ...productAreas, ...automations, ...telemetry, settings]
+    ? [...home, agents, ...productAreas, ...automations, ...telemetry, ...usage(), settings]
     : [agents, ...automations, ...productAreas, settings];
 }
 
@@ -150,8 +191,8 @@ export function navigationBlocks(
 
 // Simplified navigation gives integrations and tag mode their own sidebar
 // entries. With telemetry they stay settings tabs.
-export function settingsInSidebar(options: Pick<NavigationOptions, "simplified" | "telemetry" | "signal">): boolean {
-  return !options.signal && options.simplified && !options.telemetry;
+export function settingsInSidebar(options: Pick<NavigationOptions, "simplified" | "telemetry" | "signal" | "shield">): boolean {
+  return !options.signal && !options.shield && options.simplified && !options.telemetry;
 }
 
 // Integrations and tag mode highlight settings while they are settings tabs.
@@ -166,8 +207,11 @@ export function activeNavigationSection(
 
 // Where the application opens for a signed-in member: the first sidebar entry.
 export function homePath(capabilities: readonly string[]): string {
-  // Signal's home opens findings once Signal is on, and setup until then.
+  // Home is the landing page of a workspace with telemetry. Signal's home
+  // opens findings once Signal is on, and setup until then.
+  if (capabilities.includes("telemetry")) return "/app";
   if (capabilities.includes("signal")) return "/signal";
+  if (capabilities.includes("shield")) return "/shield";
   return primaryNavigation(navigationOptions(capabilities))[0].to;
 }
 
@@ -176,6 +220,7 @@ export function navigationOptions(capabilities: readonly string[]): NavigationOp
     alerts: capabilities.includes("alerts"),
     automations: capabilities.includes("automations"),
     dashboards: capabilities.includes("dashboards"),
+    shield: capabilities.includes("shield"),
     signal: capabilities.includes("signal"),
     simplified: capabilities.includes("simplified_navigation"),
     telemetry: capabilities.includes("telemetry"),
@@ -189,5 +234,6 @@ export function navigationOptions(capabilities: readonly string[]): NavigationOp
 export function newWorkspacePath(capabilities: readonly string[] | null): string {
   if (!capabilities) return "/app";
   if (capabilities.includes("signal")) return "/signal/setup";
+  if (capabilities.includes("shield")) return "/shield/setup";
   return capabilities.includes("automations") ? "/onboarding/code" : "/agents/new";
 }

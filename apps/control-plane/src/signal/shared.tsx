@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { IconCheck } from "@tabler/icons-react";
+import { IconCheck, IconMail } from "@tabler/icons-react";
 import { ProviderGlyph } from "../components/icons";
 import type { ProviderGlyphId } from "../components/provider-glyphs";
 import { Button } from "../design-system";
@@ -8,6 +8,7 @@ import { signalPeriods, type SignalPeriod, type SignalSeverity } from "./model";
 export function SignalLogo({ provider }: { provider: string }) {
   if (provider === "aws") return <span className="signalLogo signalAws" aria-hidden="true"><span>aws</span><svg width="28" height="8" viewBox="0 0 28 8"><path d="M2 1 Q14 9 25 1 M21 1 L26 0 L25 5" fill="none" stroke="#ff9900" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg></span>;
   if (provider === "otel" || provider === "jira") return <img className="signalLogo" src={`/signal/${provider}.svg`} alt="" />;
+  if (provider === "email") return <IconMail className="signalLogo" aria-hidden="true" size={20} stroke={1.5} />;
   return <ProviderGlyph decorative className="signalLogo" provider={provider as ProviderGlyphId} />;
 }
 export function ConnectionRow({ provider, name, description, connected, onConnect, onManage, connectedActionLabel, disabled = false }: {

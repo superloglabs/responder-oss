@@ -45,6 +45,19 @@ describe("integrationAccountDetails", () => {
     })).toEqual({ organizationName: "Acme", projectName: "Voice agent", url: "https://cloud.langfuse.com" });
   });
 
+  it("shows the Braintrust organization and data plane but no key", () => {
+    expect(integrationAccountDetails({
+      provider: "braintrust",
+      externalAccountId: "org-1",
+      metadata: {
+        apiKey: "sk-should-not-appear",
+        apiUrl: "https://api.braintrust.dev",
+        organizationId: "org-1",
+        organizationName: "Acme",
+      },
+    })).toEqual({ organizationName: "Acme", url: "https://api.braintrust.dev" });
+  });
+
   it("shows the AWS account only once AWS has reported it", () => {
     expect(integrationAccountDetails({
       provider: "aws",

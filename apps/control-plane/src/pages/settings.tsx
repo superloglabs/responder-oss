@@ -15,6 +15,7 @@ import { gcpSetupProgressLabel, type GcpSetupStatus } from "../gcp-setup-status"
 import { CustomMcpConnectionDialog } from "../components/custom-mcp-dialog";
 import { CustomMcpToolsDialog } from "../components/custom-mcp-tools-dialog";
 import { UpstashConnectionDialog } from "../components/upstash-connection-dialog";
+import { BraintrustConnectionDialog } from "../components/braintrust-connection-dialog";
 import { LangfuseConnectionDialog } from "../components/langfuse-connection-dialog";
 import { DevRevConnectionDialog } from "../components/devrev-connection-dialog";
 import { SignozConnectionDialog } from "../components/signoz-connection-dialog";
@@ -60,6 +61,7 @@ interface IntegrationSummary {
     | "axiom"
     | "upstash"
     | "langfuse"
+    | "braintrust"
     | "supabase"
     | "vercel"
     | "custom_mcp"
@@ -421,6 +423,7 @@ function DefaultIntegrationCard({
   const [configuringCustomMcp, setConfiguringCustomMcp] = useState(false);
   const [connectingUpstash, setConnectingUpstash] = useState(false);
   const [connectingLangfuse, setConnectingLangfuse] = useState(false);
+  const [connectingBraintrust, setConnectingBraintrust] = useState(false);
   const [connectingDevRev, setConnectingDevRev] = useState(false);
   const [connectingSignoz, setConnectingSignoz] = useState(false);
   const [connectingHoneycomb, setConnectingHoneycomb] = useState(false);
@@ -476,6 +479,10 @@ function DefaultIntegrationCard({
     }
     if (integration.id === "langfuse") {
       setConnectingLangfuse(true);
+      return;
+    }
+    if (integration.id === "braintrust") {
+      setConnectingBraintrust(true);
       return;
     }
     if (integration.id === "devrev") {
@@ -583,6 +590,12 @@ function DefaultIntegrationCard({
         connectUrl={integration.connectUrl ?? ""}
         onCancel={() => setConnectingLangfuse(false)}
         open={connectingLangfuse}
+        returnTo="/settings"
+      />
+      <BraintrustConnectionDialog
+        connectUrl={integration.connectUrl ?? ""}
+        onCancel={() => setConnectingBraintrust(false)}
+        open={connectingBraintrust}
         returnTo="/settings"
       />
       <DevRevConnectionDialog

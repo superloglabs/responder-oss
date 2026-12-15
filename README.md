@@ -21,7 +21,7 @@
 # Responder
 
 Responder investigates production alerts using Sentry, Datadog, Dash0, PostHog, Grafana, Cloudflare, Railway, Axiom,
-Slack, Upstash, Langfuse, Supabase, and connected MCP servers. It keeps tenant configuration in
+Slack, Upstash, Langfuse, Braintrust, Supabase, and connected MCP servers. It keeps tenant configuration in
 Postgres,
 queues work for a separate worker, and runs repository inspection in an
 isolated sandbox.
@@ -34,7 +34,7 @@ maintained separately.
 
 - Watches selected Slack channels, Sentry projects, and Dash0 failed checks for alerts.
 - Connects GitHub, Slack, Sentry, Datadog, Dash0, PostHog, Grafana, Axiom, AWS, Google Cloud, Cloudflare, Railway, Upstash,
-  Langfuse, Supabase,
+  Langfuse, Braintrust, Supabase,
   Vercel, ClickStack,
   and custom MCP servers.
 - Investigates incidents with a versioned operator-managed runtime profile.
@@ -44,7 +44,7 @@ maintained separately.
 
 ## Quick start
 
-You need Node.js 24 or newer, pnpm 11, and Docker.
+You need Node.js 24.7 or newer, pnpm 11, and Docker.
 
 ```bash
 git clone https://github.com/superloglabs/responder-oss.git

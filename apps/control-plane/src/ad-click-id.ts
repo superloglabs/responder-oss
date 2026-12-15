@@ -1,8 +1,14 @@
 const COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
 
+// Ad click ids are opaque URL-safe tokens. Rejecting anything else keeps a
+// landing URL from smuggling cookie attributes and caps the stored value.
+const DEFAULT_CLICK_ID_PATTERN = /^[A-Za-z0-9_-]{1,255}$/;
+
 export interface AdClickIdCookieOptions {
   cookieName: string;
   queryParameter: string;
+  /** Accepted click ids; must exclude cookie delimiters and whitespace. */
+  valuePattern?: RegExp;
 }
 
 export function adClickIdCookie(
@@ -13,9 +19,8 @@ export function adClickIdCookie(
   const clickId = new URLSearchParams(search)
     .get(options.queryParameter)
     ?.trim();
-  // Ad click ids are opaque URL-safe tokens. Reject anything that could
-  // smuggle cookie attributes and cap storage controlled by the landing URL.
-  if (!clickId || !/^[A-Za-z0-9_-]{1,255}$/.test(clickId)) return null;
+  const pattern = options.valuePattern ?? DEFAULT_CLICK_ID_PATTERN;
+  if (!clickId || !pattern.test(clickId)) return null;
   return (
     `${options.cookieName}=${clickId}; Max-Age=${COOKIE_MAX_AGE_SECONDS};` +
     ` Path=/; SameSite=Lax${secure ? "; Secure" : ""}`
