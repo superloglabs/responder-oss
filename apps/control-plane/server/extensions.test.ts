@@ -210,6 +210,47 @@ describe("extension proxy", () => {
     const [, exampleInit] = fetch.mock.calls[3]!;
     expect((exampleInit.headers as Headers).get("x-shield-key")).toBeNull();
   });
+
+  it("ends the ban stream without an error when Shield closes the connection", async () => {
+    const shieldConfig: ExtensionConfig = {
+      origin: "http://shield.internal:3200",
+      token: "shield-internal-token",
+      pathPrefix: "/api/shield",
+      slackActionPrefix: null,
+    };
+    const encoder = new TextEncoder();
+    const upstream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode("event: sync\ndata: {}\n\n"));
+      },
+      pull(controller) {
+        // As undici reports a socket the other side closed mid-body.
+        controller.error(new TypeError("terminated", { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) }));
+      },
+    });
+    const fetch = vi.fn().mockResolvedValue(new Response(upstream, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    }));
+    const app = new Hono();
+    app.all("/api/*", extensionProxy({
+      config: () => null,
+      extraConfigs: () => [shieldConfig],
+      tenant: vi.fn().mockResolvedValue({ ok: false, error: "Unauthorized", status: 401 }),
+      fetch,
+    }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    const response = await app.request("/api/shield/v2/bans/stream?cursor=0");
+
+    expect(await response.text()).toBe("event: sync\ndata: {}\n\n");
+    expect(warn).toHaveBeenCalledWith(JSON.stringify({
+      event: "extension_stream_closed",
+      errorName: "TypeError",
+      errorCode: "UND_ERR_SOCKET",
+      path: "/api/shield/v2/bans/stream",
+    }));
+  });
 });
 
 describe("extension Slack actions", () => {
