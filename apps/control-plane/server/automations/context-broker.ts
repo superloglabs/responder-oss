@@ -17,7 +17,11 @@ import {
 import { withIntegrationAccountCredentialLease } from "../../../../packages/core/src/db/integrations.js";
 import { freshSentryCredentials } from "../../../../packages/core/src/db/investigations.js";
 import { awsConnectionCredentialsSchema } from "../../../../packages/core/src/integrations/aws.js";
-import { parseAxiomCredentials } from "../../../../packages/core/src/integrations/axiom.js";
+import {
+  isAxiomReadOnlyTool,
+  isAxiomSavingQueryTool,
+  parseAxiomCredentials,
+} from "../../../../packages/core/src/integrations/axiom.js";
 import {
   betterStackAuthorization,
   parseBetterStackCredentials,
@@ -88,7 +92,7 @@ import {
   selfHostedGrafanaAnswer,
   type SelfHostedGrafanaDependencies,
 } from "./grafana-context.js";
-import { managedMcpDecision, type ManagedMcpServer } from "./managed-mcp-context.js";
+import { managedMcpDecision, type ManagedMcpServer, type McpTool } from "./managed-mcp-context.js";
 import {
   callLinearTool,
   defaultLinearToolDependencies,
@@ -379,20 +383,57 @@ function customMcpContextServer(
   };
 }
 
+// An Axiom query tool as an observer sees it: without saveResults, which
+// saves a result in Axiom.
+function axiomToolWithoutSaveResults(tool: McpTool): McpTool {
+  if (!isAxiomSavingQueryTool(tool.name)) return tool;
+  const schema = tool.inputSchema as
+    | { properties?: Record<string, unknown>; required?: string[] }
+    | undefined;
+  if (!schema?.properties || !("saveResults" in schema.properties)) return tool;
+  return {
+    ...tool,
+    inputSchema: {
+      ...schema,
+      properties: Object.fromEntries(
+        Object.entries(schema.properties).filter(([name]) => name !== "saveResults"),
+      ),
+      ...(schema.required
+        ? { required: schema.required.filter((name) => name !== "saveResults") }
+        : {}),
+    },
+  };
+}
+
+// An Axiom query tool's arguments with saveResults false, so the query only runs.
+function axiomReadOnlyArguments(name: string, args: unknown): unknown {
+  if (!isAxiomSavingQueryTool(name)) return args;
+  return {
+    ...(args && typeof args === "object" && !Array.isArray(args) ? args : {}),
+    saveResults: false,
+  };
+}
+
 // A proxied provider's MCP server limited to the tools an observer may call:
 // those that declare themselves read-only, or, for a provider whose tools are
 // known, declare nothing and whose names do not say they write. A custom MCP
-// server's tools must declare themselves read-only.
+// server's tools must declare themselves read-only. Axiom marks its query
+// tools as able to write, because they can save a result, so Axiom's rule is
+// its reviewed list of reads, with queries called without saving.
 function observationContextServer(
   claim: AutomationContextBrokerClaim,
   target: { headers: Headers; url: string },
   dependencies: ContextBrokerDependencies,
 ): ManagedMcpServer {
+  const axiom = claim.account.provider === "axiom";
   return {
     cacheKey: `observe:${claim.account.provider}:${claim.account.id}:${target.url}`,
+    ...(axiom ? { callArguments: axiomReadOnlyArguments, listedTool: axiomToolWithoutSaveResults } : {}),
     fetch: dependencies.providerFetch,
     headers: async () => new Headers(target.headers),
-    isAllowed: claim.account.provider === "custom_mcp" ? isDeclaredReadOnlyTool : isObservationTool,
+    isAllowed: axiom
+      ? (tool) => isAxiomReadOnlyTool(tool.name)
+      : claim.account.provider === "custom_mcp" ? isDeclaredReadOnlyTool : isObservationTool,
     label: `${claim.account.provider} MCP`,
     now: Date.now,
     unavailableToolMessage: "This run was started by an alert, so it can only use tools that read",
@@ -724,9 +765,23 @@ async function managedServerResponse(input: {
       { status: decision.status },
     );
   }
+  // A server that changes call arguments is sent the parsed call, not the
+  // run's own bytes.
+  const rawBody = input.server.callArguments && input.rpc.method === "tools/call"
+    ? JSON.stringify({
+        ...input.rpc,
+        params: {
+          ...input.rpc.params,
+          arguments: input.server.callArguments(
+            String(input.rpc.params?.name),
+            input.rpc.params?.arguments,
+          ),
+        },
+      })
+    : input.rawBody;
   return await proxyMcpRequest({
     dependencies: input.dependencies,
-    rawBody: input.rawBody,
+    rawBody,
     request: input.request,
     target: {
       fetch: input.server.fetch,

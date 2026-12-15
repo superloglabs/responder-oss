@@ -71,8 +71,10 @@ messages that an app posted, such as telemetry alerts and synthetic checks.
 Such a run:
 
 - gets only the tools of PostHog, Datadog, Honeycomb, SigNoz, Better Stack,
-  Axiom, Sentry, and ClickStack that declare themselves read-only, or that
-  declare nothing and whose names do not say they write;
+  Sentry, and ClickStack that declare themselves read-only, or that declare
+  nothing and whose names do not say they write;
+- gets Axiom's read tools, with its query tools called without saving their
+  results;
 - gets only the custom MCP tools that declare themselves read-only
   (`readOnlyHint`);
 - opens a full-access Supabase project with `read_only=true`;

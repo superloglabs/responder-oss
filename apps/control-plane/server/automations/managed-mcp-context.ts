@@ -38,9 +38,13 @@ export interface ManagedMcpServer {
     options?: { timeoutMs?: number },
   ) => Promise<Response>;
   headers: () => Promise<Headers>;
+  // Changes an allowed call's arguments before the call is forwarded.
+  callArguments?: (name: string, args: unknown) => unknown;
   isAllowed: (tool: McpTool) => boolean;
   // Names the provider in errors, for example "Google Cloud MCP".
   label: string;
+  // Changes an allowed tool as the broker lists it.
+  listedTool?: (tool: McpTool) => McpTool;
   now: () => number;
   // Answers a call to a tool the rule does not allow.
   unavailableToolMessage?: string;
@@ -208,7 +212,8 @@ async function listAllowedTools(server: ManagedMcpServer): Promise<McpTool[]> {
     if (!cursor) break;
   }
 
-  return tools.filter(server.isAllowed);
+  const allowed = tools.filter(server.isAllowed);
+  return server.listedTool ? allowed.map(server.listedTool) : allowed;
 }
 
 export type ManagedMcpDecision =

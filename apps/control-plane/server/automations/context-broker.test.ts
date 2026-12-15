@@ -1404,6 +1404,56 @@ describe("automation context broker", () => {
       expect(new Headers(init.headers).get("dd-api-key")).toBe("dd-api-secret");
     });
 
+    it("keeps Axiom's query tools and calls them without saving results", async () => {
+      const { app, dependencies } = appFor(withTrigger(claim("axiom", {
+        authType: "oauth",
+        mcpUrl: "https://mcp.axiom.co/mcp",
+        oauth: { tokens: { access_token: "axiom-token", refresh_token: "axiom-refresh" } },
+      }), { provider: "axiom", title: "High error rate" }));
+      dependencies.providerFetch.mockImplementation(fakeMcp([
+        // Axiom marks its query tools as able to write, because they can save a result.
+        {
+          annotations: { readOnlyHint: false },
+          inputSchema: {
+            properties: { apl: { type: "string" }, saveResults: { type: "boolean" } },
+            required: ["apl", "saveResults"],
+            type: "object",
+          },
+          name: "queryDataset",
+        },
+        { annotations: { readOnlyHint: true }, inputSchema: { type: "object" }, name: "listDatasets" },
+        { inputSchema: { type: "object" }, name: "createMonitor" },
+        { annotations: { readOnlyHint: true }, inputSchema: { type: "object" }, name: "unreviewedTool" },
+      ]));
+
+      const response = await app.request(
+        `/api/automation-context-broker/v1/${accountId}`,
+        rpcRequest({ id: 1, jsonrpc: "2.0", method: "tools/list" }),
+      );
+      const { result } = await response.json() as {
+        result: { tools: Array<{ inputSchema: { properties?: Record<string, unknown>; required?: string[] }; name: string }> };
+      };
+      expect(result.tools.map((tool) => tool.name)).toEqual(["queryDataset", "listDatasets"]);
+      expect(result.tools[0]!.inputSchema).toEqual({
+        properties: { apl: { type: "string" } },
+        required: ["apl"],
+        type: "object",
+      });
+
+      expect((await call(app, "createMonitor", { name: "High error rate" })).status).toBe(400);
+      expect((await call(app, "unreviewedTool")).status).toBe(400);
+      expect((await call(app, "queryDataset", { apl: "['logs'] | take 1", saveResults: true })).status).toBe(200);
+      expect((await call(app, "listDatasets")).status).toBe(200);
+      const forwarded = (dependencies.providerFetch.mock.calls as Array<[string, RequestInit]>)
+        .map(([, init]) => JSON.parse(String(init.body)) as { method: string; params?: { arguments?: unknown; name?: string } })
+        .filter((body) => body.method === "tools/call")
+        .map((body) => body.params);
+      expect(forwarded).toEqual([
+        { arguments: { apl: "['logs'] | take 1", saveResults: false }, name: "queryDataset" },
+        { arguments: {}, name: "listDatasets" },
+      ]);
+    });
+
     it("serves only the tools a custom MCP connection declares read-only", async () => {
       const { app, dependencies } = appFor(withTrigger(claim("custom_mcp", {
         apiToken: "custom-api-token",
