@@ -10,6 +10,10 @@ export const handoffTargetsSchema = z.array(z.enum(handoffTargets)).max(handoffT
   .transform((targets) => handoffTargets.filter((target) => targets.includes(target)));
 // Workspaces that never chose keep the Conductor button they had.
 export const defaultHandoffTargets: HandoffTarget[] = ["conductor"];
+// Signal workspaces choose their coding agents in Signal's settings, which
+// start with Claude Code and Codex. Until they save a choice, their
+// notifications show the same two.
+export const signalDefaultHandoffTargets: HandoffTarget[] = ["claude", "codex"];
 
 export const handoffTargetNames: Record<HandoffTarget, string> = {
   capy: "Capy",
