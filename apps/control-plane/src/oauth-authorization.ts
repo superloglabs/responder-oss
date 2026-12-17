@@ -81,6 +81,16 @@ export function trialStartedOnReturn(search: string): boolean {
   return new URLSearchParams(search).get("trial") === "started";
 }
 
+// Whether a workspace must start its telemetry trial before it connects an
+// MCP client, from /api/mcp-signup/trial?signal=1. A workspace that pays for
+// Signal connects without it, for Signal's tools. No answer, as for a
+// workspace not billed per GB, needs no trial.
+export function trialNeededBeforeConsent(status: unknown): boolean {
+  if (typeof status !== "object" || status === null) return false;
+  const { active, signalPlan } = status as { active?: unknown; signalPlan?: unknown };
+  return active === false && signalPlan !== true;
+}
+
 // Claude Code registers as "Claude Code (<server name>)", where the server
 // name is what the person called Superlog in `claude mcp add`.
 const claudeCodeClient = /^claude code \(([^)]+)\)$/iu;

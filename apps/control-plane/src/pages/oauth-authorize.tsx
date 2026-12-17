@@ -17,9 +17,21 @@ import {
   oauthNextUrl,
   oauthRequestExpired,
   signedOAuthQuery,
+  trialNeededBeforeConsent,
   trialStartedOnReturn,
 } from "../oauth-authorization";
 import { useDocumentTitle } from "../use-document-title";
+
+// The active workspace's trial status, or null when it has none or it can't
+// be read: ingest still refuses an untrialed workspace's telemetry.
+async function workspaceTrialStatus(): Promise<unknown> {
+  try {
+    const response = await fetch("/api/mcp-signup/trial?signal=1", { credentials: "include" });
+    return response.ok ? await response.json() : null;
+  } catch {
+    return null;
+  }
+}
 
 // Workspace changes on this page use plain fetch. The auth client adds the
 // signed OAuth query to its requests here, and a request that sets the
@@ -97,30 +109,15 @@ function Consent({
     (workspaces.length === 1 ? workspaces[0] : undefined);
   const oauthQuery = signedOAuthQuery(window.location.search);
 
-  // A workspace made on this page whose checkout was left unfinished comes
-  // back to its trial step. One that pays for Signal connects without it,
-  // for Signal's tools.
-  useEffect(() => {
-    if (step !== "choose" || !activeOrganizationId) return;
-    let cancelled = false;
-    void fetch("/api/mcp-signup/trial?signal=1", { credentials: "include" })
-      .then((response) => (response.ok ? response.json() : null))
-      .catch(() => null)
-      .then((status: unknown) => {
-        if (cancelled || !status) return;
-        const { active, signalPlan } = status as { active?: unknown; signalPlan?: unknown };
-        if (active === false && signalPlan !== true) setStep("trial");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeOrganizationId, step]);
-
   // Before workspaces load, the list is empty, so the naming step only
   // shows once the person is known to have none.
   const shownStep: ConsentStep =
     step === "choose" && !organizations.isPending && workspaces.length === 0 ? "name" : step;
 
+  // Approves or denies the client. Approving from the choose step first
+  // checks the chosen workspace: one billed per GB that hasn't started its
+  // trial, such as one made here whose checkout was left unfinished, goes to
+  // the trial step instead, unless it pays for Signal.
   async function decide(accept: boolean) {
     setError(null);
     setIsSubmitting(true);
@@ -131,6 +128,11 @@ function Consent({
           await postAuth("/organization/set-active", {
             organizationId: selectedWorkspace.id,
           });
+        }
+        if (step === "choose" && trialNeededBeforeConsent(await workspaceTrialStatus())) {
+          setStep("trial");
+          setIsSubmitting(false);
+          return;
         }
       }
       const result = await authClient.oauth2.consent({ accept });

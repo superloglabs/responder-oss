@@ -54,6 +54,8 @@ const findingListSchema = z.object({
   total: z.number().int(),
 });
 
+const findingNotFound = () => new ManagementError(404, "Finding not found.", "signal_finding_not_found");
+
 function signalError(): ManagementError {
   return new ManagementError(502, "Signal is unavailable. Try again shortly.", "signal_error");
 }
@@ -68,6 +70,8 @@ async function readSignal<Schema extends z.ZodType>(
   context: ManagementContext,
   path: string,
   schema: Schema,
+  // What a 404 from Signal means for this read.
+  notFound: () => ManagementError,
 ): Promise<z.output<Schema>> {
   let response: Response;
   try {
@@ -81,7 +85,7 @@ async function readSignal<Schema extends z.ZodType>(
   }
   if (response.status === 404) {
     await response.body?.cancel().catch(() => undefined);
-    throw new ManagementError(404, "Finding not found.", "signal_finding_not_found");
+    throw notFound();
   }
   if (response.status === 403) {
     await response.body?.cancel().catch(() => undefined);
@@ -142,7 +146,7 @@ export const signalOperations = [
         offset: String(input.offset),
       });
       if (input.search) query.set("search", input.search);
-      const list = await readSignal(config, context, `/findings?${query.toString()}`, findingListSchema);
+      const list = await readSignal(config, context, `/findings?${query.toString()}`, findingListSchema, signalUnavailable);
       return {
         findings: list.findings.map((finding) => ({ ...finding, url: findingUrl(finding.id) })),
         total: list.total,
@@ -179,7 +183,7 @@ export const signalOperations = [
     output: z.object({ finding: findingSchema.extend({ url: z.string() }) }),
     async run(context, input) {
       const config = await requireSignal(context);
-      const finding = await readSignal(config, context, `/findings/${input.findingId}`, findingSchema);
+      const finding = await readSignal(config, context, `/findings/${input.findingId}`, findingSchema, findingNotFound);
       return { finding: { ...finding, url: findingUrl(finding.id) } };
     },
   }),

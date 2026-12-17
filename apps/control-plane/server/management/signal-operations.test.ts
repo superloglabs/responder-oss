@@ -110,7 +110,7 @@ describe("Signal operations", () => {
     };
     mocks.fetch.mockResolvedValue(Response.json({ total: 1, findings: [summary] }));
 
-    const result = await callTool("list_signal_findings", { days: 7, limit: 10, search: "checkout" });
+    const result = await callTool("list_signal_findings", { days: 7, limit: 10, offset: 20, search: "checkout" });
 
     expect(result.isError).toBeUndefined();
     expect(result.body).toEqual({
@@ -118,7 +118,7 @@ describe("Signal operations", () => {
       total: 1,
     });
     const [target, init] = mocks.fetch.mock.calls[0]! as [URL, RequestInit];
-    expect(target.href).toBe("http://signal.internal:3100/api/signal/findings?days=7&limit=10&offset=0&search=checkout");
+    expect(target.href).toBe("http://signal.internal:3100/api/signal/findings?days=7&limit=10&offset=20&search=checkout");
     expect(init.headers).toMatchObject({
       authorization: "Bearer extension-token",
       "x-responder-organization-id": organizationId,
@@ -135,6 +135,12 @@ describe("Signal operations", () => {
 
     expect((await callTool("list_signal_findings", { days: 90 })).body).toMatchObject({ code: "invalid_request" });
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a list Signal does not serve as Signal unavailable, not a missing finding", async () => {
+    mocks.fetch.mockResolvedValue(Response.json({ error: "Not found" }, { status: 404 }));
+
+    expect((await callTool("list_signal_findings")).body).toMatchObject({ code: "signal_unavailable" });
   });
 
   it("reports a malformed list as Signal failing", async () => {
