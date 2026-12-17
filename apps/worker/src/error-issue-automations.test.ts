@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   type ErrorIssueAutomationDependencies,
   errorIssueTriggerBody,
-  errorRunsPerAutomationPerPass,
+  errorRunWindowMs,
+  errorRunsPerAutomationPerWindow,
   startErrorIssueAutomations,
 } from "./error-issue-automations.js";
 
@@ -49,9 +50,11 @@ function dependencies(overrides: Partial<ErrorIssueAutomationDependencies> = {})
     begin: vi.fn(async () => ({ created: true as const, organizationId, runId: `run-${++runs}` })) as unknown as ErrorIssueAutomationDependencies["begin"],
     find: vi.fn(async () => [{ automationId: "automation-1" }]),
     issue: vi.fn(async (_organizationId: string, id: string) => ({ ...issue, id })),
+    now: () => new Date("2026-10-22T12:00:00.000Z"),
     origin: "https://superlog.sh",
     paused: vi.fn(async () => new Set<string>()),
     queue: vi.fn(async () => undefined),
+    recentRuns: vi.fn(async () => 0),
     ...overrides,
   };
 }
@@ -125,13 +128,13 @@ describe("startErrorIssueAutomations", () => {
     warn.mockRestore();
   });
 
-  it("counts only queued runs toward the per-pass limit", async () => {
+  it("counts only queued runs toward the limit", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const queue = vi.fn();
-    for (let index = 0; index < errorRunsPerAutomationPerPass; index += 1) queue.mockRejectedValueOnce(new Error("queue down"));
+    for (let index = 0; index < errorRunsPerAutomationPerWindow; index += 1) queue.mockRejectedValueOnce(new Error("queue down"));
     queue.mockResolvedValue(undefined);
     const deps = dependencies({ queue });
-    const changes = Array.from({ length: errorRunsPerAutomationPerPass + 2 }, (_, index) => ({
+    const changes = Array.from({ length: errorRunsPerAutomationPerWindow + 2 }, (_, index) => ({
       issueId: `issue-${index}`,
       notificationsPaused: false,
       organizationId,
@@ -142,18 +145,45 @@ describe("startErrorIssueAutomations", () => {
     warn.mockRestore();
   });
 
-  it(`starts at most ${errorRunsPerAutomationPerPass} runs per automation in a pass`, async () => {
+  it(`starts at most ${errorRunsPerAutomationPerWindow} runs per automation in a pass`, async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const deps = dependencies();
-    const changes = Array.from({ length: errorRunsPerAutomationPerPass + 3 }, (_, index) => ({
+    const changes = Array.from({ length: errorRunsPerAutomationPerWindow + 3 }, (_, index) => ({
       issueId: `issue-${index}`,
       notificationsPaused: false,
       organizationId,
       transition: "new" as const,
     }));
 
-    expect(await startErrorIssueAutomations(changes, deps)).toBe(errorRunsPerAutomationPerPass);
+    expect(await startErrorIssueAutomations(changes, deps)).toBe(errorRunsPerAutomationPerWindow);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("too_many_runs"));
+    expect(deps.recentRuns).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it("counts runs earlier passes started in the window toward the limit", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const recentRuns = vi.fn(async (automationId: string) =>
+      automationId === "automation-1" ? errorRunsPerAutomationPerWindow - 2 : 0
+    );
+    const deps = dependencies({
+      find: vi.fn(async () => [{ automationId: "automation-1" }, { automationId: "automation-2" }]),
+      recentRuns,
+    });
+    const changes = Array.from({ length: 5 }, (_, index) => ({
+      issueId: `issue-${index}`,
+      notificationsPaused: false,
+      organizationId,
+      transition: "new" as const,
+    }));
+
+    // automation-1 has room for 2 more; automation-2 starts one per issue.
+    expect(await startErrorIssueAutomations(changes, deps)).toBe(2 + 5);
+    expect(recentRuns).toHaveBeenCalledWith(
+      "automation-1",
+      new Date(new Date("2026-10-22T12:00:00.000Z").getTime() - errorRunWindowMs),
+    );
+    expect(recentRuns).toHaveBeenCalledTimes(2);
     warn.mockRestore();
   });
 

@@ -3,6 +3,7 @@ import type { SQL } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 import {
   claimAutomationRun,
+  countAutomationRunsSince,
   findAutomationsForSlackEvent,
   listSlackMessageAuthors,
   findAutomationsForAxiomAlert,
@@ -551,6 +552,25 @@ describe("getAutomationRunSlackButtons", () => {
     }
     buttonsDatabase([]);
     await expect(getAutomationRunSlackButtons(input)).resolves.toBeNull();
+  });
+});
+
+describe("countAutomationRunsSince", () => {
+  it("counts the automation's runs from one provider after the time", async () => {
+    const conditions: SQL[] = [];
+    const query = {
+      from: () => query,
+      where: async (where: SQL) => { conditions.push(where); return [{ count: 7 }]; },
+    };
+    vi.mocked(getDatabase).mockReturnValue({ select: () => query } as never);
+    const since = new Date("2026-12-17T16:05:00.000Z");
+
+    await expect(countAutomationRunsSince({ automationId: "automation-1", provider: "errors", since })).resolves.toBe(7);
+    const where = new PgDialect().sqlToQuery(conditions[0]!);
+    expect(where.sql).toContain('"automation_runs"."automation_id" = $1');
+    expect(where.sql).toContain('"automation_runs"."created_at" > $2');
+    expect(where.sql).toContain(`"automation_runs"."redacted_trigger"->>'provider' = $3`);
+    expect(where.params).toEqual(["automation-1", since.toISOString(), "errors"]);
   });
 });
 
