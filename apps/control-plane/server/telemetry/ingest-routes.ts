@@ -35,6 +35,7 @@ import {
   type SentryEnvelope,
   sentryEnvelopeToOtlp,
   sentryKeyFromAuthHeader,
+  sentryServicePattern,
 } from "../../../../packages/core/src/telemetry/sources/sentry-envelope.js";
 import { cellOrigin } from "../integrations/urls.js";
 import { workspaceIngestRequests } from "../workspace-limits.js";
@@ -130,8 +131,6 @@ const maxDecompressedBytes = 16 * 1024 * 1024;
 const gunzipAsync = promisify(gunzip);
 const inflateAsync = promisify(inflate);
 const brotliDecompressAsync = promisify(brotliDecompress);
-// A service named in a Sentry DSN's path.
-const sentryServicePattern = /^[A-Za-z0-9._-]{1,100}$/u;
 
 // The uncompressed size of a gzip body, counted as it streams so a body of
 // any size is measured without holding it decompressed. The forwarded body
@@ -156,7 +155,9 @@ async function requestBody(request: Request): Promise<Buffer> {
     case "gzip": return await gunzipAsync(body, options);
     case "deflate": return await inflateAsync(body, options);
     case "br": return await brotliDecompressAsync(body, options);
-    default: return body;
+    default:
+      if (body.length > maxDecompressedBytes) throw new RangeError(`The request body is larger than ${maxDecompressedBytes} bytes`);
+      return body;
   }
 }
 
@@ -385,7 +386,7 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
   const app = new Hono().use(
     "/sentry/*",
     cors({
-      allowHeaders: ["content-encoding", "content-type", "x-sentry-auth"],
+      allowHeaders: ["authorization", "content-encoding", "content-type", "x-sentry-auth"],
       allowMethods: ["POST", "OPTIONS"],
       exposeHeaders: ["retry-after", "x-sentry-rate-limits"],
       maxAge: 86_400,

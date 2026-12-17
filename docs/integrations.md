@@ -1499,11 +1499,13 @@ Apps that already use a Sentry SDK can send to
 `<cell>/api/ingest/sentry/[<service>/]api/<project>/envelope/` through a
 second DSN, `https://<hex of the ingest key>@<cell host>/api/ingest/sentry/1`.
 The key is written in hex because the JavaScript SDK accepts only word
-characters in a DSN's public key. A path segment before `/1` names the
-service; otherwise a `service.name` or `service` tag, a `name@version`
-release, or the SDK names it. `create_ingest_key` returns the DSN. Error and
-message events become logs with `exception.*` attributes, so they become error
-issues; browser events keep their files' debug IDs for symbolication.
+characters in a DSN's public key. The service name is the first of: a
+`service.name` or `service` tag, a path segment before `/1`, a mobile app's
+name, the name in a `name@version` release, or the SDK.
+`create_ingest_key` returns the DSN. Error and message events become logs at
+the event's level. An event with an exception carries it in `exception.*`
+attributes; events at error level or above become error issues. Browser events
+keep their files' debug IDs for symbolication.
 Transactions and spans become spans, and Sentry logs become logs. Sessions,
 replays, profiles, attachments, and client reports are dropped. In JavaScript,
 `makeMultiplexedTransport` (from `@sentry/browser` or `@sentry/react` in

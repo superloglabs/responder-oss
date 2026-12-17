@@ -60,7 +60,13 @@ export function ingestKeyFromSentryKey(key: string): string {
   return key;
 }
 
+// A service named in a DSN's path.
+export const sentryServicePattern = /^[A-Za-z0-9._-]{1,100}$/u;
+
 export function sentryDsn(ingestOrigin: string, token: string, service?: string): string {
+  if (service !== undefined && !sentryServicePattern.test(service)) {
+    throw new Error("A DSN's service name has 1 to 100 letters, digits, dots, underscores, or hyphens");
+  }
   const origin = new URL(ingestOrigin);
   const path = service ? `/api/ingest/sentry/${encodeURIComponent(service)}/1` : "/api/ingest/sentry/1";
   return `${origin.protocol}//${sentryPublicKey(token)}@${origin.host}${path}`;
@@ -154,28 +160,32 @@ function resourceAttributes(resource: Resource): OtlpKeyValue[] {
 }
 
 // Sentry writes times as seconds since the epoch, or as RFC 3339 text that
-// may leave out the zone, which is then UTC.
-export function sentryTimeToNanos(value: unknown): string {
-  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+// may leave out the zone, which is then UTC. Null when there is no time.
+export function sentryTimeToNanos(value: unknown): string | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
     return String(BigInt(Math.round(value * 1_000_000)) * 1_000n);
   }
   if (typeof value === "string") {
     if (/^\d+(?:\.\d+)?$/u.test(value)) return sentryTimeToNanos(Number(value));
-    return rfc3339ToNanos(/(?:Z|[+-]\d{2}:\d{2})$/u.test(value) ? value : `${value}Z`);
+    const nanos = rfc3339ToNanos(/(?:Z|[+-]\d{2}:\d{2})$/u.test(value) ? value : `${value}Z`);
+    return nanos === "0" ? null : nanos;
   }
-  return "0";
+  return null;
 }
 
-const levels: Record<string, { number: number; text: string }> = {
-  debug: { number: 5, text: "DEBUG" },
-  error: { number: 17, text: "ERROR" },
-  fatal: { number: 21, text: "FATAL" },
-  info: { number: 9, text: "INFO" },
-  log: { number: 9, text: "INFO" },
-  trace: { number: 1, text: "TRACE" },
-  warn: { number: 13, text: "WARN" },
-  warning: { number: 13, text: "WARN" },
-};
+type Level = { number: number; text: string };
+const errorLevel: Level = { number: 17, text: "ERROR" };
+const infoLevel: Level = { number: 9, text: "INFO" };
+const levels = new Map<string, Level>([
+  ["debug", { number: 5, text: "DEBUG" }],
+  ["error", errorLevel],
+  ["fatal", { number: 21, text: "FATAL" }],
+  ["info", infoLevel],
+  ["log", infoLevel],
+  ["trace", { number: 1, text: "TRACE" }],
+  ["warn", { number: 13, text: "WARN" }],
+  ["warning", { number: 13, text: "WARN" }],
+]);
 
 function arrayOf(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
@@ -298,11 +308,11 @@ function eventRecord(event: Record<string, unknown>, context: Context): OtlpLogR
   const exception = primaryException(event);
   const mechanism = objectOrEmpty(exception?.mechanism);
   const request = objectOrEmpty(event.request);
-  const level = levels[stringOrEmpty(event.level).toLowerCase()] ?? levels.error!;
+  const level = levels.get(stringOrEmpty(event.level).toLowerCase()) ?? errorLevel;
   const type = stringOrEmpty(exception?.type);
   const value = stringOrEmpty(exception?.value);
   const body = eventMessage(event) || (type && value ? `${type}: ${value}` : type || value) || "Sentry event";
-  const time = sentryTimeToNanos(event.timestamp);
+  const time = sentryTimeToNanos(event.timestamp) ?? context.nowNanos;
   return {
     attributes: attributes(
       attribute("exception.type", type),
@@ -325,7 +335,7 @@ function eventRecord(event: Record<string, unknown>, context: Context): OtlpLogR
     severityNumber: level.number,
     severityText: level.text,
     ...(hexId(trace.span_id, 16) ? { spanId: hexId(trace.span_id, 16) } : {}),
-    timeUnixNano: time === "0" ? context.nowNanos : time,
+    timeUnixNano: time,
     ...(hexId(trace.trace_id, 32) ? { traceId: hexId(trace.trace_id, 32) } : {}),
   };
 }
@@ -357,15 +367,15 @@ function sentrySpan(input: {
   traceId: string | undefined;
 }): OtlpSpan | null {
   if (!input.spanId || !input.traceId) return null;
-  const start = sentryTimeToNanos(input.start);
   const end = sentryTimeToNanos(input.end);
+  const start = sentryTimeToNanos(input.start) ?? end ?? "0";
   return {
     attributes: attributes(
       attribute("sentry.op", input.op),
       ...Object.entries(input.data).filter(([key]) => key !== "otel.kind").map(([key, value]) => attribute(key, value)),
       ...(input.extra ?? []),
     ),
-    endTimeUnixNano: end === "0" ? start : end,
+    endTimeUnixNano: end ?? start,
     kind: spanKind(input.data["otel.kind"], input.op),
     name: input.name || input.op || "span",
     ...(input.parentSpanId ? { parentSpanId: input.parentSpanId } : {}),
@@ -454,11 +464,11 @@ function otherAttributes(values: Record<string, unknown>): OtlpKeyValue[] {
 
 function sentryLogRecord(log: Record<string, unknown>, context: Context): { record: OtlpLogRecord; resource: Resource } {
   const values = typedValues(log.attributes);
-  const level = levels[stringOrEmpty(log.level).toLowerCase()] ?? levels.info!;
+  const level = levels.get(stringOrEmpty(log.level).toLowerCase()) ?? infoLevel;
   const severityNumber = typeof log.severity_number === "number" && log.severity_number >= 1 && log.severity_number <= 24
     ? log.severity_number
     : level.number;
-  const time = sentryTimeToNanos(log.timestamp);
+  const time = sentryTimeToNanos(log.timestamp) ?? context.nowNanos;
   return {
     record: {
       attributes: otherAttributes(values),
@@ -467,7 +477,7 @@ function sentryLogRecord(log: Record<string, unknown>, context: Context): { reco
       severityNumber,
       severityText: level.text,
       ...(hexId(log.span_id, 16) ? { spanId: hexId(log.span_id, 16) } : {}),
-      timeUnixNano: time === "0" ? context.nowNanos : time,
+      timeUnixNano: time,
       ...(hexId(log.trace_id, 32) ? { traceId: hexId(log.trace_id, 32) } : {}),
     },
     resource: itemResource(values, context),

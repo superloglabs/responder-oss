@@ -639,6 +639,28 @@ describe("Sentry envelope ingest", () => {
     expect(service(calls[2]!)).toBe("checkout");
   });
 
+  it("lets browsers send the key in an Authorization header", async () => {
+    const preflight = await routes().app.request("/sentry/api/1/envelope/", {
+      headers: {
+        "access-control-request-headers": "authorization,content-type",
+        "access-control-request-method": "POST",
+        origin: "https://shop.example",
+      },
+      method: "OPTIONS",
+    });
+    expect(preflight.headers.get("access-control-allow-headers")).toContain("authorization");
+  });
+
+  it("refuses an uncompressed envelope larger than 16 MiB", async () => {
+    const { app, dependencies } = routes();
+    const response = await app.request(`/sentry/api/1/envelope/?sentry_key=${hexKey}`, {
+      body: `{}\n{"type":"event"}\n{"message":"${"a".repeat(16 * 1024 * 1024)}"}`,
+      method: "POST",
+    });
+    expect(response.status).toBe(400);
+    expect(dependencies.forward).not.toHaveBeenCalled();
+  });
+
   it("acknowledges an envelope with nothing to store without forwarding", async () => {
     const { app, dependencies } = routes();
 

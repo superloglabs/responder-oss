@@ -284,7 +284,20 @@ describe("Sentry envelopes", () => {
     expect(sentryTimeToNanos("1765000000.5")).toBe("1765000000500000000");
     expect(sentryTimeToNanos("2025-12-06T05:46:40.5")).toBe("1765000000500000000");
     expect(sentryTimeToNanos("2025-12-06T05:46:40Z")).toBe("1765000000000000000");
-    expect(sentryTimeToNanos(undefined)).toBe("0");
+    expect(sentryTimeToNanos(0)).toBe("0");
+    expect(sentryTimeToNanos(undefined)).toBeNull();
+    expect(sentryTimeToNanos("yesterday")).toBeNull();
+  });
+
+  it("falls back to error for an event level it does not know, including inherited names", () => {
+    for (const level of ["constructor", "toString", "loud"]) {
+      const record = sentryEnvelopeToOtlp(parseSentryEnvelope(envelope({}, [{ type: "event" }, { level, message: "x" }])), { nowMs })
+        .logs.resourceLogs[0]!.scopeLogs[0]!.logRecords[0]!;
+      expect([record.severityNumber, record.severityText]).toEqual([17, "ERROR"]);
+    }
+    const log = sentryEnvelopeToOtlp(parseSentryEnvelope(envelope({}, [{ type: "log" }, { items: [{ body: "x", level: "__proto__" }] }])), { nowMs })
+      .logs.resourceLogs[0]!.scopeLogs[0]!.logRecords[0]!;
+    expect([log.severityNumber, log.severityText]).toEqual([9, "INFO"]);
   });
 });
 
@@ -293,6 +306,11 @@ describe("Superlog DSNs", () => {
     expect(sentryPublicKey(token)).toMatch(/^\w+$/u);
     expect(sentryDsn("https://superlog.sh", token)).toBe(`https://${sentryPublicKey(token)}@superlog.sh/api/ingest/sentry/1`);
     expect(sentryDsn("https://us.superlog.sh/", token, "checkout")).toBe(`https://${sentryPublicKey(token)}@us.superlog.sh/api/ingest/sentry/checkout/1`);
+  });
+
+  it("refuses a service name the ingest route would not accept", () => {
+    expect(() => sentryDsn("https://superlog.sh", token, "check out")).toThrow("service");
+    expect(() => sentryDsn("https://superlog.sh", token, "a/b")).toThrow("service");
   });
 
   it("reads the key back from hex, and takes any other key as it is", () => {
