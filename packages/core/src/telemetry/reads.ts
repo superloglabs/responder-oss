@@ -21,7 +21,7 @@ const maximumWindowMs = 30 * 86_400_000 + 60_000;
 export class TelemetryReadError extends Error {
   constructor(
     message: string,
-    readonly code: "invalid_window" | "telemetry_query_timeout" | "trace_not_found",
+    readonly code: "invalid_window" | "telemetry_query_timeout" | "telemetry_storage_unavailable" | "trace_not_found",
   ) {
     super(message);
     this.name = "TelemetryReadError";
@@ -163,9 +163,19 @@ function isTimeout(error: unknown): boolean {
   );
 }
 
-// A query that runs out of time is answered with how to narrow it, so an
-// agent can retry instead of giving up.
-// Runs a read, turning a ClickHouse timeout into a TelemetryReadError.
+// ClickHouse could not read a part's data (CANNOT_READ_ALL_DATA). ClickHouse
+// 26.8.21 raised it for every query that filtered a map key on a table while
+// that table held an empty part left by a TTL drop, for a few minutes at a
+// time. The query itself is fine, so the caller is told to retry later.
+function isStorageReadFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const details = error as Error & { code?: number | string; type?: string };
+  return details.type === "CANNOT_READ_ALL_DATA" || String(details.code) === "33";
+}
+
+// Runs a read, turning a ClickHouse timeout or storage read failure into a
+// TelemetryReadError. A timeout is answered with how to narrow the query, so
+// an agent can retry instead of giving up.
 export async function timedRead<T>(
   query: () => Promise<T>,
   timeoutMessage = "The query did not finish in time. Retry with a shorter window, more filters, or a lower limit.",
@@ -173,8 +183,14 @@ export async function timedRead<T>(
   try {
     return await query();
   } catch (error) {
-    if (!isTimeout(error)) throw error;
-    throw new TelemetryReadError(timeoutMessage, "telemetry_query_timeout");
+    if (isTimeout(error)) throw new TelemetryReadError(timeoutMessage, "telemetry_query_timeout");
+    if (isStorageReadFailure(error)) {
+      throw new TelemetryReadError(
+        "Telemetry storage could not be read just now. Retry the same request in a few minutes.",
+        "telemetry_storage_unavailable",
+      );
+    }
+    throw error;
   }
 }
 

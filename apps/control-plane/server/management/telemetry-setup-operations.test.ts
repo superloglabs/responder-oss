@@ -1,6 +1,8 @@
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TelemetryReadError } from "../../../../packages/core/src/telemetry/reads.js";
 import { callPurposeProperties, managementMcpRoutes, setupPromptText, splitCallPurpose } from "./mcp.js";
+import { managementApiRoutes } from "./routes.js";
 import { setupCheckProblems } from "./telemetry-setup-operations.js";
 
 const organizationId = "15151515-1515-4515-8515-151515151515";
@@ -58,7 +60,7 @@ vi.mock("../../../../packages/core/src/telemetry/client.js", async (importOrigin
 vi.mock("../../../../packages/core/src/telemetry/setup-status.js", () => ({ telemetrySetupStatus: mocks.status }));
 vi.mock("../telemetry/source-routes.js", () => ({ createSourceActions: () => mocks.actions }));
 
-const app = new Hono().route("/api/mcp", managementMcpRoutes);
+const app = new Hono().route("/api/mcp", managementMcpRoutes).route("/api/v1", managementApiRoutes);
 
 async function mcp(method: string, params?: Record<string, unknown>) {
   const response = await app.request("/api/mcp", {
@@ -229,6 +231,21 @@ describe("telemetry setup operations", () => {
     expect(await callTool("add_telemetry_source", { integrationAccountId: accountId, provider: "vercel" })).toMatchObject({
       body: { error: "Connect Vercel first" },
       isError: true,
+    });
+  });
+
+  it("answers a retryable 503 when telemetry storage can't be read", async () => {
+    mocks.status.mockRejectedValue(new TelemetryReadError(
+      "Telemetry storage could not be read just now. Retry the same request in a few minutes.",
+      "telemetry_storage_unavailable",
+    ));
+
+    const response = await app.request("/api/v1/telemetry/setup-check", { headers: { authorization: `Bearer ${token}` } });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      code: "telemetry_storage_unavailable",
+      error: "Telemetry storage could not be read just now. Retry the same request in a few minutes.",
     });
   });
 
