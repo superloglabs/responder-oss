@@ -400,6 +400,91 @@ describe("Daytona repository checkout", () => {
     }
   });
 
+  it.each([
+    ["the recursive update fails", "*\"--recursive\"*", ["recursive"]],
+    ["every update fails", "*", ["recursive", "first_level"]],
+  ])(
+    "keeps the parent checkout when %s on a broken submodule",
+    async (_case, failingUpdate, failedAttempts) => {
+      const session = fakeSession();
+      const temporaryDirectory = await mkdtemp(
+        join(tmpdir(), "responder-broken-submodule-test-"),
+      );
+      const binDirectory = join(temporaryDirectory, "bin");
+      const callsPath = join(temporaryDirectory, "git-calls");
+      let uploadedEntries = "";
+      await mkdir(binDirectory);
+      await writeFile(
+        join(binDirectory, "git"),
+        [
+          "#!/bin/sh",
+          `printf '%s\\n' "$*" >> '${callsPath}'`,
+          "case \" $* \" in",
+          `  *" rev-parse "*) printf '%s\\n' '${sha}' ;;`,
+          "  *\" worktree add \"*)",
+          "    for argument do destination=\"${previous:-}\"; previous=\"$argument\"; done",
+          "    mkdir -p \"$destination\"",
+          "    printf 'parent source\\n' > \"$destination/app.ts\"",
+          "    ;;",
+          "  *\" submodule update \"*)",
+          "    case \" $* \" in",
+          `      ${failingUpdate})`,
+          "        echo \"fatal: No url found for submodule path 'vendor/tool' in .gitmodules\" >&2",
+          "        exit 128 ;;",
+          "    esac ;;",
+          "esac",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      vi.stubEnv("PATH", `${binDirectory}:${process.env.PATH ?? ""}`);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+      try {
+        await expect(checkoutRuntimeRepositories(session, "version-id", {
+          createInstallationToken: vi.fn().mockResolvedValue("github-secret"),
+          fetch: vi.fn<typeof fetch>().mockRejectedValue(new Error("offline")),
+          getRepositories: vi.fn().mockResolvedValue([
+            {
+              defaultBranch: "main",
+              fullName: "example-org/example-repo",
+              installationId: 123,
+              private: true,
+            },
+          ]),
+          temporaryDirectory,
+          uploadArchive: vi.fn(async (_session, localPath) => {
+            const { stdout } = await execFileAsync("tar", ["-tzf", localPath]);
+            uploadedEntries = stdout;
+          }),
+        })).resolves.toEqual([
+          expect.objectContaining({ repository: "example-org/example-repo", sha }),
+        ]);
+
+        expect(uploadedEntries).toContain("./app.ts");
+        const updates = (await readFile(callsPath, "utf8"))
+          .split("\n")
+          .filter((call) => call.includes("submodule update"));
+        expect(updates).toHaveLength(2);
+        expect(updates[0]).toContain("--recursive");
+        expect(updates[1]).not.toContain("--recursive");
+        const warnings = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
+        expect(warnings.map((warning) => warning.attempt)).toEqual(failedAttempts);
+        for (const warning of warnings) {
+          expect(warning).toMatchObject({
+            event: "repository_submodule_update_failed",
+            repository: "example-org/example-repo",
+          });
+          expect(warning.error).toContain("No url found for submodule path");
+          expect(warning.error).not.toContain("github-secret");
+        }
+      } finally {
+        warn.mockRestore();
+        vi.unstubAllEnvs();
+        await rm(temporaryDirectory, { force: true, recursive: true });
+      }
+    },
+  );
+
   it.each([429, 503])(
     "falls back to an exact Git fetch when the archive host returns %i",
     async (status) => {
