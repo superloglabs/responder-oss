@@ -1,4 +1,4 @@
-import type { ClickHouseClient } from "@clickhouse/client";
+import { parseError, type ClickHouseClient } from "@clickhouse/client";
 import { describe, expect, it } from "vitest";
 import {
   missingResourceAttributes,
@@ -159,5 +159,23 @@ describe("telemetrySetupStatus", () => {
     const metrics = queries.filter((entry) => entry.query.includes("otel_metrics_"));
     expect(metrics.length).toBeGreaterThan(0);
     for (const entry of metrics) expect(entry.params.service).toBe("zz-api");
+  });
+
+  it("asks for a later retry when a metrics table can't be read", async () => {
+    const client = {
+      query: async ({ query }: { query: string }) => {
+        if (query.includes("otel_metrics_histogram")) {
+          throw parseError(
+            "Code: 33. DB::Exception: Cannot read all data. Bytes read: 0. Bytes expected: 8: (while reading prefix of column ResourceAttributes.key_superlog.project_id). (CANNOT_READ_ALL_DATA) (version 26.8.21.10 (official build))",
+          );
+        }
+        return { json: async () => [] };
+      },
+    } as unknown as ClickHouseClient;
+
+    await expect(telemetrySetupStatus(client, "org-1", range)).rejects.toMatchObject({
+      code: "telemetry_storage_unavailable",
+      name: "TelemetryReadError",
+    });
   });
 });

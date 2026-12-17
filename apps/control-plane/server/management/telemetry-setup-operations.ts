@@ -8,6 +8,7 @@ import { telemetrySetupStatus } from "../../../../packages/core/src/telemetry/se
 import { cellOrigin } from "../integrations/urls.js";
 import type { createSourceActions, SourceResult } from "../telemetry/source-routes.js";
 import { limitedTelemetryClient } from "../workspace-limits.js";
+import { telemetryReadErrorStatus } from "./telemetry-operations.js";
 import {
   telemetrySetupGuide,
   telemetrySetupStackGuide,
@@ -169,7 +170,7 @@ export const telemetrySetupOperations = [
         services = await telemetrySetupStatus(limitedTelemetryClient(client, context.organizationId), context.organizationId, range, input.service);
       } catch (error) {
         if (!(error instanceof TelemetryReadError)) throw error;
-        throw new ManagementError(error.code === "telemetry_query_timeout" ? 503 : 400, error.message, error.code);
+        throw new ManagementError(telemetryReadErrorStatus[error.code], error.message, error.code);
       }
       const keys = await listTelemetryIngestKeys(context.organizationId);
       return {

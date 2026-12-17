@@ -25,6 +25,7 @@ import {
   defineOperation,
   ManagementError,
   type ManagementContext,
+  type ManagementErrorStatus,
 } from "./operation.js";
 
 // Read-only access to the workspace's own logs, traces, and metrics. Every
@@ -130,7 +131,12 @@ async function telemetryClient(context: ManagementContext): Promise<TelemetryCli
   return limitedTelemetryClient(client, context.organizationId);
 }
 
-const errorStatus = { invalid_window: 400, telemetry_query_timeout: 503, trace_not_found: 404 } as const;
+export const telemetryReadErrorStatus = {
+  invalid_window: 400,
+  telemetry_query_timeout: 503,
+  telemetry_storage_unavailable: 503,
+  trace_not_found: 404,
+} as const satisfies Record<TelemetryReadError["code"], ManagementErrorStatus>;
 
 async function read<T>(context: ManagementContext, query: (client: TelemetryClient) => Promise<T>): Promise<T> {
   const client = await telemetryClient(context);
@@ -138,7 +144,7 @@ async function read<T>(context: ManagementContext, query: (client: TelemetryClie
     return await query(client);
   } catch (error) {
     if (!(error instanceof TelemetryReadError)) throw error;
-    throw new ManagementError(errorStatus[error.code], error.message, error.code);
+    throw new ManagementError(telemetryReadErrorStatus[error.code], error.message, error.code);
   }
 }
 

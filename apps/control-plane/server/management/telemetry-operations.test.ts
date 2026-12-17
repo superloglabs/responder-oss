@@ -329,6 +329,21 @@ describe("telemetry operations", () => {
     expect(mocks.queryLogs).not.toHaveBeenCalled();
   });
 
+  it("answers a retryable 503 when ClickHouse can't read its stored data", async () => {
+    mocks.queryLogs.mockRejectedValue(Object.assign(
+      new Error("Cannot read all data. Bytes read: 0. Bytes expected: 8: (while reading prefix of column ResourceAttributes.key_superlog.project_id). "),
+      { code: "33", type: "CANNOT_READ_ALL_DATA" },
+    ));
+
+    const response = await api("/telemetry/logs/search", { range: "15m" });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      code: "telemetry_storage_unavailable",
+      error: "Telemetry storage could not be read just now. Retry the same request in a few minutes.",
+    });
+  });
+
   it("asks for a narrower query when ClickHouse times out", async () => {
     mocks.queryLogs.mockRejectedValue(Object.assign(new Error("Timeout error."), { name: "Error" }));
 
