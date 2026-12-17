@@ -145,7 +145,8 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
 
   return <section className={`signalSetup${step === "repositories" ? " signalSetup--repositories" : ""}`}>
     {header}
-    <div className="signalIntro"><h2>{headings[step]}</h2><p>{descriptions[step]}</p></div>
+    {/* The plan step says what it offers, which depends on the workspace's billing. */}
+    {step !== "plan" && <div className="signalIntro"><h2>{headings[step]}</h2><p>{descriptions[step]}</p></div>}
     {error && <p className="signalError" role="alert">{error}</p>}
     {failedProvider && !(step === "slack" && failedProvider === "slack") && <p className="signalError" role="alert">
       Could not connect {sourceName(failedProvider)}. Try again{searchParams.get("reason") ? ` (${searchParams.get("reason")})` : ""}.{" "}

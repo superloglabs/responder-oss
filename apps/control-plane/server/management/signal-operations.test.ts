@@ -172,6 +172,12 @@ describe("Signal operations", () => {
       .toMatchObject({ code: "signal_unavailable" });
   });
 
+  it("says a locked finding needs a plan", async () => {
+    mocks.fetch.mockResolvedValueOnce(Response.json({ error: "Choose a plan to unlock this finding.", code: "locked" }, { status: 402 }));
+    expect((await callTool("get_signal_finding", { findingId: "SIG-015" })).body)
+      .toMatchObject({ code: "signal_finding_locked" });
+  });
+
   it("reports Signal being down without its details", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     mocks.fetch.mockRejectedValueOnce(new TypeError("fetch failed"));

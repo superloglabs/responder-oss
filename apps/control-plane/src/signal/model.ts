@@ -12,6 +12,9 @@ export interface SignalFindingSummary {
   service: string | null;
   status: SignalFindingStatus;
   postedAt: string;
+  // Posted after the workspace's free findings ran out, before it chose a
+  // plan. Only its title shows until it does. Missing from older servers.
+  locked?: boolean;
 }
 
 export interface SignalEvidence {
@@ -226,6 +229,25 @@ export interface SignalBilling {
   // Whether the workspace may choose how long Signal keeps its data: on
   // Team, or where the deployment does not bill.
   includesRetention?: boolean;
+  // The findings a workspace gets free once it adds a card, and whether it
+  // has. Missing from older servers.
+  freeFindings?: { count: number; granted: boolean };
+}
+
+// What a locked finding shows: what was found, not why.
+export interface SignalLockedFinding {
+  id: string;
+  title: string;
+  severity: SignalSeverity;
+  service: string | null;
+  status: SignalFindingStatus;
+  postedAt: string;
+}
+
+export class SignalFindingLockedError extends Error {
+  constructor(message: string, readonly finding: SignalLockedFinding) {
+    super(message);
+  }
 }
 
 export const signalPeriods = [7, 14, 30] as const;
@@ -253,8 +275,18 @@ export function fetchFindings(input: { days: SignalPeriod; limit?: number; searc
   return signalJson<{ total: number; findings: SignalFindingSummary[] }>(`/findings?${query}`);
 }
 
-export function fetchFinding(id: string) {
-  return signalJson<SignalFindingDetail>(`/findings/${encodeURIComponent(id)}`);
+// Throws SignalFindingLockedError for a locked finding.
+export async function fetchFinding(id: string) {
+  const response = await fetch(`/api/signal/findings/${encodeURIComponent(id)}`);
+  const body = (await response.json().catch(() => null)) as unknown;
+  if (response.status === 402 && isLocked(body)) throw new SignalFindingLockedError(body.error, body.finding);
+  if (!response.ok) throw new Error(apiErrorMessage(body, response.status));
+  return body as SignalFindingDetail;
+}
+
+function isLocked(body: unknown): body is { error: string; code: "locked"; finding: SignalLockedFinding } {
+  return typeof body === "object" && body !== null && (body as { code?: unknown }).code === "locked"
+    && typeof (body as { finding?: unknown }).finding === "object" && (body as { finding?: unknown }).finding !== null;
 }
 
 export function setFindingStatus(id: string, status: SignalFindingStatus) {
@@ -442,20 +474,36 @@ export function fetchSignalBilling() {
 }
 
 // Returns the checkout page, or no URL when the plan changed without one.
-// Checkout returns to Signal's plan, or to the workspace's members after an
-// upgrade to invite teammates.
-export function startSignalCheckout(planId: string, returnTo?: "/settings/workspace") {
+// Checkout returns to Signal's plan, to the workspace's members after an
+// upgrade to invite teammates, or to a finding the plan unlocks.
+export function startSignalCheckout(planId: string, returnTo?: "/settings/workspace" | `/signal/findings/${string}`) {
   return signalJson<{ url: string | null }>("/billing/checkout", jsonBody("POST", { planId, returnTo }));
+}
+
+// Grants the workspace's free findings once it has a card on file. Without
+// one, returns the page to add it, which comes back to setup.
+export function startSignalFreeFindings() {
+  return signalJson<{ granted: boolean; url: string | null }>("/billing/free-findings", jsonBody("POST", { returnTo: "/signal/setup/plan" }));
+}
+
+// Whether the workspace is on its free findings: granted, and no plan yet.
+export function onFreeFindings(billing: SignalBilling) {
+  return billing.enabled && billing.plan === null && billing.freeFindings?.granted === true;
+}
+
+// Whether the workspace can still add a card for its free findings.
+export function canStartFreeFindings(billing: SignalBilling) {
+  return billing.enabled && billing.plan === null && billing.freeFindings !== undefined && !billing.freeFindings.granted;
 }
 
 export function openSignalBillingPortal() {
   return signalJson<{ url: string }>("/billing/portal", { method: "POST" });
 }
 
-// Signal can be turned on with a plan, with findings granted by hand, or
-// where the deployment does not bill.
+// Signal can be turned on with a plan, with free findings or findings
+// granted by hand, or where the deployment does not bill.
 export function canTurnOnSignal(billing: SignalBilling) {
-  return !billing.enabled || billing.plan !== null || billing.included > 0;
+  return !billing.enabled || billing.plan !== null || billing.included > 0 || billing.freeFindings?.granted === true;
 }
 
 export function shortDate(date: Date) {

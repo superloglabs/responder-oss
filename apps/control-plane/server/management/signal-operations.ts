@@ -37,6 +37,8 @@ const findingSummarySchema = z.object({
   status: z.string(),
   subtitle: z.string(),
   title: z.string(),
+  locked: z.boolean().optional()
+    .describe("Posted after the workspace's free findings ran out. Only its title can be read until the workspace chooses a plan."),
 });
 
 const findingSchema = findingSummarySchema.extend({
@@ -86,6 +88,15 @@ async function readSignal<Schema extends z.ZodType>(
   if (response.status === 404) {
     await response.body?.cancel().catch(() => undefined);
     throw notFound();
+  }
+  // A locked finding: posted after the free findings, before a plan.
+  if (response.status === 402) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new ManagementError(
+      403,
+      "This finding is locked. A workspace owner or admin can choose a Signal plan to read it.",
+      "signal_finding_locked",
+    );
   }
   if (response.status === 403) {
     await response.body?.cancel().catch(() => undefined);
