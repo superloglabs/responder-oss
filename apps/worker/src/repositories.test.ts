@@ -485,6 +485,63 @@ describe("Daytona repository checkout", () => {
     },
   );
 
+  it("fails the download without retrying when Git is killed during the submodule update", async () => {
+    const session = fakeSession();
+    const temporaryDirectory = await mkdtemp(
+      join(tmpdir(), "responder-killed-submodule-test-"),
+    );
+    const binDirectory = join(temporaryDirectory, "bin");
+    const callsPath = join(temporaryDirectory, "git-calls");
+    await mkdir(binDirectory);
+    await writeFile(
+      join(binDirectory, "git"),
+      [
+        "#!/bin/sh",
+        `printf '%s\\n' "$*" >> '${callsPath}'`,
+        "case \" $* \" in",
+        `  *" rev-parse "*) printf '%s\\n' '${sha}' ;;`,
+        "  *\" worktree add \"*)",
+        "    for argument do destination=\"${previous:-}\"; previous=\"$argument\"; done",
+        "    mkdir -p \"$destination\"",
+        "    ;;",
+        // A timeout kills Git the same way.
+        "  *\" submodule update \"*) kill -TERM $$ ;;",
+        "esac",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PATH", `${binDirectory}:${process.env.PATH ?? ""}`);
+    const uploadArchive = vi.fn();
+
+    try {
+      await expect(checkoutRuntimeRepositories(session, "version-id", {
+        createInstallationToken: vi.fn().mockResolvedValue("github-secret"),
+        fetch: vi.fn<typeof fetch>().mockRejectedValue(new Error("offline")),
+        getRepositories: vi.fn().mockResolvedValue([
+          {
+            defaultBranch: "main",
+            fullName: "example-org/example-repo",
+            installationId: 123,
+            private: true,
+          },
+        ]),
+        temporaryDirectory,
+        uploadArchive,
+      })).rejects.toThrow(
+        "Unable to download example-org/example-repo@main using Git fallback",
+      );
+
+      const updates = (await readFile(callsPath, "utf8"))
+        .split("\n")
+        .filter((call) => call.includes("submodule update"));
+      expect(updates).toHaveLength(1);
+      expect(uploadArchive).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(temporaryDirectory, { force: true, recursive: true });
+    }
+  });
+
   it.each([429, 503])(
     "falls back to an exact Git fetch when the archive host returns %i",
     async (status) => {

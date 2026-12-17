@@ -364,6 +364,10 @@ async function updateSubmodulesBestEffort(
       });
       return;
     } catch (error) {
+      // A timeout or a killed Git is not a broken submodule, and retrying
+      // would wait out the timeout again, so it fails the download.
+      const { killed, signal } = error as { killed?: boolean; signal?: string | null };
+      if (killed || signal) throw error;
       console.warn(JSON.stringify({
         attempt: index === 0 ? "recursive" : "first_level",
         error: error instanceof Error ? error.message : String(error),
