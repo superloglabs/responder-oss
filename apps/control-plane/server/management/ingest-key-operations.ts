@@ -6,6 +6,7 @@ import {
   listTelemetryIngestKeys,
 } from "../../../../packages/core/src/db/telemetry-ingest-keys.js";
 import { telemetryCollectorUrl } from "../../../../packages/core/src/telemetry/client.js";
+import { sentryDsn } from "../../../../packages/core/src/telemetry/sources/sentry-envelope.js";
 import { cellOrigin } from "../integrations/urls.js";
 import { defineOperation, ManagementError, type ManagementContext } from "./operation.js";
 
@@ -81,6 +82,9 @@ export const ingestKeyOperations = [
       endpoint: z.string().describe("The OTLP/HTTP endpoint. SDKs add /v1/logs, /v1/traces, and /v1/metrics."),
       environment: z.record(z.string(), z.string()).describe("OpenTelemetry SDK settings for the key."),
       key: keySchema,
+      sentryDsn: z.string().describe(
+        "A Sentry DSN for the key. An app that uses a Sentry SDK can send its errors, traces, and logs here, alongside Sentry, with a second DSN. Add a service name as the path segment before /1 to name the service.",
+      ),
       token: z.string().describe("The key. It is not shown again."),
     }),
     async run(context, input) {
@@ -99,6 +103,7 @@ export const ingestKeyOperations = [
           OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf",
         },
         key: created.key,
+        sentryDsn: sentryDsn(cellOrigin(), created.token),
         token: created.token,
       };
     },

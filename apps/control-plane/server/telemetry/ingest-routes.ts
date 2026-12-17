@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
-import { createGunzip, gunzip } from "node:zlib";
-import { Hono } from "hono";
+import { brotliDecompress, createGunzip, gunzip, inflate } from "node:zlib";
+import { type Context, Hono } from "hono";
 import { cors } from "hono/cors";
 import {
   findTelemetryIngestKey,
@@ -29,6 +29,14 @@ import {
   metricStreamRequest,
 } from "../../../../packages/core/src/telemetry/sources/aws-firehose.js";
 import { parseVercelLogs, vercelLogsToOtlp } from "../../../../packages/core/src/telemetry/sources/vercel-logs.js";
+import {
+  ingestKeyFromSentryKey,
+  parseSentryEnvelope,
+  type SentryEnvelope,
+  sentryEnvelopeToOtlp,
+  sentryKeyFromAuthHeader,
+  sentryServicePattern,
+} from "../../../../packages/core/src/telemetry/sources/sentry-envelope.js";
 import { cellOrigin } from "../integrations/urls.js";
 import { workspaceIngestRequests } from "../workspace-limits.js";
 
@@ -42,9 +50,11 @@ import { workspaceIngestRequests } from "../workspace-limits.js";
 // requests from any origin. The ingest key only adds telemetry to its
 // workspace, and no response carries workspace data.
 //
-// Cloud providers that deliver in their own formats are converted to OTLP
-// first: Vercel log drains at /api/ingest/vercel/logs, and AWS Firehose
-// streams of CloudWatch metrics and logs at /api/ingest/aws/firehose/*.
+// Cloud providers and SDKs that deliver in their own formats are converted to
+// OTLP first: Vercel log drains at /api/ingest/vercel/logs, AWS Firehose
+// streams of CloudWatch metrics and logs at /api/ingest/aws/firehose/*, and
+// Sentry SDK envelopes at /api/ingest/sentry/[<service>/]api/<project>/envelope/
+// (see sentry-envelope.ts).
 //
 // Superlog's own Firehose stream delivers CloudWatch Logs subscriptions from
 // customer accounts (ADR 0015) at /api/ingest/aws/cloudwatch-logs, with a
@@ -119,6 +129,8 @@ const keyCacheLimit = 10_000;
 // buffer 1 MiB, and Vercel drains send smaller batches.
 const maxDecompressedBytes = 16 * 1024 * 1024;
 const gunzipAsync = promisify(gunzip);
+const inflateAsync = promisify(inflate);
+const brotliDecompressAsync = promisify(brotliDecompress);
 
 // The uncompressed size of a gzip body, counted as it streams so a body of
 // any size is measured without holding it decompressed. The forwarded body
@@ -135,12 +147,18 @@ function gunzippedSize(body: ArrayBuffer): Promise<number> {
 }
 
 // The request body, decompressed off the event loop when it was sent with
-// gzip.
+// gzip, deflate, or Brotli. Sentry SDKs send all three.
 async function requestBody(request: Request): Promise<Buffer> {
   const body = Buffer.from(await request.arrayBuffer());
-  return request.headers.get("content-encoding")?.toLowerCase() === "gzip"
-    ? await gunzipAsync(body, { maxOutputLength: maxDecompressedBytes })
-    : body;
+  const options = { maxOutputLength: maxDecompressedBytes };
+  switch (request.headers.get("content-encoding")?.toLowerCase()) {
+    case "gzip": return await gunzipAsync(body, options);
+    case "deflate": return await inflateAsync(body, options);
+    case "br": return await brotliDecompressAsync(body, options);
+    default:
+      if (body.length > maxDecompressedBytes) throw new RangeError(`The request body is larger than ${maxDecompressedBytes} bytes`);
+      return body;
+  }
 }
 
 function bearerToken(headers: Headers): string | null {
@@ -316,7 +334,74 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
     return reply(200, undefined, requestId);
   }
 
-  return new Hono()
+  // One Sentry envelope, converted to OTLP logs and traces. Sentry SDKs send
+  // the DSN's public key in the X-Sentry-Auth header, or, from JavaScript, as
+  // the sentry_key query parameter. They do not retry a failed envelope.
+  async function deliverSentryEnvelope(context: Context): Promise<Response> {
+    const collector = dependencies.collectorUrl();
+    const service = context.req.param("service");
+    if (!collector || (service !== undefined && !sentryServicePattern.test(service))) {
+      return context.json({ detail: "Not found" }, 404);
+    }
+    const sentryKey = sentryKeyFromAuthHeader(context.req.header("x-sentry-auth"))
+      ?? sentryKeyFromAuthHeader(context.req.header("authorization"))
+      ?? new URL(context.req.url).searchParams.get("sentry_key");
+    const key = sentryKey ? await workspaceFor(ingestKeyFromSentryKey(sentryKey)) : null;
+    if (!key) return context.json({ detail: "Use a Superlog DSN, whose public key is a Superlog ingest key" }, 401);
+    if (!(await allowed(key.organizationId))) return context.json({ detail: trialRequiredBody().error }, 402);
+    const release = inFlight.tryAcquire(key.organizationId);
+    if (!release) return context.json({ detail: busyBody.error }, 429, { "retry-after": "1" });
+    let envelope: SentryEnvelope;
+    try {
+      try {
+        envelope = parseSentryEnvelope(await requestBody(context.req.raw));
+      } catch (error) {
+        return context.json({ detail: error instanceof Error ? error.message : "Invalid envelope" }, 400);
+      }
+      const otlp = sentryEnvelopeToOtlp(envelope, { defaultService: service, nowMs: dependencies.now() });
+      const batches = [
+        { payload: otlp.logs, signal: "logs" as const, size: otlp.logs.resourceLogs.length },
+        { payload: otlp.traces, signal: "traces" as const, size: otlp.traces.resourceSpans.length },
+      ];
+      for (const batch of batches) {
+        if (batch.size === 0) continue;
+        const body = JSON.stringify(batch.payload);
+        const response = await forward({ body, collector, contentType: "application/json", organizationId: key.organizationId, signal: batch.signal });
+        if (!response || response.status >= 500 || response.status === 429) {
+          return context.json({ detail: "Telemetry ingest is unavailable" }, 503, { "retry-after": "5" });
+        }
+        // Such as logs that could not be masked.
+        if (!response.ok) return context.json({ detail: `Telemetry ingest rejected the envelope with HTTP ${response.status}` }, 400);
+        await meter(key.organizationId, batch.signal, () => Buffer.byteLength(body));
+      }
+    } finally {
+      release();
+    }
+    void dependencies.recordUse(key.keyId).catch(() => undefined);
+    const eventId = envelope.header.event_id;
+    return context.json({ id: typeof eventId === "string" ? eventId : null }, 200);
+  }
+
+  // Browsers send envelopes straight from the page, like OTLP.
+  const app = new Hono().use(
+    "/sentry/*",
+    cors({
+      allowHeaders: ["authorization", "content-encoding", "content-type", "x-sentry-auth"],
+      allowMethods: ["POST", "OPTIONS"],
+      exposeHeaders: ["retry-after", "x-sentry-rate-limits"],
+      maxAge: 86_400,
+      origin: "*",
+    }),
+  );
+  // Sentry SDKs ask for <DSN path>/api/<project>/envelope/. The path is
+  // /api/ingest/sentry, or /api/ingest/sentry/<service> to name the service.
+  for (const prefix of ["/sentry", "/sentry/:service"]) {
+    for (const suffix of ["/api/:project/envelope/", "/api/:project/envelope"]) {
+      app.post(`${prefix}${suffix}`, deliverSentryEnvelope);
+    }
+  }
+
+  return app
     .use(
       "/v1/*",
       cors({

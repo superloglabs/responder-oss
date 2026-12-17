@@ -1495,6 +1495,25 @@ since the batch also carries other workspaces' logs. The batch is still
 answered `503` when delivery for another workspace in it is busy or fails in a
 way worth retrying, so Firehose resends it then.
 
+Apps that already use a Sentry SDK can send to
+`<cell>/api/ingest/sentry/[<service>/]api/<project>/envelope/` through a
+second DSN, `https://<hex of the ingest key>@<cell host>/api/ingest/sentry/1`.
+The key is written in hex because the JavaScript SDK accepts only word
+characters in a DSN's public key. The service name is the first of: a
+`service.name` or `service` tag, a path segment before `/1`, a mobile app's
+name, the name in a `name@version` release, or the SDK.
+`create_ingest_key` returns the DSN. Error and message events become logs at
+the event's level. An event with an exception carries it in `exception.*`
+attributes; events at error level or above become error issues. Browser events
+keep their files' debug IDs for symbolication.
+Transactions and spans become spans, and Sentry logs become logs. Sessions,
+replays, profiles, attachments, and client reports are dropped. In JavaScript,
+`makeMultiplexedTransport` (from `@sentry/browser` or `@sentry/react` in
+browsers, `@sentry/core` in Node) sends every envelope to both DSNs; the
+matcher returns both, since the `init` DSN is used only when it returns none.
+Python has no such option; a small `Transport` subclass that passes each
+envelope to two `HttpTransport`s does the same.
+
 The MCP server also guides an agent through setting up a workspace's
 telemetry. `get_telemetry_setup_guide` returns the steps: explain Superlog,
 send telemetry with OpenTelemetry in code, telemetry sources, or both, verify

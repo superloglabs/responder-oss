@@ -29,6 +29,27 @@ export type OtlpLogsRequest = {
   }>;
 };
 
+export type OtlpSpan = {
+  attributes: OtlpKeyValue[];
+  endTimeUnixNano: string;
+  // 1 internal, 2 server, 3 client, 4 producer, 5 consumer.
+  kind: number;
+  name: string;
+  parentSpanId?: string;
+  spanId: string;
+  startTimeUnixNano: string;
+  // 0 unset, 1 ok, 2 error.
+  status: { code: number; message?: string };
+  traceId: string;
+};
+
+export type OtlpTracesRequest = {
+  resourceSpans: Array<{
+    resource: { attributes: OtlpKeyValue[] };
+    scopeSpans: Array<{ scope: { name: string }; spans: OtlpSpan[] }>;
+  }>;
+};
+
 // An attribute, or null for an empty value. Objects and arrays are kept as
 // JSON text.
 export function attribute(key: string, value: unknown): OtlpKeyValue | null {
