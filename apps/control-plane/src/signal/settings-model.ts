@@ -1,4 +1,4 @@
-import type { SignalCooldownHours, SignalRetentionDays, SignalSeverity } from "./model";
+import type { SignalCooldownHours, SignalRetentionDays, SignalSettings, SignalSeverity } from "./model";
 
 export const severityOptions: Array<{ value: SignalSeverity; label: string }> = [
   { value: "SEV-1", label: "SEV-1" },
@@ -29,6 +29,16 @@ export function capOptions(max: number, current: number | null) {
   const values = new Set([...capPresets.filter((value) => value <= max), max]);
   if (current !== null && current <= max) values.add(current);
   return [...values].sort((a, b) => a - b);
+}
+
+const fixPullRequestsAbout = "Signal fixes the problem in your selected repositories, opens a pull request, and posts it in the finding's thread.";
+
+export function fixPullRequestsDescription(settings: Pick<SignalSettings, "fixPullRequests" | "repositoryIds">) {
+  if (!settings.fixPullRequests) return `Add an Open a fix PR button to findings in Slack. ${fixPullRequestsAbout}`;
+  if (settings.repositoryIds.length === 0) {
+    return "Findings posted from now on have Open a fix PR, but Signal has no repositories to change. Choose them under Sources.";
+  }
+  return `Findings posted from now on have Open a fix PR. ${fixPullRequestsAbout}`;
 }
 
 export const maxSkippedServices = 50;

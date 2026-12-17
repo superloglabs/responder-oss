@@ -21,6 +21,7 @@ import { sourceActions, type SourceActions } from "./setup-data";
 import { CodingAgentRows, TestMessageButton, TestMessageResult } from "./coding-agents";
 import { useTestMessage } from "./coding-agents-model";
 import { DiscordWebhook } from "./discord";
+import { fixPullRequestsDescription } from "./settings-model";
 import { ChannelSelect } from "./setup-shared";
 import { SettingsGroup, SettingsPage, SettingsRow, SourceRow } from "./shared";
 
@@ -90,8 +91,17 @@ export function SettingsNotifications({ data, save, saved, setSettings, status }
         <ReplicasWebhook connected={settings.replicas.connected} onSaved={(next) => setSettings(next, true)} />
       </div>
     </SettingsGroup>
+    <SettingsGroup title="Fix pull requests">
+      <div className="signalSettingsCard signalSettingsCard--rows">
+        <SettingsRow label="Open a fix PR" description={fixPullRequestsDescription(settings)}>
+          <Switch className="signalSwitch" aria-label="Open a fix PR" checked={settings.fixPullRequests}
+            label={settings.fixPullRequests ? "On" : "Off"} onCheckedChange={(fixPullRequests) => save({ fixPullRequests })} />
+        </SettingsRow>
+      </div>
+    </SettingsGroup>
   </SettingsPage>;
 }
+
 
 const jiraPath = "/signal/setup/context/jira";
 
