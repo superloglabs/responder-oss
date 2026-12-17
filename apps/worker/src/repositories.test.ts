@@ -514,7 +514,7 @@ describe("Daytona repository checkout", () => {
     const uploadArchive = vi.fn();
 
     try {
-      await expect(checkoutRuntimeRepositories(session, "version-id", {
+      const failure = checkoutRuntimeRepositories(session, "version-id", {
         createInstallationToken: vi.fn().mockResolvedValue("github-secret"),
         fetch: vi.fn<typeof fetch>().mockRejectedValue(new Error("offline")),
         getRepositories: vi.fn().mockResolvedValue([
@@ -527,9 +527,13 @@ describe("Daytona repository checkout", () => {
         ]),
         temporaryDirectory,
         uploadArchive,
-      })).rejects.toThrow(
+      });
+      await expect(failure).rejects.toThrow(
         "Unable to download example-org/example-repo@main using Git fallback",
       );
+      await expect(failure).rejects.toMatchObject({
+        cause: expect.objectContaining({ signal: "SIGTERM" }),
+      });
 
       const updates = (await readFile(callsPath, "utf8"))
         .split("\n")
