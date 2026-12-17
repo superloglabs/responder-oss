@@ -8,7 +8,7 @@ import {
 import {
   prebuiltHarnessRoot,
   requireSandboxConfig,
-  sandboxHome,
+  sandboxHomeFor,
   sandboxProvider,
   vercelSandboxPath,
   type VercelSandboxConfig,
@@ -39,8 +39,11 @@ export class SubscriptionSandboxNotFoundError extends Error {
   }
 }
 
-export function subscriptionSandboxRoot(name: string): string {
-  return `${sandboxHome}/.responder-${name}`;
+export function subscriptionSandboxRoot(
+  name: string,
+  environment: NodeJS.ProcessEnv = process.env,
+): string {
+  return `${sandboxHomeFor(environment)}/.responder-${name}`;
 }
 
 // Links the client to <root>/node_modules/.bin/codex: the snapshot's prebuilt

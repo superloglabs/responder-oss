@@ -27,15 +27,17 @@ interface SubscriptionOwner {
   organizationId: string;
 }
 
-const root = subscriptionSandboxRoot("subscription-refresh");
 
 // The official client refreshes its own login; Responder never calls the
 // provider token endpoint. `account/read` reports success even when the
 // refresh fails, so callers check the stored expiry afterwards.
 export const subscriptionRefreshRunner = `
 import { spawn } from "node:child_process";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
-const root = ${JSON.stringify(root)};
+// The runner sits in the sandbox folder it works in.
+const root = dirname(fileURLToPath(import.meta.url));
 const child = spawn(process.argv[2], ["app-server", "--config", 'cli_auth_credentials_store="file"'], { env: { PATH: process.env.PATH, HOME: root, CODEX_HOME: root + "/auth" }, stdio: ["pipe", "pipe", "ignore"] });
 const send = (value) => child.stdin.write(JSON.stringify(value) + "\\n");
 let done = false;
@@ -65,6 +67,7 @@ export async function refreshSubscriptionInSandbox(
   owner: SubscriptionOwner,
   environment: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
+  const root = subscriptionSandboxRoot("subscription-refresh", environment);
   const lease = { ...owner, leaseId: crypto.randomUUID() };
   let sandbox: SubscriptionSandbox | undefined;
   let leased = false;

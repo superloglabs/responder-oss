@@ -41,8 +41,11 @@ writeFileSync(${JSON.stringify(`${root}/out.json`)}, JSON.stringify({ read: auth
       expect(started.trim()).toBe("started");
 
       const again = await connectSubscriptionSandbox(sandbox.id);
-      expect((await again.readFile(`${root}/started`)).toString().trim()).toBe("started");
-      await again.close();
+      try {
+        expect((await again.readFile(`${root}/started`)).toString().trim()).toBe("started");
+      } finally {
+        await again.close();
+      }
 
       await sandbox.delete();
       deleted = true;

@@ -61,10 +61,12 @@ export function requireSandboxConfig(
   };
 }
 
+export function sandboxHomeFor(environment: NodeJS.ProcessEnv = process.env): string {
+  return sandboxProvider(environment) === "vercel" ? "/home/vercel-sandbox" : "/home/daytona";
+}
+
 // Vercel requires the workspace to stay under /vercel/sandbox.
-export const sandboxHome = sandboxProvider() === "vercel"
-  ? "/home/vercel-sandbox"
-  : "/home/daytona";
+export const sandboxHome = sandboxHomeFor();
 export const sandboxWorkspaceRoot = sandboxProvider() === "vercel"
   ? "/vercel/sandbox"
   : "/home/daytona/workspace";

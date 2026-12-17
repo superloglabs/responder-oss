@@ -25,9 +25,9 @@ rl.on("line", line => {
  }
 });
 `;
-    expect(subscriptionLoginRunner).toContain("/home/daytona/.responder-subscription-login");
+    expect(subscriptionLoginRunner).not.toContain("/home/");
     await writeFile(join(root, "node_modules/.bin/codex"), fakeServer, { mode: 0o700 });
-    await writeFile(join(root, "login.mjs"), subscriptionLoginRunner.replaceAll("/home/daytona/.responder-subscription-login", root));
+    await writeFile(join(root, "login.mjs"), subscriptionLoginRunner);
     const process = spawn("node", [join(root, "login.mjs")], { stdio: "ignore" });
     await new Promise<void>((resolve, reject) => { process.on("error", reject); process.on("exit", code => code === 0 ? resolve() : reject(new Error("Managed login runner failed"))); });
     const status = await readFile(join(root, "status.json"), "utf8");

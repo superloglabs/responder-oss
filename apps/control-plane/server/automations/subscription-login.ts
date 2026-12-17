@@ -19,9 +19,12 @@ const root = subscriptionSandboxRoot("subscription-login");
 // never through a shell command or process output.
 export const subscriptionLoginRunner = `
 import { spawn } from "node:child_process";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { writeFileSync, renameSync } from "node:fs";
-const root = ${JSON.stringify(root)};
+// The runner sits in the sandbox folder it works in.
+const root = dirname(fileURLToPath(import.meta.url));
 const status = (value) => { writeFileSync(root + "/status.tmp", JSON.stringify(value), { mode: 0o600 }); renameSync(root + "/status.tmp", root + "/status.json"); };
 status({ status: "starting" });
 const child = spawn(root + "/node_modules/.bin/codex", ["app-server", "--config", 'cli_auth_credentials_store="file"'], { env: { PATH: process.env.PATH, HOME: root, CODEX_HOME: root + "/auth" }, stdio: ["pipe", "pipe", "ignore"] });
