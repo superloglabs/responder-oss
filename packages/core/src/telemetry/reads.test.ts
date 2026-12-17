@@ -47,7 +47,11 @@ describe("timedRead", () => {
 
   it("asks for a narrower query when ClickHouse times out", async () => {
     await expect(timedRead(() => Promise.reject(Object.assign(new Error("Timeout error."), { code: "159" }))))
-      .rejects.toMatchObject({ code: "telemetry_query_timeout", name: "TelemetryReadError" });
+      .rejects.toMatchObject({
+        code: "telemetry_query_timeout",
+        message: "The query did not finish in time. Retry with a shorter window, more filters, or a lower limit.",
+        name: "TelemetryReadError",
+      });
   });
 
   it("passes other ClickHouse errors on unchanged", async () => {
