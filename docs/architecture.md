@@ -49,8 +49,8 @@ types. `drizzle/` contains the ordered schema history.
   detectors and adds text-pattern or attribute-key rules; owners and admins
   change them. Masking covers log bodies, log attributes, and resource and
   scope attributes, in OTLP protobuf or JSON, plain or gzip, from every log
-  path: `/api/ingest/v1/logs`, Vercel drains, Firehose, CloudWatch Logs
-  subscriptions, and the worker's pulled sources. Patterns run on RE2
+  path: `/api/ingest/v1/logs`, Vercel drains, Sentry envelopes, Firehose,
+  CloudWatch Logs subscriptions, and the worker's pulled sources. Patterns run on RE2
   (`re2js`) in linear time. Logs that cannot be decoded are refused with
   `400`, and when the rules cannot be read ingest answers `503`, so nothing
   is stored unmasked. Rules are cached for 30 seconds per process. Traces
@@ -356,8 +356,8 @@ holds the plan and the checks.
   telemetry and checks again within 15 seconds.
 - A GB is 10^9 bytes of the uncompressed OTLP payload the collector accepted,
   of any signal: the decompressed body of an OTLP request, and the converted
-  OTLP of Vercel drains, AWS Firehose, CloudWatch Logs subscriptions, and
-  pulled sources. Refused and rejected payloads are not counted.
+  OTLP of Vercel drains, Sentry envelopes, AWS Firehose, CloudWatch Logs
+  subscriptions, and pulled sources. Refused and rejected payloads are not counted.
 - Each process adds up bytes in memory by workspace, signal, and hour, and
   every 15 seconds adds them to `telemetry_usage` (one row per workspace,
   signal, and hour). A failed write keeps its counts for the next one. Writes

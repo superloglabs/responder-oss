@@ -1,4 +1,4 @@
-import { gzipSync } from "node:zlib";
+import { brotliCompressSync, gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { compileLogMasking } from "../../../../packages/core/src/telemetry/log-masking.js";
 import { createIngestRoutes, type IngestRouteDependencies } from "./ingest-routes.js";
@@ -561,5 +561,130 @@ describe("log masking at ingest", () => {
       method: "POST",
     });
     expect(response.status).toBe(400);
+  });
+});
+
+describe("Sentry envelope ingest", () => {
+  const hexKey = Buffer.from(token).toString("hex");
+  const errorEnvelope = [
+    JSON.stringify({ event_id: "9ec79c33ec9942ab8353589fcb2e04dc", sent_at: "2026-12-17T10:00:00Z" }),
+    JSON.stringify({ type: "event" }),
+    JSON.stringify({
+      exception: { values: [{ stacktrace: { frames: [{ abs_path: "/app/src/orders.ts", function: "loadOrder", lineno: 4 }] }, type: "TypeError", value: "x is undefined" }] },
+      platform: "node",
+      release: "checkout@1.0.0",
+      timestamp: 1_765_000_000,
+    }),
+    JSON.stringify({ type: "transaction" }),
+    JSON.stringify({
+      contexts: { trace: { op: "http.server", span_id: "1111111111111111", trace_id: "0af7651916cd43dd8448eb211c80319c" } },
+      start_timestamp: 1_765_000_000,
+      timestamp: 1_765_000_001,
+      transaction: "GET /orders",
+    }),
+    JSON.stringify({ type: "client_report" }),
+    "{}",
+  ].join("\n");
+
+  function forwarded(dependencies: IngestRouteDependencies) {
+    return vi.mocked(dependencies.forward).mock.calls.map(([url, init]) => ({
+      body: JSON.parse(String(init!.body)) as Record<string, unknown>,
+      headers: init!.headers as Headers,
+      url: String(url),
+    }));
+  }
+
+  it("takes the key from the JavaScript SDK's query string and forwards logs and traces", async () => {
+    const { app, dependencies } = routes();
+
+    const response = await app.request(`/sentry/api/1/envelope/?sentry_key=${hexKey}&sentry_version=7`, {
+      body: errorEnvelope,
+      headers: { "content-type": "text/plain;charset=UTF-8", origin: "https://shop.example" },
+      method: "POST",
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ id: "9ec79c33ec9942ab8353589fcb2e04dc" });
+    expect(response.headers.get("access-control-allow-origin")).toBe("*");
+    expect(dependencies.findKey).toHaveBeenCalledWith(token);
+    const [logs, traces] = forwarded(dependencies);
+    expect(logs!.url).toBe("http://collector.telemetry.internal:4318/v1/logs");
+    expect(logs!.headers.get("x-superlog-project-id")).toBe(organizationId);
+    expect(JSON.stringify(logs!.body)).toContain('"exception.type"');
+    expect(traces!.url).toBe("http://collector.telemetry.internal:4318/v1/traces");
+    expect(JSON.stringify(traces!.body)).toContain("GET /orders");
+    expect(dependencies.recordUse).toHaveBeenCalledWith("key-1");
+  });
+
+  it("takes the key from X-Sentry-Auth, a gzip or Brotli body, and the service in the DSN path", async () => {
+    const { app, dependencies } = routes();
+    const auth = { "x-sentry-auth": `Sentry sentry_key=${hexKey}, sentry_version=7, sentry_client=sentry.python/2.40.0` };
+
+    const gzip = await app.request("/sentry/checkout/api/1/envelope/", {
+      body: gzipSync(errorEnvelope),
+      headers: { ...auth, "content-encoding": "gzip", "content-type": "application/x-sentry-envelope" },
+      method: "POST",
+    });
+    const brotli = await app.request("/sentry/api/1/envelope", {
+      body: brotliCompressSync(errorEnvelope),
+      headers: { ...auth, "content-encoding": "br" },
+      method: "POST",
+    });
+
+    expect([gzip.status, brotli.status]).toEqual([200, 200]);
+    const service = (call: { body: Record<string, unknown> }) =>
+      JSON.stringify(call.body).match(/"service.name","value":\{"stringValue":"([^"]+)"/u)?.[1];
+    const calls = forwarded(dependencies);
+    expect(service(calls[0]!)).toBe("checkout");
+    expect(service(calls[2]!)).toBe("checkout");
+  });
+
+  it("acknowledges an envelope with nothing to store without forwarding", async () => {
+    const { app, dependencies } = routes();
+
+    const response = await app.request(`/sentry/api/1/envelope/?sentry_key=${hexKey}`, {
+      body: `{}\n{"type":"session"}\n{"status":"ok"}\n`,
+      method: "POST",
+    });
+
+    expect(response.status).toBe(200);
+    expect(dependencies.forward).not.toHaveBeenCalled();
+  });
+
+  it("rejects bad keys, bad envelopes, and bad service names", async () => {
+    const missing = routes({ findKey: vi.fn(async () => null) });
+    expect((await missing.app.request(`/sentry/api/1/envelope/?sentry_key=${hexKey}`, { body: errorEnvelope, method: "POST" })).status).toBe(401);
+    expect((await missing.app.request("/sentry/api/1/envelope/", { body: errorEnvelope, method: "POST" })).status).toBe(401);
+
+    const valid = routes();
+    expect((await valid.app.request(`/sentry/api/1/envelope/?sentry_key=${hexKey}`, { body: "not an envelope", method: "POST" })).status).toBe(400);
+    expect((await valid.app.request(`/sentry/bad%20name/api/1/envelope/?sentry_key=${hexKey}`, { body: errorEnvelope, method: "POST" })).status).toBe(404);
+    expect(valid.dependencies.forward).not.toHaveBeenCalled();
+  });
+
+  it("asks the SDK to back off when the collector or the workspace is busy", async () => {
+    const down = routes({ forward: vi.fn(async () => new Response("busy", { status: 503 })) });
+    const response = await down.app.request(`/sentry/api/1/envelope/?sentry_key=${hexKey}`, { body: errorEnvelope, method: "POST" });
+    expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("5");
+
+    const full = routes({ inFlight: { tryAcquire: () => null } });
+    const busy = await full.app.request(`/sentry/api/1/envelope/?sentry_key=${hexKey}`, { body: errorEnvelope, method: "POST" });
+    expect(busy.status).toBe(429);
+    expect(busy.headers.get("retry-after")).toBe("1");
+  });
+
+  it("refuses with 402 before the trial and counts the converted OTLP after", async () => {
+    const record = vi.fn();
+    const closed = routes({ billing: { allowed: async () => false, metered: async () => true, record } });
+    expect((await closed.app.request(`/sentry/api/1/envelope/?sentry_key=${hexKey}`, { body: errorEnvelope, method: "POST" })).status).toBe(402);
+
+    const open = routes({ billing: { allowed: async () => true, metered: async () => true, record } });
+    await open.app.request(`/sentry/api/1/envelope/?sentry_key=${hexKey}`, { body: errorEnvelope, method: "POST" });
+    const [logs, traces] = forwarded(open.dependencies);
+    expect(record.mock.calls).toEqual([
+      [organizationId, "logs", Buffer.byteLength(JSON.stringify(logs!.body))],
+      [organizationId, "traces", Buffer.byteLength(JSON.stringify(traces!.body))],
+    ]);
   });
 });

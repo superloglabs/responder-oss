@@ -128,6 +128,7 @@ describe("ingest key operations", () => {
         OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf",
       },
       key,
+      sentryDsn: `http://${Buffer.from(ingestToken).toString("hex")}@localhost:3000/api/ingest/sentry/1`,
       token: ingestToken,
     });
     expect(mocks.create).toHaveBeenCalledWith({ createdBy: userId, name: "checkout-api production", organizationId });
