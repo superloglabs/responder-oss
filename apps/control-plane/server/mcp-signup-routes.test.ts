@@ -25,6 +25,7 @@ function setup(overrides: Partial<McpSignupRouteDependencies> = {}) {
     grantCapability: vi.fn(async () => undefined),
     hasCapability: vi.fn(async () => true),
     paygWorkspaces: vi.fn(async () => []),
+    signalPlan: vi.fn(async () => false),
     status: vi.fn(async () => ({ active: false, cardlessEndsAt: null, required: true, trialEndsAt: null })),
     verifyQuery: vi.fn(async (query: string) => query === oauthQuery),
     withPersonLock: vi.fn(async (_userId: string, run: () => Promise<unknown>) => run()) as McpSignupRouteDependencies["withPersonLock"],
@@ -286,6 +287,40 @@ describe("MCP sign-up routes", () => {
     const response = await app.request("https://superlog.test/api/mcp-signup/trial");
 
     expect(await response.json()).toEqual({ active: true, billingEnabled: true, canStart: true, cardlessEndsAt: null, trialEndsAt: "2026-12-11T00:00:00.000Z" });
+  });
+
+  it("says, when asked, whether a workspace without the trial pays for Signal", async () => {
+    const paying = setup({ signalPlan: vi.fn(async () => true) });
+
+    const response = await paying.app.request("https://superlog.test/api/mcp-signup/trial?signal=1");
+
+    expect(await response.json()).toMatchObject({ active: false, signalPlan: true });
+    expect(paying.dependencies.signalPlan).toHaveBeenCalledWith({ organizationId, role: "admin", userId });
+
+    // Other pages don't ask, and don't wait for Signal.
+    const plain = await (await paying.app.request("https://superlog.test/api/mcp-signup/trial")).json();
+    expect(plain).not.toHaveProperty("signalPlan");
+    expect(paying.dependencies.signalPlan).toHaveBeenCalledTimes(1);
+
+    // A workspace whose trial runs needs no answer.
+    const started = setup({
+      signalPlan: vi.fn(async () => true),
+      status: vi.fn(async () => ({ active: true, cardlessEndsAt: null, required: true, trialEndsAt: null })),
+    });
+    expect(await (await started.app.request("https://superlog.test/api/mcp-signup/trial?signal=1")).json())
+      .not.toHaveProperty("signalPlan");
+    expect(started.dependencies.signalPlan).not.toHaveBeenCalled();
+  });
+
+  it("asks for the trial when Signal can't say whether the workspace pays", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { app } = setup({ signalPlan: vi.fn().mockRejectedValue(new Error("Signal answered 500")) });
+
+    const response = await app.request("https://superlog.test/api/mcp-signup/trial?signal=1");
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ active: false, signalPlan: false });
+    consoleError.mockRestore();
   });
 
   it("passes on when a cardless trial ends", async () => {

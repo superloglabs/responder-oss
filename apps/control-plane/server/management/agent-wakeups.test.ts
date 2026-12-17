@@ -365,7 +365,7 @@ describe("agent wakeups", () => {
     expect(signalOnly.filter((name) => !["list_subscriptions", "subscribe_events", "unsubscribe_events"].includes(name)).sort())
       .toEqual([
         "add_telemetry_source", "check_telemetry_setup", "create_ingest_key", "get_signal_finding",
-        "get_telemetry_setup_guide", "get_trace", "list_ingest_keys", "list_services",
+        "get_telemetry_setup_guide", "get_trace", "list_ingest_keys", "list_services", "list_signal_findings",
         "list_telemetry_source_choices", "list_telemetry_sources",
         "query_logs", "query_metrics", "query_traces", "watch_logs", "watch_signal_findings",
       ]);

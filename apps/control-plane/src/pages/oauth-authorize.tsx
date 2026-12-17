@@ -98,17 +98,18 @@ function Consent({
   const oauthQuery = signedOAuthQuery(window.location.search);
 
   // A workspace made on this page whose checkout was left unfinished comes
-  // back to its trial step.
+  // back to its trial step. One that pays for Signal connects without it,
+  // for Signal's tools.
   useEffect(() => {
     if (step !== "choose" || !activeOrganizationId) return;
     let cancelled = false;
-    void fetch("/api/mcp-signup/trial", { credentials: "include" })
+    void fetch("/api/mcp-signup/trial?signal=1", { credentials: "include" })
       .then((response) => (response.ok ? response.json() : null))
       .catch(() => null)
       .then((status: unknown) => {
         if (cancelled || !status) return;
-        const { active } = status as { active?: unknown };
-        if (active === false) setStep("trial");
+        const { active, signalPlan } = status as { active?: unknown; signalPlan?: unknown };
+        if (active === false && signalPlan !== true) setStep("trial");
       });
     return () => {
       cancelled = true;
