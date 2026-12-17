@@ -66,9 +66,7 @@ export interface AutomationHarnessInput {
   workspacePath: string;
 }
 
-// The sandbox snapshot installs the pinned harnesses here. A harness uses its
-// prebuilt copy when the version matches and installs its own otherwise.
-export const prebuiltHarnessRoot = "/opt/responder";
+export { prebuiltHarnessRoot } from "@responder/core/sandbox-config";
 export const prebuiltHarnessMarker = "responder-harness=prebuilt";
 
 export interface AutomationContextServer {

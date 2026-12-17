@@ -1,14 +1,19 @@
-import { Daytona } from "@daytona/sdk";
 import { z } from "zod";
-import { daytonaClientOptions, requireDaytonaClientConfig, isDaytonaNotFound } from "../../../../packages/core/src/daytona-config.js";
-import { parseSubscriptionAuth, subscriptionCliVersion, type SubscriptionLoginTransport } from "../../../../packages/core/src/automations/chatgpt-subscription.js";
+import { parseSubscriptionAuth, type SubscriptionLoginTransport } from "../../../../packages/core/src/automations/chatgpt-subscription.js";
+import {
+  connectSubscriptionSandbox,
+  createSubscriptionSandbox,
+  subscriptionClientSetup,
+  subscriptionSandboxRoot,
+  SubscriptionSandboxNotFoundError,
+} from "../../../../packages/core/src/automations/subscription-sandbox.js";
 
 export class SubscriptionLoginError extends Error {
   constructor(readonly stage: "sandbox" | "status" | "authorization" | "credentials", readonly retryable: boolean) {
     super(stage === "authorization" ? "ChatGPT did not complete authorization. Start a new connection and approve the device code." : stage === "credentials" ? "ChatGPT authorization completed, but the credential cache could not be loaded." : "Could not reach the sign-in sandbox. Retrying…");
   }
 }
-const root = "/home/daytona/.responder-subscription-login";
+const root = subscriptionSandboxRoot("subscription-login");
 // The managed app server owns OAuth, PKCE, token exchange, and token refresh.
 // Status files contain only UI state. Credential files are read through the SDK,
 // never through a shell command or process output.
@@ -52,53 +57,50 @@ const statusSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("connected") }),
   z.object({ status: z.literal("failed") }),
 ]);
-function client() { return new Daytona(daytonaClientOptions(requireDaytonaClientConfig())); }
 export const subscriptionLoginTransport: SubscriptionLoginTransport = {
   async start() {
-    const config = requireDaytonaClientConfig();
-    const sdk = client();
-    let sandbox;
+    // The runner gives up after 15 minutes; the sandbox outlives it.
+    const sandbox = await createSubscriptionSandbox({ name: "login", lifetimeMinutes: 20 });
     try {
-      sandbox = await sdk.create({ snapshot: config.sandboxSnapshotName, name: `responder-login-${crypto.randomUUID()}`, ephemeral: true, autoStopInterval: 20, autoDeleteInterval: 0 }, { timeout: 60 });
-      const setup = await sandbox.process.executeCommand(`umask 077; mkdir -p ${root}/auth; npm install --prefix ${root} --ignore-scripts --no-audit --no-fund --no-package-lock --no-save @openai/codex@${subscriptionCliVersion}`, undefined, undefined, 60);
-      if (setup.exitCode !== 0) throw new Error("Unable to prepare subscription sign-in");
-      await sandbox.fs.uploadFile(Buffer.from(subscriptionLoginRunner), `${root}/login.mjs`);
-      await sandbox.process.createSession("subscription-login");
-      await sandbox.process.executeSessionCommand("subscription-login", { command: `node ${root}/login.mjs`, runAsync: true });
+      if (await sandbox.run(subscriptionClientSetup(root), 60) !== 0) throw new Error("Unable to prepare subscription sign-in");
+      await sandbox.writeFile(`${root}/login.mjs`, subscriptionLoginRunner);
+      await sandbox.start(`node ${root}/login.mjs`);
       for (let attempt = 0; attempt < 40; attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 500));
         let status;
-        try { status = statusSchema.parse(JSON.parse((await sandbox.fs.downloadFile(`${root}/status.json`)).toString())); }
+        try { status = statusSchema.parse(JSON.parse((await sandbox.readFile(`${root}/status.json`)).toString())); }
         catch { continue; }
         if (status.status === "failed") throw new Error("Unable to start ChatGPT sign-in");
-        if (status.status === "pending") return { sandboxId: sandbox.id, userCode: status.userCode, verificationUrl: status.verificationUrl };
+        if (status.status === "pending") {
+          await sandbox.close();
+          return { sandboxId: sandbox.id, userCode: status.userCode, verificationUrl: status.verificationUrl };
+        }
       }
       throw new Error("Subscription sign-in timed out");
     } catch (error) {
-      if (sandbox) await sdk.delete(sandbox).catch(() => {});
+      await sandbox.delete().catch(() => {});
       throw error;
-    } finally { await sdk[Symbol.asyncDispose](); }
+    }
   },
   async poll(sandboxId) {
-    const sdk = client();
+    const sandbox = await connectSubscriptionSandbox(sandboxId).catch(() => { throw new SubscriptionLoginError("sandbox", true); });
     try {
-      const sandbox = await sdk.get(sandboxId).catch(() => { throw new SubscriptionLoginError("sandbox", true); });
-      const status = await sandbox.fs.downloadFile(`${root}/status.json`)
+      const status = await sandbox.readFile(`${root}/status.json`)
         .then(buffer => statusSchema.parse(JSON.parse(buffer.toString())))
         .catch(() => { throw new SubscriptionLoginError("status", true); });
       if (status.status === "failed") throw new SubscriptionLoginError("authorization", false);
       if (status.status !== "connected") return { status: "pending" };
       try {
-        const authJson = (await sandbox.fs.downloadFile(`${root}/auth/auth.json`)).toString();
+        const authJson = (await sandbox.readFile(`${root}/auth/auth.json`)).toString();
         parseSubscriptionAuth(authJson);
         return { status: "connected", authJson };
       } catch { throw new SubscriptionLoginError("credentials", false); }
-    } finally { await sdk[Symbol.asyncDispose](); }
+    } finally { await sandbox.close(); }
   },
   async cancel(sandboxId) {
-    const sdk = client();
-    try { await sdk.delete(await sdk.get(sandboxId)); }
-    catch (error) { if (!isDaytonaNotFound(error)) throw error; }
-    finally { await sdk[Symbol.asyncDispose](); }
+    let sandbox;
+    try { sandbox = await connectSubscriptionSandbox(sandboxId); }
+    catch (error) { if (error instanceof SubscriptionSandboxNotFoundError) return; throw error; }
+    await sandbox.delete();
   },
 };

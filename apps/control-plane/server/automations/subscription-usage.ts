@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { createModelCatalogCache } from "./model-catalog-cache.js";
 import { runSubscriptionClient } from "./subscription-models.js";
+import { subscriptionSandboxRoot } from "../../../../packages/core/src/automations/subscription-sandbox.js";
 
-const root = "/home/daytona/.responder-subscription-usage";
+const root = subscriptionSandboxRoot("subscription-usage");
 // The managed client reads the subscription's rate limits, refreshing its own
 // login first when it needs to.
 export const subscriptionUsageRunner = `

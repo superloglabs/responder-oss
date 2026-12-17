@@ -337,6 +337,9 @@ importers:
       '@clickhouse/client':
         specifier: 1.24.0
         version: 1.24.0
+      '@daytona/sdk':
+        specifier: 0.203.0
+        version: 0.203.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       '@jridgewell/trace-mapping':
         specifier: 0.3.31
         version: 0.3.31
@@ -394,6 +397,9 @@ importers:
       '@smithy/signature-v4':
         specifier: 5.7.2
         version: 5.7.2
+      '@vercel/sandbox':
+        specifier: 3.3.0
+        version: 3.3.0
       '@wakeshift/sdk':
         specifier: 0.11.0
         version: 0.11.0(@modelcontextprotocol/sdk@1.30.0(supports-color@8.1.1)(zod@4.4.3))(zod@4.4.3)
