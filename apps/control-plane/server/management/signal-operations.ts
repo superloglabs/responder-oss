@@ -1,21 +1,12 @@
 import { z } from "zod";
 import { organizationHasCapability } from "../../../../packages/core/src/db/organization-capabilities.js";
-import {
-  extensionConfig,
-  extensionOrganizationHeader,
-  extensionRoleHeader,
-  extensionUserHeader,
-  type ExtensionConfig,
-} from "../extensions.js";
+import { extensionConfig, type ExtensionConfig } from "../extensions.js";
 import { controlPlaneBaseUrl } from "../integrations/urls.js";
+import { signalGet } from "../signal-extension.js";
 import { defineOperation, ManagementError, type ManagementContext } from "./operation.js";
 
-// Signal runs as the deployment's extension and keeps its findings there.
-// These tools reach it the way the application's Signal pages do: the
-// request carries the extension's token and the caller's member and
-// workspace, and the extension checks them again.
-
-const requestTimeoutMs = 15_000;
+// These tools read Signal's findings as the caller, through the deployment's
+// extension (signal-extension.ts).
 
 const signalUnavailable = () =>
   new ManagementError(404, "Signal is not available in this workspace.", "signal_unavailable");
@@ -38,52 +29,63 @@ const evidenceSchema = z.object({
   title: z.string(),
 });
 
-const findingSchema = z.object({
-  affectedRequests: z.number().int().nullable(),
-  affectedUsers: z.number().int().nullable(),
-  evidence: z.array(evidenceSchema),
+const findingSummarySchema = z.object({
   id: z.string(),
-  impact: z.string(),
   postedAt: z.string().nullable(),
-  prompt: z.string().describe("Instructions for a coding agent to fix the problem."),
-  rootCause: z.string(),
   service: z.string().nullable(),
   severity: z.string(),
   status: z.string(),
   subtitle: z.string(),
-  suggestedFix: z.string(),
   title: z.string(),
 });
 
-async function readFinding(
+const findingSchema = findingSummarySchema.extend({
+  affectedRequests: z.number().int().nullable(),
+  affectedUsers: z.number().int().nullable(),
+  evidence: z.array(evidenceSchema),
+  impact: z.string(),
+  prompt: z.string().describe("Instructions for a coding agent to fix the problem."),
+  rootCause: z.string(),
+  suggestedFix: z.string(),
+});
+
+const findingListSchema = z.object({
+  findings: z.array(findingSummarySchema),
+  total: z.number().int(),
+});
+
+const findingNotFound = () => new ManagementError(404, "Finding not found.", "signal_finding_not_found");
+
+function signalError(): ManagementError {
+  return new ManagementError(502, "Signal is unavailable. Try again shortly.", "signal_error");
+}
+
+function findingUrl(id: string): string {
+  return new URL(`/signal/findings/${id}`, controlPlaneBaseUrl()).href;
+}
+
+// Reads a JSON answer from Signal as the caller, and checks its shape.
+async function readSignal<Schema extends z.ZodType>(
   config: ExtensionConfig,
   context: ManagementContext,
-  id: string,
-): Promise<unknown> {
-  const target = new URL(`${config.pathPrefix}/findings/${id}`, config.origin);
+  path: string,
+  schema: Schema,
+  // What a 404 from Signal means for this read.
+  notFound: () => ManagementError,
+): Promise<z.output<Schema>> {
   let response: Response;
   try {
-    response = await fetch(target, {
-      headers: {
-        accept: "application/json",
-        authorization: `Bearer ${config.token}`,
-        [extensionOrganizationHeader]: context.organizationId,
-        [extensionRoleHeader]: context.role,
-        [extensionUserHeader]: context.user.id,
-      },
-      redirect: "manual",
-      signal: AbortSignal.timeout(requestTimeoutMs),
-    });
+    response = await signalGet(config, { organizationId: context.organizationId, role: context.role, userId: context.user.id }, path);
   } catch (error) {
     console.error(JSON.stringify({
       errorName: error instanceof Error ? error.name : typeof error,
-      event: "signal_finding_read_failed",
+      event: "signal_read_failed",
     }));
-    throw new ManagementError(502, "Signal is unavailable. Try again shortly.", "signal_error");
+    throw signalError();
   }
   if (response.status === 404) {
     await response.body?.cancel().catch(() => undefined);
-    throw new ManagementError(404, "Finding not found.", "signal_finding_not_found");
+    throw notFound();
   }
   if (response.status === 403) {
     await response.body?.cancel().catch(() => undefined);
@@ -91,22 +93,66 @@ async function readFinding(
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
-    console.error(JSON.stringify({ event: "signal_finding_read_failed", status: response.status }));
-    throw new ManagementError(502, "Signal is unavailable. Try again shortly.", "signal_error");
+    console.error(JSON.stringify({ event: "signal_read_failed", status: response.status }));
+    throw signalError();
   }
-  // A body that breaks off or is not JSON is Signal failing too.
+  // A body that breaks off, is not JSON, or has the wrong shape is Signal
+  // failing too.
+  let body: unknown;
   try {
-    return await response.json();
+    body = await response.json();
   } catch (error) {
     console.error(JSON.stringify({
       errorName: error instanceof Error ? error.name : typeof error,
-      event: "signal_finding_read_failed",
+      event: "signal_read_failed",
     }));
-    throw new ManagementError(502, "Signal is unavailable. Try again shortly.", "signal_error");
+    throw signalError();
   }
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) {
+    console.error(JSON.stringify({ event: "signal_answer_invalid" }));
+    throw signalError();
+  }
+  return parsed.data;
 }
 
 export const signalOperations = [
+  defineOperation({
+    name: "list_signal_findings",
+    summary: "List Signal findings",
+    description:
+      "Lists the findings Signal posted in the workspace, newest first, with each one's ID, title, severity, service, and status. Read one in full with get_signal_finding.",
+    mcpOnly: true,
+    method: "GET",
+    path: "/signal/findings",
+    tag: "Signal",
+    effect: "read",
+    input: z.object({
+      days: z.union([z.literal(7), z.literal(14), z.literal(30)]).default(30)
+        .describe("How many days back to list: 7, 14, or 30."),
+      limit: z.number().int().min(1).max(100).default(25).describe("How many findings to return."),
+      offset: z.number().int().min(0).max(10_000).default(0).describe("How many findings to skip, to page through them."),
+      search: z.string().trim().max(200).optional().describe("Only findings whose title contains this text."),
+    }),
+    output: z.object({
+      findings: z.array(findingSummarySchema.extend({ url: z.string() })),
+      total: z.number().int().describe("How many findings match, across all pages."),
+    }),
+    async run(context, input) {
+      const config = await requireSignal(context);
+      const query = new URLSearchParams({
+        days: String(input.days),
+        limit: String(input.limit),
+        offset: String(input.offset),
+      });
+      if (input.search) query.set("search", input.search);
+      const list = await readSignal(config, context, `/findings?${query.toString()}`, findingListSchema, signalUnavailable);
+      return {
+        findings: list.findings.map((finding) => ({ ...finding, url: findingUrl(finding.id) })),
+        total: list.total,
+      };
+    },
+  }),
   defineOperation({
     name: "watch_signal_findings",
     summary: "Watch for new Signal findings",
@@ -137,17 +183,8 @@ export const signalOperations = [
     output: z.object({ finding: findingSchema.extend({ url: z.string() }) }),
     async run(context, input) {
       const config = await requireSignal(context);
-      const finding = findingSchema.safeParse(await readFinding(config, context, input.findingId));
-      if (!finding.success) {
-        console.error(JSON.stringify({ event: "signal_finding_invalid" }));
-        throw new ManagementError(502, "Signal is unavailable. Try again shortly.", "signal_error");
-      }
-      return {
-        finding: {
-          ...finding.data,
-          url: new URL(`/signal/findings/${finding.data.id}`, controlPlaneBaseUrl()).href,
-        },
-      };
+      const finding = await readSignal(config, context, `/findings/${input.findingId}`, findingSchema, findingNotFound);
+      return { finding: { ...finding, url: findingUrl(finding.id) } };
     },
   }),
 ];

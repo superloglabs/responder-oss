@@ -98,6 +98,62 @@ describe("Signal operations", () => {
     });
   });
 
+  it("lists findings from Signal as the caller, with links", async () => {
+    const summary = {
+      id: "SIG-012",
+      title: finding.title,
+      subtitle: finding.subtitle,
+      severity: finding.severity,
+      service: finding.service,
+      status: finding.status,
+      postedAt: finding.postedAt,
+    };
+    mocks.fetch.mockResolvedValue(Response.json({ total: 1, findings: [summary] }));
+
+    const result = await callTool("list_signal_findings", { days: 7, limit: 10, offset: 20, search: "checkout" });
+
+    expect(result.isError).toBeUndefined();
+    expect(result.body).toEqual({
+      findings: [{ ...summary, url: "http://localhost:3000/signal/findings/SIG-012" }],
+      total: 1,
+    });
+    const [target, init] = mocks.fetch.mock.calls[0]! as [URL, RequestInit];
+    expect(target.href).toBe("http://signal.internal:3100/api/signal/findings?days=7&limit=10&offset=20&search=checkout");
+    expect(init.headers).toMatchObject({
+      authorization: "Bearer extension-token",
+      "x-responder-organization-id": organizationId,
+      "x-responder-user-id": userId,
+    });
+  });
+
+  it("lists the last 30 days by default, and refuses other windows", async () => {
+    mocks.fetch.mockResolvedValue(Response.json({ total: 0, findings: [] }));
+
+    expect((await callTool("list_signal_findings")).body).toEqual({ findings: [], total: 0 });
+    expect((mocks.fetch.mock.calls[0]![0] as URL).href)
+      .toBe("http://signal.internal:3100/api/signal/findings?days=30&limit=25&offset=0");
+
+    expect((await callTool("list_signal_findings", { days: 90 })).body).toMatchObject({ code: "invalid_request" });
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a list Signal does not serve as Signal unavailable, not a missing finding", async () => {
+    mocks.fetch.mockResolvedValue(Response.json({ error: "Not found" }, { status: 404 }));
+
+    const result = await callTool("list_signal_findings");
+
+    expect(result.isError).toBe(true);
+    expect(result.body).toMatchObject({ code: "signal_unavailable" });
+  });
+
+  it("reports a malformed list as Signal failing", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.fetch.mockResolvedValue(Response.json({ findings: "none" }));
+
+    expect((await callTool("list_signal_findings")).body).toMatchObject({ code: "signal_error" });
+    error.mockRestore();
+  });
+
   it("refuses an ID that is not a finding's", async () => {
     const result = await callTool("get_signal_finding", { findingId: "../settings" });
 

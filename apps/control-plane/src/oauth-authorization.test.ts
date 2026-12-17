@@ -9,6 +9,7 @@ import {
   oauthRequestExpired,
   signedOAuthQuery,
   trialStartedOnReturn,
+  trialNeededBeforeConsent,
 } from "./oauth-authorization";
 
 describe("MCP OAuth page", () => {
@@ -88,5 +89,16 @@ describe("MCP sign-up helpers", () => {
     expect(mcpClientLabel("claude-code (Claude Code)")).toBe("Claude Code");
     expect(mcpClientLabel("An MCP client")).toBe("your agent");
     expect(mcpClientLabel(null)).toBe("your agent");
+  });
+});
+
+describe("trialNeededBeforeConsent", () => {
+  it("asks for the trial only for a workspace without it and without a Signal plan", () => {
+    expect(trialNeededBeforeConsent({ active: false, signalPlan: false })).toBe(true);
+    expect(trialNeededBeforeConsent({ active: false })).toBe(true);
+    expect(trialNeededBeforeConsent({ active: false, signalPlan: true })).toBe(false);
+    expect(trialNeededBeforeConsent({ active: true })).toBe(false);
+    // A workspace not billed per GB, or billing that can't be read, has no answer.
+    expect(trialNeededBeforeConsent(null)).toBe(false);
   });
 });

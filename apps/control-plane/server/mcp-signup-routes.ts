@@ -14,6 +14,7 @@ import {
 } from "../../../packages/core/src/db/organization-capabilities.js";
 import type { OrganizationCapability } from "../../../packages/core/src/db/schema.js";
 import { getAuth } from "./auth.js";
+import { workspaceHasSignalPlan, type SignalCaller } from "./signal-extension.js";
 import { getActiveTenant, type ActiveTenantResult } from "./tenant.js";
 
 // Sign-up from an MCP client. The OAuth page creates the person's workspace
@@ -59,6 +60,8 @@ export type McpSignupRouteDependencies = {
   hasCapability: typeof organizationHasCapability;
   // The person's workspaces that are billed per GB.
   paygWorkspaces: (userId: string) => Promise<Array<{ id: string; name: string }>>;
+  // Whether the workspace pays for Signal.
+  signalPlan: (caller: SignalCaller) => Promise<boolean>;
   status: typeof telemetryBillingStatus;
   verifyQuery: (query: string) => Promise<boolean>;
   // Runs `run` while holding a lock for this person, so their concurrent
@@ -83,6 +86,7 @@ const defaultDependencies: McpSignupRouteDependencies = {
   grantCapability: setOrganizationCapability,
   hasCapability: organizationHasCapability,
   paygWorkspaces: (userId) => listMemberOrganizationsWithCapability(userId, "telemetry_payg"),
+  signalPlan: (caller) => workspaceHasSignalPlan(caller),
   status: telemetryBillingStatus,
   async verifyQuery(query) {
     const secret = process.env.BETTER_AUTH_SECRET;
@@ -215,8 +219,12 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
       }));
       return context.json({ id: organizationId, trialRequired: dependencies.billingEnabled() }, 201);
     })
-    // Whether the active workspace still needs to start its trial.
+    // Whether the active workspace still needs to start its trial. With
+    // `?signal=1`, while it hasn't, `signalPlan` also says whether it pays
+    // for Signal: such a workspace connects an MCP client without the trial,
+    // for Signal's tools, and still needs the trial to send telemetry.
     .get("/trial", async (context) => {
+      const askSignal = context.req.query("signal") === "1";
       const tenant = await dependencies.getTenant(context.req.raw.headers);
       if (tenant.ok === false) return context.json({ error: tenant.error }, tenant.status);
       if (!(await dependencies.hasCapability(tenant.organizationId, "telemetry_payg"))) {
@@ -228,11 +236,27 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
       }
       try {
         const status = await dependencies.status(tenant.organizationId);
+        const signalPlan = !askSignal || status.active
+          ? undefined
+          : await dependencies.signalPlan({
+            organizationId: tenant.organizationId,
+            role: tenant.role,
+            userId: tenant.user.id,
+          }).catch((error: unknown) => {
+            // Without an answer, the page asks for the trial.
+            console.error(JSON.stringify({
+              errorMessage: error instanceof Error ? error.message : String(error),
+              event: "mcp_signup_signal_plan_check_failed",
+              organizationId: tenant.organizationId,
+            }));
+            return false;
+          });
         return context.json({
           active: status.active,
           billingEnabled: true,
           canStart,
           cardlessEndsAt: status.cardlessEndsAt,
+          signalPlan,
           trialEndsAt: status.trialEndsAt,
         });
       } catch (error) {
