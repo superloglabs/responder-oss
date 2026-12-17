@@ -640,7 +640,8 @@ describe("Sentry envelope ingest", () => {
   });
 
   it("lets browsers send the key in an Authorization header", async () => {
-    const preflight = await routes().app.request("/sentry/api/1/envelope/", {
+    const { app, dependencies } = routes();
+    const preflight = await app.request("/sentry/api/1/envelope/", {
       headers: {
         "access-control-request-headers": "authorization,content-type",
         "access-control-request-method": "POST",
@@ -649,6 +650,19 @@ describe("Sentry envelope ingest", () => {
       method: "OPTIONS",
     });
     expect(preflight.headers.get("access-control-allow-headers")).toContain("authorization");
+
+    const response = await app.request("/sentry/api/1/envelope/", {
+      body: errorEnvelope,
+      headers: { authorization: `Sentry sentry_key=${hexKey}, sentry_version=7`, origin: "https://shop.example" },
+      method: "POST",
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("access-control-allow-origin")).toBe("*");
+    expect(dependencies.findKey).toHaveBeenCalledWith(token);
+    expect(forwarded(dependencies).map((call) => call.url)).toEqual([
+      "http://collector.telemetry.internal:4318/v1/logs",
+      "http://collector.telemetry.internal:4318/v1/traces",
+    ]);
   });
 
   it("refuses an uncompressed envelope larger than 16 MiB", async () => {
