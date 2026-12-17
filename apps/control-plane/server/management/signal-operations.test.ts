@@ -140,7 +140,10 @@ describe("Signal operations", () => {
   it("reports a list Signal does not serve as Signal unavailable, not a missing finding", async () => {
     mocks.fetch.mockResolvedValue(Response.json({ error: "Not found" }, { status: 404 }));
 
-    expect((await callTool("list_signal_findings")).body).toMatchObject({ code: "signal_unavailable" });
+    const result = await callTool("list_signal_findings");
+
+    expect(result.isError).toBe(true);
+    expect(result.body).toMatchObject({ code: "signal_unavailable" });
   });
 
   it("reports a malformed list as Signal failing", async () => {
