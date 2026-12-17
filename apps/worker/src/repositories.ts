@@ -321,18 +321,10 @@ async function downloadRepositorySnapshotWithGit(
         timeout: repositoryDownloadTimeoutMs,
       },
     );
-    await execFileAsync(
-      "git",
-      [
-        "-C",
-        checkoutDirectory,
-        "submodule",
-        "update",
-        "--init",
-        "--recursive",
-        "--depth=1",
-      ],
-      { env: gitEnvironment, timeout: repositoryDownloadTimeoutMs },
+    await updateSubmodulesBestEffort(
+      repository,
+      checkoutDirectory,
+      gitEnvironment,
     );
     await writeRepositoryArchiveWithLimit(
       checkoutDirectory,
@@ -344,7 +336,45 @@ async function downloadRepositorySnapshotWithGit(
     if (error instanceof RepositoryArchiveLimitError) throw error;
     throw new Error(
       `Unable to download ${repository.fullName}@${ref} using Git fallback`,
+      { cause: error },
     );
+  }
+}
+
+// A repository can contain a submodule Git cannot check out: a gitlink with no
+// .gitmodules entry, or a submodule repository that was deleted or that the
+// installation cannot read. Git stops at the first one, so a single broken
+// submodule would fail every run on the repository. The parent checkout is
+// enough to run, so this tries the full recursive update, then only the first
+// level, and otherwise continues with whatever Git checked out.
+async function updateSubmodulesBestEffort(
+  repository: RuntimeRepository,
+  checkoutDirectory: string,
+  gitEnvironment: NodeJS.ProcessEnv,
+): Promise<void> {
+  const attempts = [
+    ["submodule", "update", "--init", "--recursive", "--depth=1"],
+    ["submodule", "update", "--init", "--depth=1"],
+  ];
+  for (const [index, args] of attempts.entries()) {
+    try {
+      await execFileAsync("git", ["-C", checkoutDirectory, ...args], {
+        env: gitEnvironment,
+        timeout: repositoryDownloadTimeoutMs,
+      });
+      return;
+    } catch (error) {
+      // A timeout or a killed Git is not a broken submodule, and retrying
+      // would wait out the timeout again, so it fails the download.
+      const { killed, signal } = error as { killed?: boolean; signal?: string | null };
+      if (killed || signal) throw error;
+      console.warn(JSON.stringify({
+        attempt: index === 0 ? "recursive" : "first_level",
+        error: error instanceof Error ? error.message : String(error),
+        event: "repository_submodule_update_failed",
+        repository: repository.fullName,
+      }));
+    }
   }
 }
 
