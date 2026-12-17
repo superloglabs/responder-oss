@@ -63,9 +63,10 @@ function isWorkspaceSecretNameConflict(error: unknown): boolean {
 }
 
 // The Daytona provider needs a Daytona copy of every secret, so saving fails
-// without one. With Vercel the copy is made only when Daytona is configured.
+// without one. Other providers make none; saving the secret again under
+// Daytona adds it.
 function usesDaytonaSecrets(): boolean {
-  return sandboxProvider() === "daytona" || Boolean(process.env.DAYTONA_API_KEY?.trim());
+  return sandboxProvider() === "daytona";
 }
 
 // Returns an error when a Daytona copy made for a failed save remains.

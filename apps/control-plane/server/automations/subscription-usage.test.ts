@@ -28,7 +28,8 @@ rl.on("line", line => {
  } });
 });
 `, { mode: 0o700 });
-      await writeFile(join(root, "usage.mjs"), subscriptionUsageRunner.replaceAll("/home/daytona/.responder-subscription-usage", root));
+      expect(subscriptionUsageRunner).not.toContain("/home/");
+      await writeFile(join(root, "usage.mjs"), subscriptionUsageRunner);
       const child = spawn("node", [join(root, "usage.mjs")], { stdio: "ignore" });
       await new Promise<void>((resolve, reject) => { child.on("error", reject); child.on("exit", code => code === 0 ? resolve() : reject(new Error("Usage read failed"))); });
       expect(parseSubscriptionUsage(await readFile(join(root, "usage.json"), "utf8"))).toEqual({

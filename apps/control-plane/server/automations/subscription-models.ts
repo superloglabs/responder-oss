@@ -1,17 +1,24 @@
 import { createModelCatalogCache } from "./model-catalog-cache.js";
-import { Daytona } from "@daytona/sdk";
 import { z } from "zod";
-import { daytonaClientOptions, requireDaytonaClientConfig } from "../../../../packages/core/src/daytona-config.js";
-import { parseSubscriptionAuth, subscriptionCliVersion } from "../../../../packages/core/src/automations/chatgpt-subscription.js";
+import { parseSubscriptionAuth } from "../../../../packages/core/src/automations/chatgpt-subscription.js";
+import {
+  createSubscriptionSandbox,
+  subscriptionClientSetup,
+  subscriptionSandboxRoot,
+  type SubscriptionSandbox,
+} from "../../../../packages/core/src/automations/subscription-sandbox.js";
 import { acquireSubscriptionCredential, persistSubscriptionCredential, releaseSubscriptionCredential } from "../../../../packages/core/src/db/automation-model-credentials.js";
 
-const root = "/home/daytona/.responder-model-catalog";
+const root = subscriptionSandboxRoot("model-catalog");
 // The managed client discovers subscription models and refreshes its own credentials.
 export const subscriptionModelsRunner = `
 import { spawn } from "node:child_process";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
-const root = ${JSON.stringify(root)};
+// The runner sits in the sandbox folder it works in.
+const root = dirname(fileURLToPath(import.meta.url));
 const child = spawn(root + "/node_modules/.bin/codex", ["app-server", "--config", 'cli_auth_credentials_store="file"'], { env: { PATH: process.env.PATH, HOME: root, CODEX_HOME: root + "/auth" }, stdio: ["pipe", "pipe", "ignore"] });
 const send = (value) => child.stdin.write(JSON.stringify(value) + "\\n");
 const models = [];
@@ -56,34 +63,28 @@ export async function runSubscriptionClient(
 ): Promise<string> {
   const { output, root } = task;
   const lease = { ...owner, leaseId: crypto.randomUUID() };
-  const config = requireDaytonaClientConfig();
-  const sdk = new Daytona(daytonaClientOptions(config));
-  let sandbox;
+  let sandbox: SubscriptionSandbox | undefined;
   let originalAccountId: string | undefined;
   try {
     const authJson = await acquireSubscriptionCredential({ ...lease, expiresAt: new Date(Date.now() + 180_000) });
     originalAccountId = parseSubscriptionAuth(authJson).tokens.account_id;
-    sandbox = await sdk.create({ snapshot: config.sandboxSnapshotName, name: `responder-${task.name}-${crypto.randomUUID()}`, ephemeral: true, autoStopInterval: 5, autoDeleteInterval: 0 }, { timeout: 60 });
-    const setup = await sandbox.process.executeCommand(`umask 077; mkdir -p ${root}/auth; chmod 700 ${root}/auth; npm install --prefix ${root} --ignore-scripts --no-audit --no-fund --no-package-lock --no-save @openai/codex@${subscriptionCliVersion}`, undefined, undefined, 60);
-    if (setup.exitCode !== 0) throw new Error("Unable to prepare the subscription client");
-    await sandbox.fs.uploadFile(Buffer.from(authJson), `${root}/auth/auth.json`);
-    await sandbox.fs.uploadFile(Buffer.from(task.runner), `${root}/run.mjs`);
-    const result = await sandbox.process.executeCommand(`chmod 600 ${root}/auth/auth.json; node ${root}/run.mjs`, undefined, undefined, 55);
-    if (result.exitCode !== 0) throw new Error("The subscription client failed");
-    return (await sandbox.fs.downloadFile(`${root}/${output}`)).toString();
+    sandbox = await createSubscriptionSandbox({ name: task.name, lifetimeMinutes: 5 });
+    if (await sandbox.run(subscriptionClientSetup(root), 60) !== 0) throw new Error("Unable to prepare the subscription client");
+    await sandbox.writeFile(`${root}/auth/auth.json`, authJson);
+    await sandbox.writeFile(`${root}/run.mjs`, task.runner);
+    if (await sandbox.run(`chmod 600 ${root}/auth/auth.json; node ${root}/run.mjs`, 55) !== 0) throw new Error("The subscription client failed");
+    return (await sandbox.readFile(`${root}/${output}`)).toString();
   } finally {
     try {
       if (sandbox && originalAccountId) {
         // Preserve managed refreshes even if the script itself failed.
-        const updated = await sandbox.fs.downloadFile(`${root}/auth/auth.json`).catch(() => null);
+        const updated = await sandbox.readFile(`${root}/auth/auth.json`).catch(() => null);
         if (updated) await persistSubscriptionCredential({ ...lease, authJson: updated.toString(), previousAccountId: originalAccountId });
       }
     } finally {
-      try {
-        if (sandbox) await sdk.delete(sandbox);
-        // Do not hand credentials to another operation unless the old sandbox is gone.
-        await releaseSubscriptionCredential(lease);
-      } finally { await sdk[Symbol.asyncDispose](); }
+      // Do not hand credentials to another operation unless the old sandbox is gone.
+      if (sandbox) await sandbox.delete();
+      await releaseSubscriptionCredential(lease);
     }
   }
 }

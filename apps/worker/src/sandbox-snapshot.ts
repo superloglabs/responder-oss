@@ -27,32 +27,9 @@ const miseVersion = "2026.11.4";
 const miseBinary = `mise-v${miseVersion}-linux-x64`;
 const miseBinarySha256 = "0296d9cba9324106d4e0962bb94a2072902f3658813aeb3b09504947bb8ddc2b";
 
-// The PATH Vercel gives each command in its Node 24 image. Sessions replace
-// PATH with mise's shims followed by this, so the snapshot build fails when
-// Vercel changes it.
-export const vercelSandboxDefaultPath = [
-  "/vercel/runtimes/node24/bin",
-  "/home/vercel-sandbox/.global/pnpm/bin",
-  "/home/vercel-sandbox/.global/npm/bin",
-  "/vercel/runtimes/node24/bin",
-  "/vercel/bin",
-  "/opt/git/bin",
-  "/home/vercel-sandbox/.local/bin",
-  "/usr/local/bin",
-  "/usr/local/sbin",
-  "/usr/local/bin",
-  "/usr/sbin",
-  "/usr/bin",
-  "/sbin",
-  "/bin",
-].join(":");
+import { miseShims, vercelSandboxDefaultPath, vercelSandboxPath } from "@responder/core/sandbox-config";
 
-// mise picks each runtime's version from the version files in a command's
-// directory and its parents, installing a missing one on first use. Outside
-// any version file a shim runs the next match on PATH, the image's own Node.js
-// or Python.
-const miseShims = "/home/vercel-sandbox/.local/share/mise/shims";
-export const vercelSandboxPath = `${miseShims}:${vercelSandboxDefaultPath}`;
+export { vercelSandboxDefaultPath, vercelSandboxPath };
 
 // Where mise looks up the versions a tool has. Restricted sandboxes always
 // reach it; the runtimes come from nodejs.org and GitHub, which the default

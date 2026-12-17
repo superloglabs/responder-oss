@@ -478,8 +478,8 @@ describe("workspace secrets", () => {
     },
   );
 
-  it("stores only the encrypted value on Vercel when Daytona is not configured", async () => {
-    vi.stubEnv("DAYTONA_API_KEY", "");
+  it.each(["", "daytona-key"])("stores only the encrypted value on Vercel (DAYTONA_API_KEY=%j)", async (daytonaApiKey) => {
+    vi.stubEnv("DAYTONA_API_KEY", daytonaApiKey);
     vi.stubEnv("SANDBOX_PROVIDER", "vercel");
     vi.mocked(getActiveTenant).mockResolvedValue(tenant);
     vi.mocked(findWorkspaceSecretByName).mockResolvedValue(null);
@@ -557,8 +557,8 @@ describe("workspace secrets", () => {
     expect(createWorkspaceSecretRecord).not.toHaveBeenCalled();
   });
 
-  it("keeps the Daytona copy on Vercel when Daytona is not configured", async () => {
-    vi.stubEnv("DAYTONA_API_KEY", "");
+  it.each(["", "daytona-key"])("keeps the Daytona copy on Vercel without making a new one (DAYTONA_API_KEY=%j)", async (daytonaApiKey) => {
+    vi.stubEnv("DAYTONA_API_KEY", daytonaApiKey);
     vi.stubEnv("SANDBOX_PROVIDER", "vercel");
     vi.mocked(getActiveTenant).mockResolvedValue(tenant);
     vi.mocked(findWorkspaceSecretByName).mockResolvedValue(legacySecret);
