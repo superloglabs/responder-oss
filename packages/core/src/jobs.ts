@@ -13,8 +13,27 @@ import {
 
 export const workerHealthQueue = "responder-worker-health";
 export const investigationQueue = "responder-investigations";
+// One job per turn of a Slack thread. Turns of one thread share a sandbox
+// session, so they run one at a time through groupConcurrency. Other threads
+// are never held back by a running or failed turn.
 export const slackThreadInvestigationQueue =
+  "responder-slack-thread-investigations-v2";
+// Per-thread strict FIFO queue. pg-boss fetches the oldest waiting job and
+// returns nothing when its key is active or failed, so one thread's second
+// turn stopped every Slack thread until the first turn finished, and a failed
+// turn stopped them until pg-boss deleted it seven days later. Remove it and
+// its drain seven days after the v2 queue ships.
+export const legacySlackThreadInvestigationQueue =
   "responder-slack-thread-investigations-v1";
+export const slackThreadInvestigationWorkOptions = {
+  groupConcurrency: 1,
+  localConcurrency: 1,
+} as const;
+
+// Groups a turn's job by its Slack thread for slackThreadInvestigationWorkOptions.
+export function slackThreadInvestigationJobOptions(slackInvestigationSessionId: string) {
+  return { group: { id: slackInvestigationSessionId } };
+}
 // Version queue names when introducing a policy: createQueue intentionally
 // leaves an existing queue's policy unchanged.
 export const linearTicketQueue = "responder-linear-tickets-v2";
@@ -302,6 +321,38 @@ export async function migrateLegacyAutomationRunJobs(boss: PgBoss): Promise<numb
   return jobs.length;
 }
 
+// Moves turns still waiting on the strict FIFO queue to the grouped queue.
+// Failed turns stay behind: their investigation already reported the failure,
+// and running them again would answer an old message out of order.
+export async function migrateLegacySlackThreadInvestigationJobs(boss: PgBoss): Promise<number> {
+  const database = boss.getDb();
+  const waiting = await database.executeSql(
+    `SELECT id, data, singleton_key
+     FROM pgboss.job
+     WHERE name = $1
+       AND state IN ('created', 'retry')
+     ORDER BY created_on`,
+    [legacySlackThreadInvestigationQueue],
+  );
+  const jobs = waiting.rows as Array<{ data: unknown; id: string; singleton_key: string | null }>;
+  if (jobs.length === 0) return 0;
+  await boss.insert(
+    slackThreadInvestigationQueue,
+    jobs.map((job) => ({
+      data: job.data as object,
+      ...(job.singleton_key ? slackThreadInvestigationJobOptions(job.singleton_key) : {}),
+    })),
+  );
+  await database.executeSql(
+    `DELETE FROM pgboss.job
+     WHERE name = $1
+       AND id = ANY($2::uuid[])
+       AND state IN ('created', 'retry')`,
+    [legacySlackThreadInvestigationQueue, jobs.map((job) => job.id)],
+  );
+  return jobs.length;
+}
+
 export async function prepareWorkerQueues(boss: PgBoss): Promise<void> {
   await Promise.all([
     boss.createQueue(workerHealthQueue, {
@@ -322,6 +373,15 @@ export async function prepareWorkerQueues(boss: PgBoss): Promise<void> {
       retryLimit: 2,
     }),
     boss.createQueue(slackThreadInvestigationQueue, {
+      deleteAfterSeconds: 604_800,
+      expireInSeconds: 3_600,
+      heartbeatSeconds: investigationHeartbeatSeconds,
+      notify: true,
+      retryBackoff: true,
+      retryDelay: 30,
+      retryLimit: 2,
+    }),
+    boss.createQueue(legacySlackThreadInvestigationQueue, {
       deleteAfterSeconds: 604_800,
       expireInSeconds: 3_600,
       heartbeatSeconds: investigationHeartbeatSeconds,

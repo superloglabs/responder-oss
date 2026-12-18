@@ -12,10 +12,12 @@ import {
   investigationLocalConcurrency,
   investigationQueue,
   legacyAutomationRunQueue,
+  legacySlackThreadInvestigationQueue,
   linearTicketJobSchema,
   linearTicketQueue,
   migrateLegacyAutomationRunJobs,
   migrateLegacyInvestigationHeartbeats,
+  migrateLegacySlackThreadInvestigationJobs,
   prepareWorkerQueues,
   remediationJobSchema,
   remediationQueue as remediationQueueName,
@@ -29,6 +31,7 @@ import {
   slackConnectQueue,
   slackThreadInvestigationJobSchema,
   slackThreadInvestigationQueue,
+  slackThreadInvestigationWorkOptions,
   workerHealthJobSchema,
   workerHealthQueue,
 } from "@responder/core/jobs";
@@ -1077,122 +1080,130 @@ await boss.work(remediationQueueName, { localConcurrency: 1 }, tracedJobHandler(
   const payload = remediationJobSchema.parse(job.data);
   return processRemediationJob(job.id, payload, process.env);
 }));
+const slackThreadInvestigationHandler = async ([job]: Array<{ data: unknown; id: string }>) => {
+  const payload = slackThreadInvestigationJobSchema.parse(job.data);
+  const linear = linearAgentDelivery({
+    investigationId: payload.investigationId,
+    organizationId: payload.config.organizationId,
+    request: payload.request,
+  });
+  const investigationState = await markInvestigationStarted(
+    payload.investigationId,
+    `openai-daytona:${job.id}`,
+  );
+  if (investigationState === "completed") {
+    const response = await getInvestigationReportMarkdown(
+      payload.investigationId,
+    );
+    if (response && linear) {
+      // The reply has a fixed activity ID. If the earlier attempt posted
+      // it, Linear rejects this one as a duplicate.
+      await linear.respond(response).catch((error: unknown) => {
+        console.error(JSON.stringify({
+          error: safeInvestigationError(error),
+          event: "linear_agent_response_redelivery_failed",
+          investigationId: payload.investigationId,
+          jobId: job.id,
+        }));
+      });
+    } else if (response) {
+      await deliverSlackThreadInvestigationResponse({
+        deliveryRunId: job.id,
+        investigationId: payload.investigationId,
+        response,
+      });
+    }
+    return { investigationId: payload.investigationId };
+  }
+
+  let lastSlackProgressAt = 0;
+  let slackTraceItems: SlackInvestigationTraceItem[] = [];
+  const assistant = isSlackAssistantRequest(payload.request);
+  const usageSince = await usageWaiverStart();
+  try {
+    const result = await runInvestigationAgent(
+      payload,
+      process.env,
+      async (event) => {
+        await appendInvestigationTraceEvent(payload.investigationId, event);
+        const progress = slackProgressFromTrace(event, { assistant });
+        if (!progress) return;
+        if (linear) {
+          await linear
+            .progress(progress.detail, { force: progress.finalizing })
+            .catch(() => undefined);
+          return;
+        }
+        slackTraceItems = applySlackTraceUpdate(slackTraceItems, progress);
+        const now = Date.now();
+        if (!progress.finalizing && now - lastSlackProgressAt < 3_000) return;
+        lastSlackProgressAt = now;
+        await updateInvestigationSlackProgress(
+          payload.investigationId,
+          progress.detail,
+          slackTraceItems,
+        ).catch(() => undefined);
+      },
+      { jobId: job.id },
+    );
+    if (!result.sandboxSessionState) {
+      throw new Error("Slack investigation sandbox state was not returned");
+    }
+    await completeSlackThreadInvestigationTurn({
+      investigationId: payload.investigationId,
+      sessionId: payload.slackInvestigationSessionId,
+      reportMarkdown: result.report,
+      sandboxSessionState: result.sandboxSessionState,
+      previousResponseId: result.previousResponseId,
+      threadContextTimestamp: result.threadContextTimestamp,
+    });
+    if (linear) {
+      await linear.respond(result.report);
+    } else {
+      await deliverSlackThreadInvestigationResponse({
+        deliveryRunId: job.id,
+        investigationId: payload.investigationId,
+        response: result.report,
+      });
+    }
+    return { investigationId: payload.investigationId };
+  } catch (error) {
+    const message = safeInvestigationError(error);
+    await reportWorkerException(error, {
+      investigationId: payload.investigationId,
+      jobId: job.id,
+      operation: "investigation",
+      organizationId: payload.config.organizationId,
+    });
+    const investigationFailed = await failInvestigation(
+      payload.investigationId,
+      message,
+    );
+    if (investigationFailed) {
+      await waiveFailedInvestigationUsage(payload, job.id, usageSince, error);
+    }
+    if (investigationFailed && linear) {
+      await linear.fail().catch(() => undefined);
+    } else if (investigationFailed) {
+      await failInvestigationSlackCard(
+        payload.investigationId,
+        slackTraceItems.length > 0 ? slackTraceItems : undefined,
+      ).catch(() => undefined);
+    }
+    throw new Error(message, { cause: error });
+  }
+};
+await migrateLegacySlackThreadInvestigationJobs(boss);
 await boss.work(
   slackThreadInvestigationQueue,
+  slackThreadInvestigationWorkOptions,
+  tracedJobHandler(slackThreadInvestigationQueue, slackThreadInvestigationHandler),
+);
+// Drains turns sent by control-plane tasks that predate the grouped queue.
+await boss.work(
+  legacySlackThreadInvestigationQueue,
   { localConcurrency: 1 },
-  tracedJobHandler(slackThreadInvestigationQueue, async ([job]) => {
-    const payload = slackThreadInvestigationJobSchema.parse(job.data);
-    const linear = linearAgentDelivery({
-      investigationId: payload.investigationId,
-      organizationId: payload.config.organizationId,
-      request: payload.request,
-    });
-    const investigationState = await markInvestigationStarted(
-      payload.investigationId,
-      `openai-daytona:${job.id}`,
-    );
-    if (investigationState === "completed") {
-      const response = await getInvestigationReportMarkdown(
-        payload.investigationId,
-      );
-      if (response && linear) {
-        // The reply has a fixed activity ID. If the earlier attempt posted
-        // it, Linear rejects this one as a duplicate.
-        await linear.respond(response).catch((error: unknown) => {
-          console.error(JSON.stringify({
-            error: safeInvestigationError(error),
-            event: "linear_agent_response_redelivery_failed",
-            investigationId: payload.investigationId,
-            jobId: job.id,
-          }));
-        });
-      } else if (response) {
-        await deliverSlackThreadInvestigationResponse({
-          deliveryRunId: job.id,
-          investigationId: payload.investigationId,
-          response,
-        });
-      }
-      return { investigationId: payload.investigationId };
-    }
-
-    let lastSlackProgressAt = 0;
-    let slackTraceItems: SlackInvestigationTraceItem[] = [];
-    const assistant = isSlackAssistantRequest(payload.request);
-    const usageSince = await usageWaiverStart();
-    try {
-      const result = await runInvestigationAgent(
-        payload,
-        process.env,
-        async (event) => {
-          await appendInvestigationTraceEvent(payload.investigationId, event);
-          const progress = slackProgressFromTrace(event, { assistant });
-          if (!progress) return;
-          if (linear) {
-            await linear
-              .progress(progress.detail, { force: progress.finalizing })
-              .catch(() => undefined);
-            return;
-          }
-          slackTraceItems = applySlackTraceUpdate(slackTraceItems, progress);
-          const now = Date.now();
-          if (!progress.finalizing && now - lastSlackProgressAt < 3_000) return;
-          lastSlackProgressAt = now;
-          await updateInvestigationSlackProgress(
-            payload.investigationId,
-            progress.detail,
-            slackTraceItems,
-          ).catch(() => undefined);
-        },
-        { jobId: job.id },
-      );
-      if (!result.sandboxSessionState) {
-        throw new Error("Slack investigation sandbox state was not returned");
-      }
-      await completeSlackThreadInvestigationTurn({
-        investigationId: payload.investigationId,
-        sessionId: payload.slackInvestigationSessionId,
-        reportMarkdown: result.report,
-        sandboxSessionState: result.sandboxSessionState,
-        previousResponseId: result.previousResponseId,
-        threadContextTimestamp: result.threadContextTimestamp,
-      });
-      if (linear) {
-        await linear.respond(result.report);
-      } else {
-        await deliverSlackThreadInvestigationResponse({
-          deliveryRunId: job.id,
-          investigationId: payload.investigationId,
-          response: result.report,
-        });
-      }
-      return { investigationId: payload.investigationId };
-    } catch (error) {
-      const message = safeInvestigationError(error);
-      await reportWorkerException(error, {
-        investigationId: payload.investigationId,
-        jobId: job.id,
-        operation: "investigation",
-        organizationId: payload.config.organizationId,
-      });
-      const investigationFailed = await failInvestigation(
-        payload.investigationId,
-        message,
-      );
-      if (investigationFailed) {
-        await waiveFailedInvestigationUsage(payload, job.id, usageSince, error);
-      }
-      if (investigationFailed && linear) {
-        await linear.fail().catch(() => undefined);
-      } else if (investigationFailed) {
-        await failInvestigationSlackCard(
-          payload.investigationId,
-          slackTraceItems.length > 0 ? slackTraceItems : undefined,
-        ).catch(() => undefined);
-      }
-      throw new Error(message, { cause: error });
-    }
-  }),
+  tracedJobHandler(legacySlackThreadInvestigationQueue, slackThreadInvestigationHandler),
 );
 // Only investigation consumption waits for the one-time legacy handoff. The
 // other queues above remain available, with shutdown handling already active.
