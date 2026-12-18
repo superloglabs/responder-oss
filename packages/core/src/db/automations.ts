@@ -1866,6 +1866,25 @@ export async function beginAutomationRun(input: {
   });
 }
 
+// Runs an automation has started from one trigger provider after a time.
+export async function countAutomationRunsSince(input: {
+  automationId: string;
+  provider: AutomationTriggerInput["provider"];
+  since: Date;
+}): Promise<number> {
+  const rows = await getDatabase()
+    .select({ count: sql<number>`count(*)::int` })
+    .from(automationRuns)
+    .where(
+      and(
+        eq(automationRuns.automationId, input.automationId),
+        gt(automationRuns.createdAt, input.since),
+        sql`${automationRuns.redactedTrigger}->>'provider' = ${input.provider}`,
+      ),
+    );
+  return rows[0]?.count ?? 0;
+}
+
 export async function abandonPendingAutomationRun(runId: string): Promise<boolean> {
   const rows = await getDatabase()
     .delete(automationRuns)

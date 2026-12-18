@@ -1,6 +1,7 @@
 import {
   abandonPendingAutomationRun,
   beginAutomationRun,
+  countAutomationRunsSince,
   findAutomationsForErrorIssue,
 } from "@responder/core/db/automations";
 import { findErrorIssue, type ErrorIssue } from "@responder/core/db/error-issues";
@@ -14,9 +15,12 @@ export interface ErrorIssueAutomationDependencies {
   begin: typeof beginAutomationRun;
   find: typeof findAutomationsForErrorIssue;
   issue: typeof findErrorIssue;
+  now: () => Date;
   origin: string | null;
   paused: () => Promise<Set<string>>;
   queue: (run: { organizationId: string; runId: string }) => Promise<void>;
+  // Error-triggered runs the automation started after a time.
+  recentRuns: (automationId: string, since: Date) => Promise<number>;
 }
 
 export const defaultErrorIssueAutomationDependencies: Omit<ErrorIssueAutomationDependencies, "queue"> = {
@@ -24,13 +28,18 @@ export const defaultErrorIssueAutomationDependencies: Omit<ErrorIssueAutomationD
   begin: beginAutomationRun,
   find: findAutomationsForErrorIssue,
   issue: findErrorIssue,
+  now: () => new Date(),
   origin: process.env.RESPONDER_APP_URL ?? process.env.BETTER_AUTH_URL ?? null,
   paused: () => pausedTelemetryNotificationOrganizations(),
+  recentRuns: (automationId, since) => countAutomationRunsSince({ automationId, provider: "errors", since }),
 };
 
-// Runs one automation starts per pass. A deploy that breaks many things at
-// once opens many issues; the rest are logged and skipped.
-export const errorRunsPerAutomationPerPass = 10;
+// Error-triggered runs one automation starts in a window. A bad deploy or a
+// database outage opens dozens of issues within minutes, and passes run every
+// few seconds, so the limit counts runs across passes. Issues past it are
+// logged and skipped; they share a cause with the runs already started.
+export const errorRunsPerAutomationPerWindow = 10;
+export const errorRunWindowMs = 10 * 60_000;
 
 const maximumStacktraceLength = 8_000;
 
@@ -94,7 +103,10 @@ export async function startErrorIssueAutomations(
   changes: ErrorIssueChange[],
   dependencies: ErrorIssueAutomationDependencies,
 ): Promise<number> {
+  // Runs each automation started in the window, read once per pass and
+  // counted up as this pass starts more.
   const startedPerAutomation = new Map<string, number>();
+  const windowStart = new Date(dependencies.now().getTime() - errorRunWindowMs);
   let started = 0;
   const waiting = changes.filter((change) => !change.notificationsPaused);
   const pausedNow = waiting.length > 0 ? await dependencies.paused() : new Set<string>();
@@ -113,8 +125,10 @@ export async function startErrorIssueAutomations(
       const url = dependencies.origin ? responderErrorIssueUrl(issue.id, dependencies.origin) : null;
       const occurrence = change.transition === "regressed" ? `regressed:${issue.regressedAt ?? issue.lastSeenAt}` : "new";
       for (const match of matches) {
-        const count = startedPerAutomation.get(match.automationId) ?? 0;
-        if (count >= errorRunsPerAutomationPerPass) {
+        const count = startedPerAutomation.get(match.automationId)
+          ?? await dependencies.recentRuns(match.automationId, windowStart);
+        startedPerAutomation.set(match.automationId, count);
+        if (count >= errorRunsPerAutomationPerWindow) {
           console.warn(JSON.stringify({
             automationId: match.automationId,
             event: "error_issue_automation_skipped",
