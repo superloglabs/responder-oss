@@ -296,15 +296,17 @@ function parseOpenCode(records: JsonRecord[]): AutomationTranscriptItem[] {
   return [...parts.values()].filter((item): item is AutomationTranscriptItem => item !== null);
 }
 
-// Keeps each sub-agent's first steps and all of its messages. An item is kept
-// or dropped based only on the items before it, so the list only grows as the
-// harness writes more events.
+// Keeps each sub-agent's first steps and all of its messages. Past the limit
+// only the main agent's messages are kept: its last one is the run's reply,
+// which notifications, DevRev comments and the run list report. An item is
+// kept or dropped based only on the items before it, so the list only grows
+// as the harness writes more events.
 function limitItems(parsed: AutomationTranscriptItem[]): AutomationTranscriptItem[] {
   const items: AutomationTranscriptItem[] = [];
   const steps = new Map<string, number>();
   let subagentItems = 0;
   for (const item of parsed) {
-    if (items.length === maxItems) break;
+    if (items.length >= maxItems && (item.subagentId || item.kind !== "message")) continue;
     if (item.subagentId) {
       if (subagentItems === maxSubagentItems) continue;
       if (item.kind !== "message") {
