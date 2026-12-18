@@ -172,6 +172,32 @@ describe("Signal operations", () => {
       .toMatchObject({ code: "signal_unavailable" });
   });
 
+  it("says a locked finding needs a plan", async () => {
+    mocks.fetch.mockResolvedValueOnce(Response.json({ error: "Choose a plan to unlock this finding.", code: "locked" }, { status: 402 }));
+    const result = await callTool("get_signal_finding", { findingId: "SIG-015" });
+    expect(result.isError).toBe(true);
+    expect(result.body).toMatchObject({ code: "signal_finding_locked" });
+  });
+
+  it("reports another payment refusal as Signal failing", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.fetch.mockResolvedValueOnce(Response.json({ error: "Payment required." }, { status: 402 }));
+    const result = await callTool("get_signal_finding", { findingId: "SIG-015" });
+    expect(result.isError).toBe(true);
+    expect(result.body).toMatchObject({ code: "signal_error" });
+    error.mockRestore();
+  });
+
+  it("lists locked findings, whose subtitle Signal leaves empty", async () => {
+    mocks.fetch.mockResolvedValueOnce(Response.json({
+      total: 1,
+      findings: [{ id: "SIG-015", postedAt: "2026-12-17T10:00:00Z", service: null, severity: "SEV-2", status: "new", subtitle: "", title: "Invoices doubled", locked: true }],
+    }));
+    const result = await callTool("list_signal_findings", {});
+    expect(result.isError).toBeFalsy();
+    expect(result.body).toMatchObject({ findings: [{ id: "SIG-015", locked: true, subtitle: "" }] });
+  });
+
   it("reports Signal being down without its details", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     mocks.fetch.mockRejectedValueOnce(new TypeError("fetch failed"));

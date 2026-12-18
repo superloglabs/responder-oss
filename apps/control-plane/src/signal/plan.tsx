@@ -2,32 +2,37 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Button } from "../design-system";
 import {
+  canStartFreeFindings,
   canTurnOnSignal,
   fetchSignalBilling,
   findingsDestinationText,
+  onFreeFindings,
   openSignalBillingPortal,
   shortDate,
   startSignalCheckout,
+  startSignalFreeFindings,
   type SignalBilling,
   type SignalPlan,
   type SignalSettings,
 } from "./model";
 import { SettingsGroup, SettingsPage, SettingsRow } from "./shared";
 
-// Checkout can return before the plan is recorded. The step checks again
-// this many times, a second apart.
+// Checkout can return before the plan is recorded, and the card page before
+// the card is. The page checks again this many times, a second apart.
 const confirmAttempts = 10;
 
 function failureMessage(failure: unknown, fallback: string) {
   return failure instanceof Error ? failure.message : fallback;
 }
 
-// Loads the plan, waits for one after checkout, and starts checkout or the
-// billing portal. `onChosen` runs once a plan is chosen, also after
-// checkout comes back.
-function useBilling(onChosen: () => void) {
+// Loads the plan, waits for one after checkout, and starts checkout, the
+// free findings, or the billing portal. `onChosen` runs once a plan is
+// chosen or the free findings are granted, also after checkout or the card
+// page comes back. Checkout returns to `returnTo`, or to setup.
+function useBilling(onChosen: () => void, returnTo?: `/signal/findings/${string}`) {
   const [searchParams, setSearchParams] = useSearchParams();
   const returning = searchParams.get("checkout") === "success";
+  const addingCard = searchParams.get("card") === "added";
   const [billing, setBilling] = useState<SignalBilling | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -38,8 +43,22 @@ function useBilling(onChosen: () => void) {
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let tries = 0;
+    let claimed = false;
     async function load() {
       try {
+        // Back from adding a card: claim the free findings, once Stripe has
+        // told billing about the card.
+        if (addingCard && !claimed) {
+          const { granted } = await startSignalFreeFindings();
+          if (!current) return;
+          if (!granted && tries < confirmAttempts) {
+            tries += 1;
+            timer = setTimeout(() => void load(), 1000);
+            return;
+          }
+          claimed = true;
+          if (!granted) setError("Your card is still being confirmed. Reload this page in a minute.");
+        }
         const loaded = await fetchSignalBilling();
         if (!current) return;
         if (returning && !loaded.plan && tries < confirmAttempts) {
@@ -58,21 +77,23 @@ function useBilling(onChosen: () => void) {
       current = false;
       clearTimeout(timer);
     };
-  }, [attempt, returning]);
+  }, [attempt, returning, addingCard]);
 
-  // Back from checkout with a plan: act on it once.
+  // Back from checkout with a plan, or from the card page with the free
+  // findings: act on it once.
   useEffect(() => {
-    if (!returning || !billing?.plan || confirmed.current) return;
+    const chosen = (returning && billing?.plan) || (addingCard && billing?.freeFindings?.granted);
+    if (!chosen || confirmed.current) return;
     confirmed.current = true;
     setSearchParams({}, { replace: true });
     onChosen();
-  }, [returning, billing, onChosen, setSearchParams]);
+  }, [returning, addingCard, billing, onChosen, setSearchParams]);
 
   async function choose(plan: SignalPlan) {
     setBusy(plan.id);
     setError("");
     try {
-      const { url } = await startSignalCheckout(plan.id);
+      const { url } = await startSignalCheckout(plan.id, returnTo);
       if (url) {
         window.location.assign(url);
         return;
@@ -83,6 +104,24 @@ function useBilling(onChosen: () => void) {
       onChosen();
     } catch (failure) {
       setError(failureMessage(failure, "Could not start checkout."));
+      setBusy(null);
+    }
+  }
+
+  async function startFree() {
+    setBusy("free");
+    setError("");
+    try {
+      const { granted, url } = await startSignalFreeFindings();
+      if (url) {
+        window.location.assign(url);
+        return;
+      }
+      setBilling(await fetchSignalBilling());
+      setBusy(null);
+      if (granted) onChosen();
+    } catch (failure) {
+      setError(failureMessage(failure, "Could not add a card."));
       setBusy(null);
     }
   }
@@ -103,9 +142,11 @@ function useBilling(onChosen: () => void) {
       {error}{" "}
       {!billing && <button type="button" className="signalLinkButton" onClick={() => { setError(""); setAttempt(attempt + 1); }}>Try again</button>}
     </p>}
-    {!billing && !error && <p className="signalLoading" role="status">{returning ? "Confirming your payment…" : "Loading plans…"}</p>}
+    {!billing && !error && <p className="signalLoading" role="status">
+      {returning ? "Confirming your payment…" : addingCard ? "Confirming your card…" : "Loading plans…"}
+    </p>}
   </>;
-  return { billing, busy, choose, manage, status };
+  return { billing, busy, choose, startFree, manage, status };
 }
 
 function PlanCards({ billing, disabled, choose }: { billing: SignalBilling; disabled: boolean; choose: (plan: SignalPlan) => void }) {
@@ -134,7 +175,55 @@ function PlanCards({ billing, disabled, choose }: { billing: SignalBilling; disa
   </div>;
 }
 
-// The last setup step: choose a plan, which turns Signal on after checkout.
+// "Pro ($100/month) or Team ($200/month)".
+function planChoices(plans: SignalPlan[]) {
+  const names = plans.map((plan) => `${plan.name} ($${plan.price}/month)`);
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names.at(-1)}` : names[0] ?? "a plan";
+}
+
+function freeFindingsUsed(billing: SignalBilling) {
+  const count = billing.freeFindings?.count ?? 0;
+  return { count, used: Math.min(billing.used, count) };
+}
+
+// The step's heading and what it says, from where the workspace is.
+function planStepIntro(billing: SignalBilling | null, choosingPlan: boolean) {
+  if (billing && canStartFreeFindings(billing) && !choosingPlan) {
+    const { count } = freeFindingsUsed(billing);
+    return {
+      heading: `Start with ${count} free findings`,
+      description: `Add a card to turn Signal on. Your first ${count} findings are free. We charge the card only when you choose a plan.`,
+    };
+  }
+  if (billing && onFreeFindings(billing)) {
+    const { count, used } = freeFindingsUsed(billing);
+    return used < count
+      ? { heading: "Your free findings", description: `${used} of ${count} free findings used. Choose a plan any time to keep getting full findings after them.` }
+      : { heading: "Choose your plan", description: `Your ${count} free findings are used. Choose a plan to read locked findings and keep getting new ones.` };
+  }
+  return { heading: "Choose your plan", description: "Start a monthly subscription to receive investigated findings." };
+}
+
+function FreeFindingsSteps({ billing }: { billing: SignalBilling }) {
+  const { count } = freeFindingsUsed(billing);
+  const steps = [
+    { title: "Add a card", detail: "No charge today. Signal turns on as soon as the card is saved." },
+    { title: `Get ${count} findings free`, detail: "Full investigations, with root cause, evidence and a prompt for your coding agent." },
+    {
+      title: "Choose a plan to keep going",
+      detail: `From finding ${count + 1}, Signal still tells you what it found, but you need ${planChoices(billing.plans)} to read it.`,
+    },
+  ];
+  return <ol className="signalSettingsCard signalFreeSteps" aria-label="Free findings">
+    {steps.map((step, index) => <li key={step.title}>
+      <span className="signalFreeSteps__number">{index + 1}</span>
+      <div><strong>{step.title}</strong><p>{step.detail}</p></div>
+    </li>)}
+  </ol>;
+}
+
+// The last setup step: add a card for the free findings, or choose a plan.
+// Either turns Signal on once it goes through.
 export function SignalPlanStep({ settings, destinationChosen, saving, onBack, onTurnOn, onTurnOff }: {
   settings: SignalSettings;
   destinationChosen: boolean;
@@ -146,19 +235,31 @@ export function SignalPlanStep({ settings, destinationChosen, saving, onBack, on
   // Signal turns on by itself only when a plan finishes setup.
   const turnOnAfterCheckout = !settings.enabled && !settings.setupComplete && destinationChosen;
   const onChosen = useCallback(() => { if (turnOnAfterCheckout) void onTurnOn(); }, [turnOnAfterCheckout, onTurnOn]);
-  const { billing, busy, choose, manage, status } = useBilling(onChosen);
+  const { billing, busy, choose, startFree, manage, status } = useBilling(onChosen);
+  const [choosingPlan, setChoosingPlan] = useState(false);
   const current = billing?.plan ?? null;
   const ready = billing ? canTurnOnSignal(billing) : false;
+  const offerFree = billing ? canStartFreeFindings(billing) && !choosingPlan : false;
+  const intro = planStepIntro(billing, choosingPlan);
 
   return <>
+    <div className="signalIntro"><h2>{intro.heading}</h2><p>{intro.description}</p></div>
     {status}
-    {billing?.enabled && <PlanCards billing={billing} disabled={busy !== null || saving || (!current && !destinationChosen)} choose={(plan) => void choose(plan)} />}
+    {billing && offerFree && <FreeFindingsSteps billing={billing} />}
+    {billing?.enabled && !offerFree && <PlanCards billing={billing} disabled={busy !== null || saving || (!current && !destinationChosen)} choose={(plan) => void choose(plan)} />}
 
-    {billing && <PlanStatus billing={billing} settings={settings} destinationChosen={destinationChosen} />}
+    {billing && !offerFree && <PlanStatus billing={billing} settings={settings} destinationChosen={destinationChosen} />}
+    {billing && offerFree && !destinationChosen && <p className="signalNote">Choose where findings go before adding a card.</p>}
 
     <footer className="signalSetupActions">
       <Button onClick={onBack}>Back</Button>
-      {billing && (current || ready || settings.enabled) && <div className="signalSetupChoice">
+      {billing && offerFree && <div className="signalSetupChoice">
+        <Button disabled={busy !== null || saving} onClick={() => setChoosingPlan(true)}>Choose a plan instead</Button>
+        <Button variant="primary" disabled={busy !== null || saving || !destinationChosen} onClick={() => void startFree()}>
+          {busy === "free" ? "Opening…" : "Add card and turn on Signal"}
+        </Button>
+      </div>}
+      {billing && !offerFree && (current || ready || settings.enabled) && <div className="signalSetupChoice">
         {current && <Button disabled={busy !== null} onClick={() => void manage()}>Manage billing</Button>}
         {/* Turning off never needs a plan, so a workspace whose plan ended can still stop Signal. */}
         {settings.enabled
@@ -203,8 +304,11 @@ export function SignalPlanSettings({ settings }: { settings: SignalSettings }) {
         {!billing.overageAllowed && billing.remaining < 1 && resets && !current.cancelsAtPeriodEnd && <p className="signalNote">Signal starts investigating again on {resets}.</p>}
       </div>
     </SettingsGroup>}
+    {billing && onFreeFindings(billing) && <SettingsGroup title="Free findings">
+      <FreeFindingsMeter billing={billing} />
+    </SettingsGroup>}
     {billing?.enabled && !current && <SettingsGroup title="Choose a plan">
-      {billing.included > 0 && <p className="signalNote">{billing.used} of {billing.included} findings used this month{resets ? `. Resets on ${resets}` : ""}.</p>}
+      {billing.included > 0 && !onFreeFindings(billing) && <p className="signalNote">{billing.used} of {billing.included} findings used this month{resets ? `. Resets on ${resets}` : ""}.</p>}
       <PlanCards billing={billing} disabled={busy !== null} choose={(plan) => void choose(plan)} />
     </SettingsGroup>}
     {billing?.enabled && current && <SettingsGroup title="Billing">
@@ -215,6 +319,19 @@ export function SignalPlanSettings({ settings }: { settings: SignalSettings }) {
       </div>
     </SettingsGroup>}
   </SettingsPage>;
+}
+
+function FreeFindingsMeter({ billing }: { billing: SignalBilling }) {
+  const { count, used } = freeFindingsUsed(billing);
+  return <div className="signalSettingsCard signalCurrentPlan" aria-label="Free findings" role="group">
+    <p><strong>Free</strong> · {used} of {count} free findings used</p>
+    <div className="signalMeter" role="meter" aria-label="Free findings used" aria-valuemin={0} aria-valuemax={count} aria-valuenow={used}>
+      <span style={{ width: `${count ? used / count * 100 : 0}%` }} />
+    </div>
+    <p className="signalNote">{used < count
+      ? "Choose a plan any time to keep getting full findings after the free ones."
+      : "Your free findings are used. Signal still tells you what it finds, but you need a plan to read it."}</p>
+  </div>;
 }
 
 // Whole dollars where the amount is whole, otherwise cents.
@@ -230,7 +347,10 @@ function PlanStatus({ billing, settings, destinationChosen }: {
   const resets = billing.resetsAt ? shortDate(new Date(billing.resetsAt)) : null;
   const where = findingsDestinationText(settings);
   const lines: string[] = [];
-  if (billing.enabled && billing.included > 0) {
+  if (onFreeFindings(billing)) {
+    const { count, used } = freeFindingsUsed(billing);
+    lines.push(`${used} of ${count} free findings used.`);
+  } else if (billing.enabled && billing.included > 0) {
     const plan = billing.plan ? `${billing.plan.name} plan: ` : "";
     lines.push(`${plan}${billing.used} of ${billing.included} findings used this month.`);
     if (billing.plan?.cancelsAtPeriodEnd && resets) lines.push(`The plan ends on ${resets}.`);
@@ -248,4 +368,26 @@ function PlanStatus({ billing, settings, destinationChosen }: {
   }
   if (lines.length === 0) return null;
   return <p className="signalNote">{lines.join(" ")}</p>;
+}
+
+// The plans on a locked finding's page. Choosing one opens the finding: at
+// once with a card on file, or after checkout, which returns to it.
+export function LockedFindingPlans({ findingId, onChosen }: { findingId: string; onChosen: () => void }) {
+  const { billing, busy, choose, status } = useBilling(onChosen, `/signal/findings/${findingId}`);
+  return <>
+    {status}
+    {billing?.enabled && <div className="signalLockedPlans">
+      {billing.plans.map((plan) => <div className="signalLockedPlan" key={plan.id}>
+        <div>
+          <p><strong>{plan.name}</strong> <span>${plan.price} / month</span></p>
+          <p>{plan.overagePrice === null
+            ? `Up to ${plan.included} findings`
+            : `${plan.included} findings included, then ${dollars(plan.overagePrice)} per finding`}</p>
+        </div>
+        <Button variant={plan.id === billing.plans.at(-1)?.id ? "primary" : "secondary"} disabled={busy !== null} onClick={() => void choose(plan)}>
+          Choose {plan.name}
+        </Button>
+      </div>)}
+    </div>}
+  </>;
 }

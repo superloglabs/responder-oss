@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { chartMax, dayLabel, evidenceAxisLabel, evidenceAxisMax, evidenceAxisRange, evidenceBucketLabel, evidenceChartBars, evidenceLegendValue, evidenceLink, foundLabel, groupFindingsByDay, usageTotals } from "./model";
+import { describe, expect, it, vi } from "vitest";
+import { canStartFreeFindings, canTurnOnSignal, chartMax, dayLabel, evidenceAxisLabel, evidenceAxisMax, evidenceAxisRange, evidenceBucketLabel, evidenceChartBars, evidenceLegendValue, evidenceLink, fetchFinding, foundLabel, groupFindingsByDay, onFreeFindings, SignalFindingLockedError, usageTotals } from "./model";
 import { setupComplete } from "./setup-state";
 
 const now = new Date("2026-11-07T15:00:00Z");
@@ -105,5 +105,45 @@ describe("evidence charts", () => {
     expect(evidenceChartBars({ ...view, unit: "duration_ms" })).toBe(false);
     expect(evidenceLegendValue([1, null, 4], true)).toBe(5);
     expect(evidenceLegendValue([1, null, 4], false)).toBe(4);
+  });
+});
+
+describe("Signal free and locked findings", () => {
+  const billing = {
+    enabled: true, plan: null, included: 0, overageAllowed: false, used: 0, remaining: 0, resetsAt: null, plans: [],
+    freeFindings: { count: 3, granted: false },
+  };
+  const pro = { id: "signal_pro", name: "Pro", price: 100, cancelsAtPeriodEnd: false };
+
+  it("offers the free findings once, and not with a plan", () => {
+    expect(canStartFreeFindings(billing)).toBe(true);
+    expect(canStartFreeFindings({ ...billing, freeFindings: { count: 3, granted: true } })).toBe(false);
+    expect(canStartFreeFindings({ ...billing, plan: pro })).toBe(false);
+    expect(canStartFreeFindings({ ...billing, enabled: false })).toBe(false);
+    // Servers that do not know free findings offer none.
+    expect(canStartFreeFindings({ ...billing, freeFindings: undefined })).toBe(false);
+  });
+
+  it("lets Signal be turned on with the free findings, until a plan replaces them", () => {
+    const granted = { ...billing, freeFindings: { count: 3, granted: true } };
+    expect(canTurnOnSignal(billing)).toBe(false);
+    expect(canTurnOnSignal(granted)).toBe(true);
+    expect(onFreeFindings(granted)).toBe(true);
+    expect(onFreeFindings({ ...granted, plan: pro })).toBe(false);
+  });
+
+  it("shows a locked finding's preview instead of an error", async () => {
+    const finding = { id: "SIG-015", title: "Invoices doubled", severity: "SEV-2", service: null, status: "new", postedAt: "2026-12-17T10:00:00Z" };
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: "Choose a plan to unlock this finding.", code: "locked", finding }), { status: 402 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const failure = await fetchFinding("SIG-015").catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(SignalFindingLockedError);
+      expect((failure as SignalFindingLockedError).finding).toEqual(finding);
+      fetchMock.mockResolvedValue(new Response(JSON.stringify({ error: "Finding not found." }), { status: 404 }));
+      await expect(fetchFinding("SIG-016")).rejects.toThrow("Finding not found.");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

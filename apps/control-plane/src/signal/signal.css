@@ -591,3 +591,24 @@
 .signalEvidenceNote { padding: 10px 14px; border-top: .5px solid #e9e9e9; color: #666; font-size: 12px; line-height: 20px; overflow-wrap: anywhere; }
 .signalEvidenceDrawer__title { font-size: 13px; font-weight: 500; }
 .signalEvidenceMessage { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Free findings and locked findings. */
+.signalFreeSteps { margin: 0; padding: 0 20px; list-style: none; }
+.signalFreeSteps li { display: flex; align-items: center; gap: 16px; padding: 18px 0; }
+.signalFreeSteps li + li { border-top: .5px solid #00000014; }
+.signalFreeSteps strong { color: #202020; font-weight: 600; }
+.signal .signalFreeSteps p { margin-top: 2px; color: #666; }
+.signalFreeSteps__number { display: flex; flex-shrink: 0; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 .5px #00000024; color: #202020; font-size: 12px; font-weight: 600; }
+.signalTableSurface td a.signalFindingLink { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.signalFindingLink > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.signalLockedTag { display: inline-flex; flex-shrink: 0; align-items: center; gap: 4px; color: #666; font-size: 12px; white-space: nowrap; }
+.signal .signalLockedBanner { display: flex; align-items: center; gap: 8px; margin: 0; padding: 10px 14px; border: .5px solid #00000014; border-radius: 6px; background: #fafafa; color: #444; font-size: 13px; }
+.signalLockedBanner a { margin-left: auto; color: #3039bd; font-weight: 600; text-decoration: none; }
+.signalLockedCard { display: flex; flex-direction: column; gap: 12px; padding: 20px; }
+.signalLockedCard h2 { display: flex; align-items: center; gap: 8px; color: #202020; }
+.signal .signalLockedCard > p { margin: 0; }
+.signalLockedCard ul { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; color: #666; list-style: none; }
+.signalLockedPlans { display: flex; flex-direction: column; border-top: .5px solid #00000014; }
+.signalLockedPlan { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: .5px solid #00000014; }
+.signal .signalLockedPlan p { margin: 0; color: #666; }
+.signalLockedPlan strong { margin-right: 8px; color: #202020; font-weight: 600; }

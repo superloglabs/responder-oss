@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { IconArrowUpRight, IconCopy, IconFlag, IconSearch } from "@tabler/icons-react";
+import { IconArrowUpRight, IconCopy, IconFlag, IconLock, IconSearch } from "@tabler/icons-react";
 import { Button } from "../design-system";
 import { useDocumentTitle } from "../use-document-title";
 import {
@@ -12,12 +12,15 @@ import {
   groupFindingsByDay,
   recordPromptCopied,
   setFindingStatus,
+  SignalFindingLockedError,
   type SignalFindingDetail,
+  type SignalLockedFinding,
   type SignalFindingSummary,
   type SignalPeriod,
 } from "./model";
 import { SignalComputerIllustration } from "./computer-illustration";
 import { EvidenceItem } from "./evidence";
+import { LockedFindingPlans } from "./plan";
 import { PeriodSelect, Severity } from "./shared";
 
 function useDebounced<T>(value: T, delayMs: number) {
@@ -90,12 +93,19 @@ export function SignalFindings() {
       <PeriodSelect days={days} onChange={setDays} />
     </div>
     {error && <p className="signalError" role="alert">{error}</p>}
+    {findings.some((finding) => finding.locked) && <p className="signalLockedBanner" role="status">
+      <IconLock size={14} aria-hidden="true" />Your free findings are used. Choose a plan to read locked findings and keep getting new ones.
+      <Link to="/signal/setup/plan">Choose a plan</Link>
+    </p>}
     {groups.map((group) => <section className="signalFindingGroup" key={group.key}>
       <h2>{group.label}</h2>
       <div className="signalTableSurface"><table><colgroup><col className="signalFindingTitleColumn" /><col /><col /></colgroup>
         <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Found</th></tr></thead>
         <tbody>{group.findings.map((finding) => <tr key={finding.id}>
-          <td><Link to={`/signal/findings/${finding.id}`}>{finding.title}</Link></td>
+          <td><Link className="signalFindingLink" to={`/signal/findings/${finding.id}`}>
+            <span>{finding.title}</span>
+            {finding.locked && <span className="signalLockedTag"><IconLock size={12} aria-hidden="true" />Choose a plan to read</span>}
+          </Link></td>
           <td><Severity level={finding.severity} /></td>
           <td>{foundLabel(new Date(finding.postedAt), now)}</td>
         </tr>)}</tbody>
@@ -122,7 +132,11 @@ export function SignalFindings() {
 export function SignalFindingDetail() {
   const { findingId = "" } = useParams();
   // The loaded finding keeps its ID, so opening another one shows loading.
-  const [loaded, setLoaded] = useState<{ id: string; finding?: SignalFindingDetail; state: "ready" | "missing" | "error" } | null>(null);
+  const [loaded, setLoaded] = useState<{
+    id: string; finding?: SignalFindingDetail; locked?: SignalLockedFinding; state: "ready" | "locked" | "missing" | "error";
+  } | null>(null);
+  // Bumped to load the finding again once a plan unlocks it.
+  const [attempt, setAttempt] = useState(0);
   const [copyStatus, setCopyStatus] = useState("");
   const [saving, setSaving] = useState(false);
   const [filing, setFiling] = useState(false);
@@ -137,12 +151,19 @@ export function SignalFindingDetail() {
       .then((result) => { if (current) setLoaded({ id: findingId, finding: result, state: "ready" }); })
       .catch((failure: unknown) => {
         if (!current) return;
+        if (failure instanceof SignalFindingLockedError) {
+          setLoaded({ id: findingId, locked: failure.finding, state: "locked" });
+          return;
+        }
         setLoaded({ id: findingId, state: failure instanceof Error && failure.message === "Finding not found." ? "missing" : "error" });
       });
     return () => { current = false; };
-  }, [findingId]);
+  }, [findingId, attempt]);
 
   if (state === "loading") return <p className="signalLoading" role="status">Loading…</p>;
+  if (state === "locked" && loaded?.locked) {
+    return <LockedFinding finding={loaded.locked} onChosen={() => setAttempt((value) => value + 1)} />;
+  }
   if (state !== "ready" || !finding) {
     return <section className="signalEmpty">
       <h1>{state === "missing" ? "Finding not found" : "Could not load this finding"}</h1>
@@ -247,3 +268,39 @@ export function SignalFindingDetail() {
   </article>;
 }
 
+
+// A finding posted after the workspace's free findings ran out, before it
+// chose a plan: what was found, not why, and the plans that open it.
+function LockedFinding({ finding, onChosen }: { finding: SignalLockedFinding; onChosen: () => void }) {
+  useDocumentTitle(`Signal · ${finding.id}`);
+  return <article className="signalDetail">
+    <header>
+      <nav className="workspaceBreadcrumb" aria-label="Breadcrumb"><Link to="/signal/findings">Findings</Link><span aria-hidden="true">›</span><span>{finding.id}</span></nav>
+      <div className="signalDetailHeader"><div>
+        <h1>{finding.title}</h1>
+        <p>Signal finished investigating this issue. Choose a plan to read what it found.</p>
+      </div></div>
+    </header>
+    <div className="signalDetailColumns">
+      <div className="signalDetailMain">
+        <section className="signalSettingsCard signalLockedCard">
+          <h2><IconLock size={14} aria-hidden="true" />This finding is locked</h2>
+          <p>Your free findings are used. Choose a plan to unlock this one and keep getting full findings.</p>
+          <ul>
+            <li>Impact and root cause</li>
+            <li>The evidence behind it</li>
+            <li>A prompt to fix it with your coding agent</li>
+          </ul>
+          <LockedFindingPlans findingId={finding.id} onChosen={onChosen} />
+          <p className="signalNote">The finding opens as soon as the payment goes through.</p>
+        </section>
+      </div>
+      <aside className="signalProperties"><h2>Properties</h2><dl>
+        <dt>Severity</dt><dd><Severity level={finding.severity} /></dd>
+        <dt>Status</dt><dd>Locked</dd>
+        {finding.service && <><dt>Service</dt><dd>{finding.service}</dd></>}
+        <dt>Found</dt><dd>{foundLabel(new Date(finding.postedAt), new Date())}</dd>
+      </dl></aside>
+    </div>
+  </article>;
+}
