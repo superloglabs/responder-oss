@@ -35,11 +35,15 @@ describe("Signal settings", () => {
     expect(Object.keys(settingsBody(settings)).sort()).toEqual([
       "codingAgents", "dailyInvestigationCap", "dismissalCooldownHours", "email", "enabled", "fixPullRequests", "jira", "minimumSeverity", "notes", "pagerdutySeverities", "repositoryIds", "retentionDays", "skippedServices", "slack", "slackScan",
     ]);
+    expect(settingsBody(settings).fixPullRequests).toBe(false);
+    expect(settingsBody({ ...settings, fixPullRequests: true }).fixPullRequests).toBe(true);
   });
 
   it("says what Open a fix PR does, and when Signal has no repositories to change", () => {
     expect(fixPullRequestsDescription({ fixPullRequests: false, repositoryIds: [] })).toContain("Add an Open a fix PR button");
-    expect(fixPullRequestsDescription({ fixPullRequests: true, repositoryIds: [] })).toContain("Choose them under Sources");
+    const noRepositories = fixPullRequestsDescription({ fixPullRequests: true, repositoryIds: [] });
+    expect(noRepositories).toContain("no repositories to change");
+    expect(noRepositories).toContain("Choose them under Sources");
     expect(fixPullRequestsDescription({ fixPullRequests: true, repositoryIds: ["r"] })).toContain("opens a pull request");
   });
 
