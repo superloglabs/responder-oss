@@ -26,7 +26,7 @@ export const telemetrySources: Source[] = [
 ];
 
 export const contextSources: Source[] = [
-  { provider: "linear", name: providerDisplayName("linear"), description: "Issues, priorities, and work already in progress" },
+  { provider: "linear", name: providerDisplayName("linear"), description: "Work already in progress, and a home for findings" },
   { provider: "jira", name: "Jira", description: "Issues already filed, and a home for findings" },
 ];
 

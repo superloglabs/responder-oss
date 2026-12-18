@@ -352,12 +352,15 @@ function DatadogConnect({ integration, listPath, onBack }: PageProps) {
 
 // --- Jira ------------------------------------------------------------------
 
+// What Signal does with Linear, shared by its connect and manage pages.
+export const linearSignalUse = "Signal checks Linear before posting, so it skips problems your team already tracks. When you turn it on in Notifications, it also files findings as Linear issues and resolves a finding when its issue is done.";
+
 // What Signal does with Jira, shared by its connect and manage pages.
 export const jiraSignalUse = "Signal files findings as Jira issues, from a button or for every finding, and skips problems already filed.";
 
 // The page to return to after connecting: the notifications settings when
-// they sent the member here to set up filing.
-function jiraReturnTo(listPath: string) {
+// they sent the member here to set up filing in Jira or Linear.
+function notificationsReturnTo(listPath: string) {
   return new URLSearchParams(window.location.search).get("next") === "notifications" ? "/signal/setup/notifications" : listPath;
 }
 
@@ -386,14 +389,14 @@ function JiraConnectForm({ integration, listPath, onBack }: PageProps) {
     if (submitting) return;
     if (useOAuth && oauthConnectUrl) {
       setSubmitting(true);
-      window.location.assign(connectionStartUrl(oauthConnectUrl, jiraReturnTo(listPath)));
+      window.location.assign(connectionStartUrl(oauthConnectUrl, notificationsReturnTo(listPath)));
       return;
     }
     if (!integration?.connectUrl) return;
     setError("");
     setSubmitting(true);
     try {
-      const body = await postJson(integration.connectUrl, { siteUrl, email, token, returnTo: jiraReturnTo(listPath) }, "Unable to connect Jira");
+      const body = await postJson(integration.connectUrl, { siteUrl, email, token, returnTo: notificationsReturnTo(listPath) }, "Unable to connect Jira");
       if (typeof body.redirectUrl !== "string") throw new Error("Unable to connect Jira");
       window.location.assign(body.redirectUrl);
     } catch (failure) {
@@ -402,7 +405,7 @@ function JiraConnectForm({ integration, listPath, onBack }: PageProps) {
     }
   }
   // Back returns where the member came from, like a successful connection.
-  const back = jiraReturnTo(listPath) === listPath ? onBack : () => navigate(jiraReturnTo(listPath));
+  const back = notificationsReturnTo(listPath) === listPath ? onBack : () => navigate(notificationsReturnTo(listPath));
 
   return <form className="signalConnectForm" onSubmit={(event) => void connect(event)}>
     <Intro provider="jira" title="Connect Jira">{jiraSignalUse}</Intro>
@@ -497,11 +500,11 @@ function JiraSiteChoice({ listPath, onBack, selectionState }: PageProps & { sele
       setSubmitting(false);
     }
   }
-  const fromNotifications = jiraReturnTo(listPath) !== listPath;
+  const fromNotifications = notificationsReturnTo(listPath) !== listPath;
   // Starting over drops the selection from the address.
   const startOver = () => navigate(`${window.location.pathname}${fromNotifications ? "?next=notifications" : ""}`, { replace: true });
   // Back returns where the member came from, like the connect form.
-  const back = fromNotifications ? () => navigate(jiraReturnTo(listPath)) : onBack;
+  const back = fromNotifications ? () => navigate(notificationsReturnTo(listPath)) : onBack;
 
   return <form className="signalConnectForm" onSubmit={(event) => void choose(event)}>
     <Intro provider="jira" title="Choose a Jira site">Your Atlassian account has granted Superlog more than one site. Choose the one Signal files findings in.</Intro>
@@ -718,9 +721,13 @@ const approvals: Record<"axiom" | "sentry" | "linear" | "posthog" | "railway" | 
   },
   linear: {
     name: "Linear",
-    description: "Signal checks Linear before posting, so it skips problems your team already tracks.",
-    allowed: ["Read issues, projects, and cycles", "Read teams, labels, and priorities"],
-    denied: "Never creates or changes issues",
+    description: linearSignalUse,
+    allowed: [
+      "Read issues, projects, and cycles",
+      "Read teams, labels, and priorities",
+      "Create issues for findings, when you turn it on in Notifications",
+    ],
+    denied: "Never changes or closes your issues",
   },
   posthog: {
     name: "PostHog",
@@ -760,7 +767,11 @@ function OAuthApproval({ page, integration, listPath, onBack }: PageProps & { pa
         setLeaving(true);
         const start = new URL(integration!.connectUrl!, window.location.origin);
         if (approval.mode) start.searchParams.set("mode", approval.mode);
-        window.location.assign(connectionStartUrl(`${start.pathname}${start.search}`, approval.returnHere ? `${listPath}/${page}` : listPath));
+        const returnTo = notificationsReturnTo(listPath);
+        window.location.assign(connectionStartUrl(
+          `${start.pathname}${start.search}`,
+          returnTo !== listPath ? returnTo : approval.returnHere ? `${listPath}/${page}` : listPath,
+        ));
       }}><External>Continue to {approval.name}</External></Button>
     </Actions>
   </>;
