@@ -129,6 +129,12 @@ carries the workspace label from `LINEAR_ISSUE_LABEL`. Responder creates the
 label on first use. If Linear refuses the label, the issue is still created
 without it.
 
+Signal can file its findings in a Linear team with the same connection, from a
+button or for every finding. Those issues carry the `Signal` label instead.
+Signal follows each issue it filed by reading the issue's state, so no extra
+webhook category is needed: a completed issue resolves its finding and a
+canceled one marks it irrelevant.
+
 People can mention Responder in a Linear issue or comment, or delegate an
 issue to it. Linear opens an agent session, and Responder runs the request as
 a tag mode turn with tag mode's model, instructions, repositories, and

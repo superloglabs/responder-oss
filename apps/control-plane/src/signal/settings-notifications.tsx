@@ -5,6 +5,7 @@ import { Button, Switch } from "../design-system";
 import {
   fetchJiraIssueTypes,
   fetchJiraProjects,
+  fetchLinearTeams,
   savePagerDutyKey,
   saveReplicasWebhook,
   sendPagerDutyTestPage,
@@ -12,6 +13,8 @@ import {
   type SignalJiraMode,
   type SignalJiraProject,
   type SignalJiraSettings,
+  type SignalLinearMode,
+  type SignalLinearSettings,
   type SignalPagerDuty,
   type SignalSettings,
   type SignalSeverity,
@@ -76,6 +79,7 @@ export function SettingsNotifications({ data, save, saved, setSettings, status }
       </div>
     </SettingsGroup>
     {actions.summary("jira") && <JiraSettings actions={actions} value={settings.jira} save={save} />}
+    {actions.summary("linear") && <LinearSettings actions={actions} value={settings.linear ?? null} save={save} />}
     <SettingsGroup title="Coding agents"
       // A save still running could leave the test with the old buttons.
       action={<TestMessageButton disabled={!settings.slack} saving={status?.state === "saving"} test={test} send={() => void send()} />}>
@@ -113,10 +117,15 @@ const modeDescriptions: Record<SignalJiraMode | "off", string> = {
 
 type Loaded<T> = { key: string; items: T[] } | { key: string; error: string };
 
-// Projects or issue types for `key`, loaded again when it changes. Null
-// skips loading. `onLoad` hears of each list that is still current: an
+// Projects, issue types, or teams for `key`, loaded again when it changes.
+// Null skips loading. `onLoad` hears of each list that is still current: an
 // answer for an earlier key is dropped.
-function useJiraList<T>(key: string | null, load: () => Promise<T[]>, onLoad?: (key: string, items: T[]) => void) {
+function useLoadedList<T>(
+  key: string | null,
+  load: () => Promise<T[]>,
+  failure: string,
+  onLoad?: (key: string, items: T[]) => void,
+) {
   const [loaded, setLoaded] = useState<Loaded<T> | null>(null);
   const latestOnLoad = useRef(onLoad);
   useEffect(() => { latestOnLoad.current = onLoad; });
@@ -129,8 +138,8 @@ function useJiraList<T>(key: string | null, load: () => Promise<T[]>, onLoad?: (
         setLoaded({ key, items });
         latestOnLoad.current?.(key, items);
       })
-      .catch((failure: unknown) => {
-        if (current) setLoaded({ key, error: failure instanceof Error ? failure.message : "Could not load from Jira." });
+      .catch((error: unknown) => {
+        if (current) setLoaded({ key, error: error instanceof Error ? error.message : failure });
       });
     return () => { current = false; };
     // `load` is rebuilt each render; `key` names what it loads.
@@ -161,10 +170,11 @@ function JiraSettings({ actions, value, save }: {
   const [pending, setPending] = useState<SignalJiraProject | null>(null);
   const mode = value?.mode ?? draftMode ?? "off";
   const projectId = pending?.id ?? value?.projectId ?? null;
-  const projects = useJiraList(mode !== "off" && accountId ? accountId : null, () => fetchJiraProjects(accountId!));
-  const issueTypes = useJiraList(
+  const projects = useLoadedList(mode !== "off" && accountId ? accountId : null, () => fetchJiraProjects(accountId!), "Could not load from Jira.");
+  const issueTypes = useLoadedList(
     mode !== "off" && accountId && projectId ? `${accountId}/${projectId}` : null,
     () => fetchJiraIssueTypes(accountId!, projectId!),
+    "Could not load from Jira.",
     // A chosen project is saved with its default type once its own types
     // load. Choosing another project or Off first drops this answer.
     (key, types) => {
@@ -237,6 +247,80 @@ function JiraSettings({ actions, value, save }: {
             </select>
           </SettingsRow>}
         </>}
+      </div>}
+    </div>
+  </SettingsGroup>;
+}
+
+const linearPath = "/signal/setup/context/linear";
+
+const linearModeDescriptions: Record<SignalLinearMode | "off", string> = {
+  off: "Findings are not filed in Linear.",
+  button: "Members file a finding with Create Linear issue on its page or To Linear on its Slack message.",
+  automatic: "Signal files every finding it posts, starting now. Findings kept below the minimum severity are not filed.",
+};
+
+function LinearSettings({ actions, value, save }: {
+  actions: SourceActions;
+  value: SignalLinearSettings | null;
+  save: SaveSettings;
+}) {
+  const navigate = useNavigate();
+  const accounts = actions.accounts("linear");
+  const connected = actions.connected("linear") && accounts.length > 0;
+  // The connection in use, else the first one.
+  const accountId = accounts.find((account) => account.id === value?.integrationAccountId)?.id ?? accounts[0]?.id ?? null;
+  // The mode chosen while turning Linear on, before a team lets it be saved.
+  const [draftMode, setDraftMode] = useState<SignalLinearMode | null>(null);
+  const mode = value?.mode ?? draftMode ?? "off";
+  const teams = useLoadedList(mode !== "off" && accountId ? accountId : null, () => fetchLinearTeams(accountId!), "Could not load from Linear.");
+
+  function saveLinear(next: SignalLinearSettings | null) {
+    setDraftMode(null);
+    save({ linear: next });
+  }
+
+  function chooseMode(next: SignalLinearMode | "off") {
+    if (next === "off") { saveLinear(null); return; }
+    if (value) { saveLinear({ ...value, mode: next }); return; }
+    setDraftMode(next);
+  }
+
+  function chooseTeam(id: string) {
+    const team = teams && "items" in teams ? teams.items.find((candidate) => candidate.id === id) : undefined;
+    if (!team || !accountId || mode === "off") return;
+    saveLinear({ integrationAccountId: accountId, teamId: team.id, teamKey: team.key, mode });
+  }
+
+  const workspaces = accounts.map((account) => account.displayName).join(", ");
+  return <SettingsGroup title="Linear">
+    <div className="signalSettingsCard">
+      <SourceRow provider="linear" name="Linear"
+        description={connected ? workspaces || "Connected" : "Connect Linear to file findings as issues."}
+        action={connected
+          ? <Button aria-label="Manage Linear" onClick={() => navigate(linearPath)}>Manage</Button>
+          : <Button disabled={actions.unavailable("linear")} onClick={() => navigate(`${linearPath}?next=notifications`)}>Connect Linear</Button>} />
+      {connected && <div className="signalSettingsCard--rows">
+        <SettingsRow label="File findings in Linear" description={linearModeDescriptions[mode]}>
+          <select className="signalSettingsSelect" aria-label="File findings in Linear" value={mode}
+            onChange={(e) => chooseMode(e.target.value as SignalLinearMode | "off")}>
+            <option value="off">Off</option>
+            <option value="button">With a button</option>
+            <option value="automatic">Every finding</option>
+          </select>
+        </SettingsRow>
+        {mode !== "off" && <SettingsRow label="Team" description={teams && "error" in teams ? teams.error
+          : value ? `Issues are created in ${value.teamKey}. When an issue is done, Signal resolves its finding; when it is canceled, Signal marks it irrelevant.`
+          : "Choose where issues are created."}>
+          <select className="signalSettingsSelect" aria-label="Linear team" value={value?.teamId ?? ""}
+            disabled={!teams || "error" in teams}
+            onChange={(e) => chooseTeam(e.target.value)}>
+            {!value && <option value="">{teams ? "Choose a team" : "Loading…"}</option>}
+            {teams && "items" in teams
+              ? teams.items.map((team) => <option key={team.id} value={team.id}>{team.name} ({team.key})</option>)
+              : value && <option value={value.teamId}>{value.teamKey}</option>}
+          </select>
+        </SettingsRow>}
       </div>}
     </div>
   </SettingsGroup>;

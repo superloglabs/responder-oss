@@ -7,6 +7,7 @@ import {
   fetchFinding,
   fetchFindings,
   fileFindingInJira,
+  fileFindingInLinear,
   findingStatusLabel,
   foundLabel,
   groupFindingsByDay,
@@ -140,6 +141,7 @@ export function SignalFindingDetail() {
   const [copyStatus, setCopyStatus] = useState("");
   const [saving, setSaving] = useState(false);
   const [filing, setFiling] = useState(false);
+  const [filingLinear, setFilingLinear] = useState(false);
   const finding = loaded?.id === findingId ? loaded.finding ?? null : null;
   const state = loaded?.id === findingId ? loaded.state : "loading";
   const setFinding = (next: SignalFindingDetail) => setLoaded({ id: findingId, finding: next, state: "ready" });
@@ -172,6 +174,7 @@ export function SignalFindingDetail() {
   }
   const irrelevant = finding.status === "irrelevant";
   const jiraIssue = finding.jira?.issue ?? null;
+  const linearIssue = finding.linear?.issue ?? null;
 
   async function toggleIrrelevant() {
     if (!finding) return;
@@ -214,6 +217,33 @@ export function SignalFindingDetail() {
       setFiling(false);
     }
   }
+  async function fileInLinear() {
+    if (!finding?.linear) return;
+    setFilingLinear(true);
+    setCopyStatus("");
+    try {
+      const filedId = finding.id;
+      const { issue } = await fileFindingInLinear(filedId);
+      // Merged like a Jira filing, into the finding shown now.
+      setLoaded((current) => {
+        const latest = current?.finding;
+        if (!current || !latest || latest.id !== filedId) return current;
+        return {
+          ...current,
+          finding: {
+            ...latest,
+            status: latest.status === "new" ? "accepted" : latest.status,
+            linear: latest.linear ? { ...latest.linear, issue, error: null } : latest.linear,
+          },
+        };
+      });
+      setCopyStatus(`Filed as ${issue.identifier}`);
+    } catch (failure) {
+      setCopyStatus(failure instanceof Error ? `Could not create the Linear issue. ${failure.message}` : "Could not create the Linear issue.");
+    } finally {
+      setFilingLinear(false);
+    }
+  }
   async function copyPrompt() {
     if (!finding) return;
     try {
@@ -236,6 +266,9 @@ export function SignalFindingDetail() {
           {jiraIssue
             ? <a className="dsButton dsButton--secondary dsButton--medium" href={jiraIssue.url} target="_blank" rel="noreferrer">Open {jiraIssue.key}<IconArrowUpRight aria-hidden="true" size={14} /></a>
             : finding.jira?.enabled && <Button loading={filing} onClick={() => void fileInJira()}>Create Jira issue</Button>}
+          {linearIssue
+            ? <a className="dsButton dsButton--secondary dsButton--medium" href={linearIssue.url} target="_blank" rel="noreferrer">Open {linearIssue.identifier}<IconArrowUpRight aria-hidden="true" size={14} /></a>
+            : finding.linear?.enabled && <Button loading={filingLinear} onClick={() => void fileInLinear()}>Create Linear issue</Button>}
           <Button variant="primary" onClick={() => void copyPrompt()}><IconCopy size={14} />Copy prompt</Button>
         </div>
       </div><span className="signalCopyStatus" role="status">{copyStatus}</span>
@@ -256,6 +289,7 @@ export function SignalFindingDetail() {
       <aside className="signalProperties"><h2>Properties</h2><dl>
         <dt>Severity</dt><dd><Severity level={finding.severity} /></dd>
         <dt>Status</dt><dd>{findingStatusLabel(finding.status)}</dd>
+        {finding.status === "resolved" && finding.resolvedAt && <><dt>Resolved</dt><dd>{foundLabel(new Date(finding.resolvedAt), new Date())}</dd></>}
         {finding.service && <><dt>Service</dt><dd>{finding.service}</dd></>}
         {finding.affectedUsers !== null && <><dt>Users</dt><dd>{finding.affectedUsers}</dd></>}
         {finding.affectedRequests !== null && <><dt>Requests</dt><dd>{finding.affectedRequests}</dd></>}
@@ -263,6 +297,9 @@ export function SignalFindingDetail() {
         {jiraIssue
           ? <><dt>Jira</dt><dd><a href={jiraIssue.url} target="_blank" rel="noreferrer">{jiraIssue.key}</a></dd></>
           : finding.jira?.error && <><dt>Jira</dt><dd>Not filed: {finding.jira.error}</dd></>}
+        {linearIssue
+          ? <><dt>Linear</dt><dd><a href={linearIssue.url} target="_blank" rel="noreferrer">{linearIssue.identifier}</a></dd></>
+          : finding.linear?.error && <><dt>Linear</dt><dd>Not filed: {finding.linear.error}</dd></>}
       </dl></aside>
     </div>
   </article>;

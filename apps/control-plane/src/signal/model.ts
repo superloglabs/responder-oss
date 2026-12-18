@@ -2,7 +2,8 @@ import { apiErrorMessage } from "../agents-api";
 
 export const signalSeverities = ["SEV-1", "SEV-2", "SEV-3"] as const;
 export type SignalSeverity = (typeof signalSeverities)[number];
-export type SignalFindingStatus = "new" | "accepted" | "irrelevant";
+// resolved: the issue filed for the finding was completed in its tracker.
+export type SignalFindingStatus = "new" | "accepted" | "irrelevant" | "resolved";
 
 export interface SignalFindingSummary {
   id: string;
@@ -92,6 +93,9 @@ export interface SignalFindingDetail extends SignalFindingSummary {
   prompt: string;
   // Missing from older servers.
   jira?: SignalFindingJira;
+  linear?: SignalFindingLinear;
+  // When the finding was resolved, while it is.
+  resolvedAt?: string | null;
 }
 
 export interface SignalJiraIssue {
@@ -107,9 +111,30 @@ export interface SignalFindingJira {
   error: string | null;
 }
 
+export interface SignalLinearIssue {
+  identifier: string;
+  url: string;
+}
+
+export interface SignalFindingLinear {
+  // Whether members can file the finding in Linear.
+  enabled: boolean;
+  issue: SignalLinearIssue | null;
+  // Why Signal could not file it automatically.
+  error: string | null;
+}
+
 // button: members file findings with a button. automatic: Signal files
 // every posted finding.
 export type SignalJiraMode = "button" | "automatic";
+export type SignalLinearMode = SignalJiraMode;
+
+export interface SignalLinearSettings {
+  integrationAccountId: string;
+  teamId: string;
+  teamKey: string;
+  mode: SignalLinearMode;
+}
 
 export interface SignalJiraSettings {
   integrationAccountId: string;
@@ -168,6 +193,9 @@ export interface SignalSettings {
   retentionDays: SignalRetentionDays | null;
   // The Jira project findings are filed in, or null when Jira is off.
   jira: SignalJiraSettings | null;
+  // The Linear team findings are filed in, or null when Linear is off.
+  // Missing from older servers.
+  linear?: SignalLinearSettings | null;
   codingAgents: SignalCodingAgents;
   // Whether findings posted to Slack have Open a fix PR, which asks Signal
   // to fix the problem in the selected repositories and open a pull request.
@@ -305,6 +333,18 @@ export function fileFindingInJira(id: string) {
   return signalJson<{ issue: SignalJiraIssue; created: boolean }>(`/findings/${encodeURIComponent(id)}/jira`, { method: "POST" });
 }
 
+// Files the finding in Linear, or returns the issue already filed for it.
+export function fileFindingInLinear(id: string) {
+  return signalJson<{ issue: SignalLinearIssue; created: boolean }>(`/findings/${encodeURIComponent(id)}/linear`, { method: "POST" });
+}
+
+export interface SignalLinearTeam { id: string; key: string; name: string }
+
+export async function fetchLinearTeams(integrationAccountId: string) {
+  const query = new URLSearchParams({ integrationAccountId });
+  return (await signalJson<{ teams: SignalLinearTeam[] }>(`/linear/teams?${query}`)).teams;
+}
+
 export interface SignalJiraProject { id: string; key: string; name: string }
 export interface SignalJiraIssueType { id: string; name: string }
 
@@ -337,6 +377,7 @@ export function withSettingsDefaults(settings: Partial<SignalSettings> & Pick<Si
     slackScan: settings.slackScan ?? { enabled: false, channels: [] },
     retentionDays: settings.retentionDays ?? null,
     jira: settings.jira ?? null,
+    linear: settings.linear ?? null,
     codingAgents: settings.codingAgents ?? { agents: ["claude", "codex"], claudeSurface: "terminal" },
     fixPullRequests: settings.fixPullRequests ?? false,
     replicas: settings.replicas ?? { connected: false },
@@ -369,6 +410,7 @@ export function settingsBody(settings: SignalSettings) {
     slackScan: settings.slackScan,
     retentionDays: settings.retentionDays,
     jira: settings.jira,
+    linear: settings.linear ?? null,
     codingAgents: settings.codingAgents,
     fixPullRequests: settings.fixPullRequests,
   };
@@ -562,7 +604,7 @@ export function chartMax(values: readonly number[]) {
 }
 
 export function findingStatusLabel(status: SignalFindingStatus) {
-  return status === "accepted" ? "Accepted" : status === "irrelevant" ? "Irrelevant" : "New";
+  return status === "accepted" ? "Accepted" : status === "irrelevant" ? "Irrelevant" : status === "resolved" ? "Resolved" : "New";
 }
 
 // The OAuth start of a provider, coming back to the given setup page.

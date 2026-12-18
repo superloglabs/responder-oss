@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { canStartFreeFindings, canTurnOnSignal, chartMax, dayLabel, evidenceAxisLabel, evidenceAxisMax, evidenceAxisRange, evidenceBucketLabel, evidenceChartBars, evidenceLegendValue, evidenceLink, fetchFinding, foundLabel, groupFindingsByDay, onFreeFindings, SignalFindingLockedError, usageTotals } from "./model";
+import { canStartFreeFindings, canTurnOnSignal, chartMax, dayLabel, evidenceAxisLabel, evidenceAxisMax, evidenceAxisRange, evidenceBucketLabel, evidenceChartBars, evidenceLegendValue, evidenceLink, fetchFinding, findingStatusLabel, foundLabel, groupFindingsByDay, onFreeFindings, SignalFindingLockedError, usageTotals } from "./model";
 import { setupComplete } from "./setup-state";
 
 const now = new Date("2026-11-07T15:00:00Z");
@@ -11,6 +11,11 @@ describe("Signal presentation", () => {
     expect(foundLabel(new Date("2026-11-07T12:10:00Z"), now)).toBe("2h ago");
     expect(foundLabel(new Date("2026-11-06T23:00:00Z"), now)).toBe("Yesterday");
     expect(foundLabel(new Date("2026-10-30T10:00:00Z"), now)).toBe("30 Oct");
+  });
+
+  it("labels each finding status", () => {
+    expect(["new", "accepted", "irrelevant", "resolved"].map((status) => findingStatusLabel(status as never)))
+      .toEqual(["New", "Accepted", "Irrelevant", "Resolved"]);
   });
 
   it("groups findings by the day they were posted, keeping their order", () => {

@@ -395,6 +395,8 @@ export async function createLinearIssue(input: {
   fetchImpl?: typeof fetch;
   id: string;
   labelIds?: string[];
+  // The workspace label the issue carries. Defaults to Responder's.
+  labelName?: string;
   parentId?: string;
   priority?: number;
   projectId?: string;
@@ -407,7 +409,7 @@ export async function createLinearIssue(input: {
   const responderLabelId = await ensureLinearIssueLabel({
     accessToken: input.accessToken,
     fetchImpl: input.fetchImpl,
-    name: linearIssueLabelName(),
+    name: input.labelName ?? linearIssueLabelName(),
     teamId: input.teamId,
   }).catch((error: unknown) => {
     console.error(
