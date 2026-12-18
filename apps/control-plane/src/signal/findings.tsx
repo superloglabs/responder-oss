@@ -262,7 +262,7 @@ export function SignalFindingDetail() {
       <nav className="workspaceBreadcrumb" aria-label="Breadcrumb"><Link to="/signal/findings">Findings</Link><span aria-hidden="true">›</span><span>{finding.id}</span></nav>
       <div className="signalDetailHeader"><div><h1>{finding.title}</h1><p>{finding.subtitle}</p></div>
         <div className="signalDetailActions">
-          <Button disabled={saving} onClick={() => void toggleIrrelevant()}>{irrelevant ? "Restore finding" : "Mark as irrelevant"}</Button>
+          {finding.status !== "resolved" && <Button disabled={saving} onClick={() => void toggleIrrelevant()}>{irrelevant ? "Restore finding" : "Mark as irrelevant"}</Button>}
           {jiraIssue
             ? <a className="dsButton dsButton--secondary dsButton--medium" href={jiraIssue.url} target="_blank" rel="noreferrer">Open {jiraIssue.key}<IconArrowUpRight aria-hidden="true" size={14} /></a>
             : finding.jira?.enabled && <Button loading={filing} onClick={() => void fileInJira()}>Create Jira issue</Button>}

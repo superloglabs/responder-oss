@@ -353,7 +353,7 @@ function DatadogConnect({ integration, listPath, onBack }: PageProps) {
 // --- Jira ------------------------------------------------------------------
 
 // What Signal does with Linear, shared by its connect and manage pages.
-export const linearSignalUse = "Signal checks Linear before posting, so it skips problems your team already tracks. It can also file findings as Linear issues, and resolves a finding when its issue is done.";
+export const linearSignalUse = "Signal checks Linear before posting, so it skips problems your team already tracks. When you turn it on in Notifications, it also files findings as Linear issues and resolves a finding when its issue is done.";
 
 // What Signal does with Jira, shared by its connect and manage pages.
 export const jiraSignalUse = "Signal files findings as Jira issues, from a button or for every finding, and skips problems already filed.";

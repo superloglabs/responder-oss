@@ -409,7 +409,7 @@ export async function createLinearIssue(input: {
   const responderLabelId = await ensureLinearIssueLabel({
     accessToken: input.accessToken,
     fetchImpl: input.fetchImpl,
-    name: input.labelName ?? linearIssueLabelName(),
+    name: input.labelName?.trim() || linearIssueLabelName(),
     teamId: input.teamId,
   }).catch((error: unknown) => {
     console.error(
