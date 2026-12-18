@@ -169,6 +169,9 @@ export interface SignalSettings {
   // The Jira project findings are filed in, or null when Jira is off.
   jira: SignalJiraSettings | null;
   codingAgents: SignalCodingAgents;
+  // Whether findings posted to Slack have Open a fix PR, which asks Signal
+  // to fix the problem in the selected repositories and open a pull request.
+  fixPullRequests: boolean;
   // Whether a Replicas automation webhook is saved, which adds Send to
   // Replicas to findings in Slack. The URL itself is never sent back.
   replicas: { connected: boolean };
@@ -335,6 +338,7 @@ export function withSettingsDefaults(settings: Partial<SignalSettings> & Pick<Si
     retentionDays: settings.retentionDays ?? null,
     jira: settings.jira ?? null,
     codingAgents: settings.codingAgents ?? { agents: ["claude", "codex"], claudeSurface: "terminal" },
+    fixPullRequests: settings.fixPullRequests ?? false,
     replicas: settings.replicas ?? { connected: false },
     discord: settings.discord ?? { connected: false },
     pagerduty: {
@@ -366,6 +370,7 @@ export function settingsBody(settings: SignalSettings) {
     retentionDays: settings.retentionDays,
     jira: settings.jira,
     codingAgents: settings.codingAgents,
+    fixPullRequests: settings.fixPullRequests,
   };
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { findingsDestinationChosen, findingsDestinationText, settingsBody, withSettingsDefaults, type SignalSettings, type SignalSeverity } from "./model";
-import { capOptions, maxSkippedServices, skippedServiceError } from "./settings-model";
+import { capOptions, fixPullRequestsDescription, maxSkippedServices, skippedServiceError } from "./settings-model";
 
 describe("Signal settings", () => {
   it("offers the daily caps up to the most allowed", () => {
@@ -29,12 +29,22 @@ describe("Signal settings", () => {
     expect(settings).toMatchObject({
       minimumSeverity: "SEV-3", dailyInvestigationCap: null, dismissalCooldownHours: 24, skippedServices: [], notes: "",
       slackScan: { enabled: false, channels: [] }, retentionDays: null, replicas: { connected: false }, discord: { connected: false }, pagerduty: { connected: false, severities: ["SEV-1"], error: null }, email: false, jira: null,
-      codingAgents: { agents: ["claude", "codex"], claudeSurface: "terminal" },
+      codingAgents: { agents: ["claude", "codex"], claudeSurface: "terminal" }, fixPullRequests: false,
       limits: { dailyInvestigationCap: 50 },
     });
     expect(Object.keys(settingsBody(settings)).sort()).toEqual([
-      "codingAgents", "dailyInvestigationCap", "dismissalCooldownHours", "email", "enabled", "jira", "minimumSeverity", "notes", "pagerdutySeverities", "repositoryIds", "retentionDays", "skippedServices", "slack", "slackScan",
+      "codingAgents", "dailyInvestigationCap", "dismissalCooldownHours", "email", "enabled", "fixPullRequests", "jira", "minimumSeverity", "notes", "pagerdutySeverities", "repositoryIds", "retentionDays", "skippedServices", "slack", "slackScan",
     ]);
+    expect(settingsBody(settings).fixPullRequests).toBe(false);
+    expect(settingsBody({ ...settings, fixPullRequests: true }).fixPullRequests).toBe(true);
+  });
+
+  it("says what Open a fix PR does, and when Signal has no repositories to change", () => {
+    expect(fixPullRequestsDescription({ fixPullRequests: false, repositoryIds: [] })).toContain("Add an Open a fix PR button");
+    const noRepositories = fixPullRequestsDescription({ fixPullRequests: true, repositoryIds: [] });
+    expect(noRepositories).toContain("no repositories to change");
+    expect(noRepositories).toContain("Choose them under Sources");
+    expect(fixPullRequestsDescription({ fixPullRequests: true, repositoryIds: ["r"] })).toContain("opens a pull request");
   });
 
   it("pages SEV-1 only when an older server sends no PagerDuty severities, and saves them in order", () => {
