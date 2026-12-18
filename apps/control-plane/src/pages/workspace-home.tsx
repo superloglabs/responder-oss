@@ -6,7 +6,7 @@ import { CopyPromptButton } from "../components/copy-prompt-button";
 import { DetailsLink, HomeCard, HomeRows, SpendChart } from "../components/spend-chart";
 import { fetchErrorIssues, type ErrorIssueListItem } from "../error-issues-api";
 import { useOrganizationCapabilities } from "../organization-capabilities";
-import { fetchFindings, fetchSignalBilling, type SignalBilling, type SignalFindingSummary } from "../signal/model";
+import { fetchFindings, fetchSignalBilling, onFreeFindings, type SignalBilling, type SignalFindingSummary } from "../signal/model";
 import { useDocumentTitle } from "../use-document-title";
 import {
   dismissSetup,
@@ -266,7 +266,9 @@ function SignalCard({ billing: loaded, findings: findingsLoad }: {
       </HomeCard>
     );
   }
-  if (!billing?.plan) {
+  // On its free findings, the workspace has no plan but Signal is on.
+  const free = billing ? onFreeFindings(billing) : false;
+  if (!billing || (!billing.plan && !free)) {
     return (
       <HomeCard subtitle="Off" title="Signal" to="/signal/setup">
         <div className="homeCard__empty">
@@ -286,11 +288,13 @@ function SignalCard({ billing: loaded, findings: findingsLoad }: {
   // Past the findings read, the count is a lower bound.
   const more = findings !== undefined && findings.total > list.length;
   const latest = list[0];
-  const used = Math.min(1, billing.included > 0 ? billing.used / billing.included : 0);
+  const included = free ? billing.freeFindings?.count ?? 0 : billing.included;
+  const usedCount = free ? Math.min(billing.used, included) : billing.used;
+  const used = Math.min(1, included > 0 ? usedCount / included : 0);
   return (
-    <HomeCard subtitle={billing.plan.name} title="Signal" to="/signal/findings">
+    <HomeCard subtitle={billing.plan?.name ?? "Free"} title="Signal" to="/signal/findings">
       <div className="homeCard__body">
-        <p className="homeCard__figure">{billing.used} <span>of {billing.included} findings</span></p>
+        <p className="homeCard__figure">{usedCount} <span>of {included} {free ? "free findings" : "findings"}</span></p>
         <div className="homeMeter" role="presentation"><span style={{ width: `${used * 100}%` }} /></div>
         <HomeRows rows={[
           { label: "Waiting for review", value: findingsState ?? `${waiting}${more ? "+" : ""}` },

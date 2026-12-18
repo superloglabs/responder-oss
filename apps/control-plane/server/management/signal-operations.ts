@@ -90,8 +90,13 @@ async function readSignal<Schema extends z.ZodType>(
     throw notFound();
   }
   // A locked finding: posted after the free findings, before a plan.
+  // Any other 402 is Signal failing.
   if (response.status === 402) {
-    await response.body?.cancel().catch(() => undefined);
+    const body = (await response.json().catch(() => null)) as { code?: unknown } | null;
+    if (body?.code !== "locked") {
+      console.error(JSON.stringify({ event: "signal_read_failed", status: response.status }));
+      throw signalError();
+    }
     throw new ManagementError(
       403,
       "This finding is locked. A workspace owner or admin can choose a Signal plan to read it.",

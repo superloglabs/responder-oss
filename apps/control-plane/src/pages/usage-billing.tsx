@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { AppShell } from "../components/app-shell";
 import { SpendChart } from "../components/spend-chart";
 import { useOrganizationCapabilities } from "../organization-capabilities";
-import { fetchSignalBilling, type SignalBilling } from "../signal/model";
+import { fetchSignalBilling, onFreeFindings, type SignalBilling } from "../signal/model";
 import { useDocumentTitle } from "../use-document-title";
 import {
   cancelTelemetryPlan,
@@ -290,7 +290,9 @@ export function UsageBillingPage() {
                   <h2 id="usage-signal">Signal</h2>
                   <p>{signalBilling?.plan
                     ? `${signalBilling.plan.name}, ${formatDollars(signalBilling.plan.price)} a month`
-                    : signalBilling ? "Off. From $100 a month." : signalError ? "Couldn't load the plan. Reload the page to try again." : "Loading…"}</p>
+                    : signalBilling && onFreeFindings(signalBilling)
+                      ? `Free findings, ${Math.min(signalBilling.used, signalBilling.freeFindings?.count ?? 0)} of ${signalBilling.freeFindings?.count ?? 0} used. From $100 a month after.`
+                      : signalBilling ? "Off. From $100 a month." : signalError ? "Couldn't load the plan. Reload the page to try again." : "Loading…"}</p>
                 </div>
                 {signalBilling ? <Link className="homeLink" to="/signal/setup/plan">{signalBilling.plan ? "Change" : "See plans"}</Link> : null}
               </div>
