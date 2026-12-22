@@ -19,6 +19,7 @@ import {
   type SignalSettings,
   type SignalSeverity,
 } from "./model";
+import { signalSettingsPath } from "../settings-menu";
 import type { SaveSettings, SettingsPageProps } from "./settings";
 import { sourceActions, type SourceActions } from "./setup-data";
 import { CodingAgentRows, TestMessageButton, TestMessageResult } from "./coding-agents";
@@ -31,7 +32,7 @@ import { SettingsGroup, SettingsPage, SettingsRow, SourceRow } from "./shared";
 export function SettingsNotifications({ data, save, saved, setSettings, status }: SettingsPageProps) {
   const navigate = useNavigate();
   const { integrations, options, settings } = data;
-  const actions = sourceActions({ integrations, otelServices: null, listPath: "/signal/setup/notifications", navigate });
+  const actions = sourceActions({ integrations, otelServices: null, listPath: `${signalSettingsPath}/notifications`, navigate });
   const connected = actions.connected("slack");
   const workspace = actions.accounts("slack").map((account) => account.displayName).join(", ");
   const { test, send } = useTestMessage();
@@ -107,7 +108,7 @@ export function SettingsNotifications({ data, save, saved, setSettings, status }
 }
 
 
-const jiraPath = "/signal/setup/context/jira";
+const jiraPath = `${signalSettingsPath}/sources/jira`;
 
 const modeDescriptions: Record<SignalJiraMode | "off", string> = {
   off: "Findings are not filed in Jira.",
@@ -252,7 +253,7 @@ function JiraSettings({ actions, value, save }: {
   </SettingsGroup>;
 }
 
-const linearPath = "/signal/setup/context/linear";
+const linearPath = `${signalSettingsPath}/sources/linear`;
 
 const linearModeDescriptions: Record<SignalLinearMode | "off", string> = {
   off: "Findings are not filed in Linear.",

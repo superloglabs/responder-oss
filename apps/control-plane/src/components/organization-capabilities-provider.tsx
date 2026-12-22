@@ -1,9 +1,13 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { authClient } from "../auth-client";
 import {
-  fetchCapabilities,
   OrganizationCapabilitiesContext,
+  requestWorkspaceContext,
+  type WorkspaceContext,
+  WorkspaceProductsContext,
 } from "../organization-capabilities";
+
+const nothing: WorkspaceContext = { capabilities: [], products: [] };
 
 // Loads the active organization's capabilities once for every page below it.
 // Pages render after the capabilities arrive, so navigation does not switch
@@ -17,23 +21,28 @@ export function OrganizationCapabilitiesProvider({
 }) {
   const session = authClient.useSession();
   const organizationId = session.data?.session.activeOrganizationId ?? null;
-  const [loaded, setLoaded] = useState<{
-    capabilities: string[];
-    organizationId: string | null;
-  } | null>(null);
+  const [loaded, setLoaded] = useState<{ context: WorkspaceContext; organizationId: string | null } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    void fetchCapabilities().then((capabilities) => {
-      if (!cancelled) setLoaded({ capabilities, organizationId });
+    void requestWorkspaceContext().then((context) => {
+      if (!cancelled) setLoaded({ context: context ?? nothing, organizationId });
     });
     return () => { cancelled = true; };
   }, [organizationId]);
 
+  // A failed refresh keeps what is known, rather than taking pages away.
+  const refresh = useCallback(async () => {
+    const context = await requestWorkspaceContext();
+    if (context) setLoaded((current) => current?.organizationId === organizationId ? { context, organizationId } : current);
+  }, [organizationId]);
+  const offered = loaded?.context.products;
+  const products = useMemo(() => ({ offered: offered ?? [], refresh }), [offered, refresh]);
+
   if (loaded?.organizationId !== organizationId) return fallback;
   return (
-    <OrganizationCapabilitiesContext.Provider value={loaded.capabilities}>
-      {children}
+    <OrganizationCapabilitiesContext.Provider value={loaded.context.capabilities}>
+      <WorkspaceProductsContext.Provider value={products}>{children}</WorkspaceProductsContext.Provider>
     </OrganizationCapabilitiesContext.Provider>
   );
 }

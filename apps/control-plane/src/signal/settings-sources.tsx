@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
 import { IconPlus } from "@tabler/icons-react";
 import { Button } from "../design-system";
+import { signalSettingsPath } from "../settings-menu";
 import type { SignalSettings } from "./model";
 import { accountSummary } from "./manage-model";
 import type { SettingsPageProps } from "./settings";
@@ -20,7 +21,7 @@ import {
 import { RepositoryPicker, SlackChannelChecklist, slackScanLabel, SlackScanSwitch, SourcePage, SourceRows } from "./setup-shared";
 import { SettingsGroup, SettingsPage, SettingsRow, SourceRow } from "./shared";
 
-const listPath = "/signal/setup/sources";
+const listPath = `${signalSettingsPath}/sources`;
 
 export function SettingsSources({ data, organizationId, reload, save, status, provider, mode }: SettingsPageProps & {
   provider: string | undefined;

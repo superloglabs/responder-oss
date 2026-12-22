@@ -180,7 +180,9 @@ const ShieldUserDetail = lazyProduct(() => import("./shield/users"), "ShieldUser
 const ShieldBlocklist = lazyProduct(() => import("./shield/blocklist"), "ShieldBlocklist");
 const ShieldSetup = lazyProduct(() => import("./shield/setup"), "ShieldSetup");
 const WorkspaceHomePage = lazyProduct(() => import("./pages/workspace-home"), "WorkspaceHomePage");
-const UsageBillingPage = lazyProduct(() => import("./pages/usage-billing"), "UsageBillingPage");
+const ProductChoicePage = lazyProduct(() => import("./pages/product-choice"), "ProductChoicePage");
+const TelemetryOnboardingPage = lazyProduct(() => import("./pages/telemetry-onboarding"), "TelemetryOnboardingPage");
+const SignalSettingsPage = lazyProduct(() => import("./signal/settings"), "SignalSettingsPage");
 
 function ProtectedApp() {
   return (
@@ -305,6 +307,8 @@ export function App() {
               element={<Navigate replace to="/" />}
               path="/invite/:invitationId"
             />
+            <Route element={<ProductChoicePage />} path="/onboarding/product" />
+            <Route element={<TelemetryOnboardingPage />} path="/onboarding/telemetry/:step?" />
             <Route element={<OnboardingPage />} path="/onboarding/:step?" />
             <Route element={<AgentsPage />} path="/agents" />
             <Route element={<AutomationsPage />} path="/automations" />
@@ -375,7 +379,8 @@ export function App() {
             />
             <Route element={<SettingsPage />} path="/settings" />
             <Route element={<BillingPage />} path="/settings/billing" />
-            <Route element={<UsageBillingPage />} path="/settings/usage" />
+            <Route element={<LegacyBillingRedirect />} path="/settings/usage" />
+            <Route element={<SignalSettingsPage />} path="/settings/signal/:section?/:provider?/:mode?" />
             <Route element={<WorkspaceSettingsPage />} path="/settings/workspace" />
             <Route element={<TagModeSettingsPage />} path="/settings/tag-mode" />
             <Route element={<ModelAccessSettingsPage />} path="/settings/models" />

@@ -46,7 +46,7 @@ export function SettingsGeneral({ data, save, fail, status }: SettingsPageProps)
         }
       }
       if (!canTurnOnSignal(loaded)) {
-        navigate("/signal/setup/plan");
+        navigate("/settings/billing");
         return;
       }
     }
@@ -61,7 +61,7 @@ export function SettingsGeneral({ data, save, fail, status }: SettingsPageProps)
   const canChooseRetention = billing?.includesRetention === true;
   const retentionNeedsTeam = billing !== null && !canChooseRetention;
 
-  return <SettingsPage title="General" description="Decide what Signal investigates and what it posts." status={status}>
+  return <SettingsPage title="Investigations" description="Decide what Signal investigates and what it posts." status={status}>
     <SettingsGroup title="Signal">
       <div className="signalSettingsCard signalSettingsCard--rows">
         <SettingsRow label="Investigate and post findings"
@@ -114,9 +114,9 @@ export function SettingsGeneral({ data, save, fail, status }: SettingsPageProps)
           description={billingFailed && !billing
             ? <>Could not load your plan. <button type="button" className="signalLinkButton" onClick={() => setBillingAttempt((attempt) => attempt + 1)}>Try again</button></>
             : retentionNeedsTeam && settings.retentionDays !== null
-              ? <>Findings, investigations, and the error and log details Signal stored for them are deleted once they are older than this. Choosing another period needs the Team plan. <Link to="/signal/setup/plan">Upgrade to Team</Link></>
+              ? <>Findings, investigations, and the error and log details Signal stored for them are deleted once they are older than this. Choosing another period needs the Team plan. <Link to="/settings/billing">Upgrade to Team</Link></>
               : retentionNeedsTeam
-              ? <>Choose how long Signal keeps findings and investigations on the Team plan. <Link to="/signal/setup/plan">Upgrade to Team</Link></>
+              ? <>Choose how long Signal keeps findings and investigations on the Team plan. <Link to="/settings/billing">Upgrade to Team</Link></>
               : settings.retentionDays === null
                 ? "Signal keeps findings, investigations, and the error and log details it stored for them until the workspace is deleted."
                 : "Findings, investigations, and the error and log details Signal stored for them are deleted once they are older than this."}>

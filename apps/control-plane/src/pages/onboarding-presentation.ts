@@ -37,10 +37,13 @@ export function onboardingStepFromPath(value: string | undefined): Exclude<Onboa
   return step && step !== "workspace" ? step : "code";
 }
 
-// The step a setup URL opens, or null outside guided setup.
+// The step a setup URL opens, or null outside guided setup. Choosing a
+// product and setting up Telemetry are under the same address, with pages of
+// their own.
 export function onboardingStepAtPath(pathname: string): Exclude<OnboardingStep, "workspace"> | null {
   const match = /^\/onboarding(?:\/([^/]*))?\/?$/.exec(pathname);
-  return match ? onboardingStepFromPath(match[1]) : null;
+  if (!match || match[1] === "product" || match[1] === "telemetry") return null;
+  return onboardingStepFromPath(match[1]);
 }
 
 // Providers with a working connection. Accounts that failed or were revoked

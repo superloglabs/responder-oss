@@ -28,13 +28,14 @@ import { controlPlaneBaseUrl } from "../integrations/urls.js";
 import { getActiveTenant } from "../tenant.js";
 import { limitedTelemetryClient } from "../workspace-limits.js";
 
-// Home and Usage and billing for a workspace with telemetry: what arrived,
+// Home and the Telemetry part of billing for a workspace with telemetry: what arrived,
 // how far setup got, and what telemetry costs this month.
 
 type Tenant = { ok: true; organizationId: string; role: string; user: { email: string; id: string; name: string } };
 
 export type HomeRouteDependencies = {
   account: typeof telemetryBillingAccount;
+  arrivals: (organizationId: string) => Promise<ServiceArrival[]>;
   cardlessEnd: typeof telemetryCardlessTrialEnd;
   billingEnabled: () => boolean;
   cancelPlan: typeof cancelTelemetryPlan;
@@ -123,6 +124,67 @@ export async function telemetryStatusFrom(client: TelemetryClient, organizationI
   };
 }
 
+export type ServiceArrival = {
+  lastSeenAt: string;
+  logs: number;
+  metrics: number;
+  name: string;
+  traces: number;
+};
+
+type ArrivalRow = { c: string | number; last_seen: string; service: string; signal: "logs" | "metrics" | "traces" };
+
+const arrivalLimit = 200;
+
+// What each service sent in the last day, by signal, so a person moving
+// services can check that every one of them arrived. Reads the same tables as
+// telemetryStatusFrom. Services are listed by name, so rows stay in place
+// while the page refreshes.
+export async function telemetryArrivalsFrom(client: TelemetryClient, organizationId: string): Promise<ServiceArrival[]> {
+  const read = async (query: string): Promise<ArrivalRow[]> => {
+    const result = await client.query({
+      clickhouse_settings: { max_execution_time: 5 },
+      format: "JSONEachRow",
+      query_params: { organizationId },
+      query,
+    });
+    return (await result.json()) as ArrivalRow[];
+  };
+  const events = rollupAvailable(client).then((available) => available
+    ? read(`
+      SELECT service, signal, sum(c) AS c, toString(max(minute)) AS last_seen
+      FROM events_per_minute
+      WHERE project_id = {organizationId:String} AND signal IN ('logs', 'traces') AND minute >= now() - INTERVAL 1 DAY
+      GROUP BY service, signal
+      ORDER BY service
+      LIMIT 2000
+    `)
+    : []);
+  const metrics = METRIC_TABLES.map((table) => read(`
+      SELECT ServiceName AS service, 'metrics' AS signal, count() AS c, toString(toDateTime(max(TimeUnix))) AS last_seen
+      FROM ${table}
+      WHERE ResourceAttributes['superlog.project_id'] = {organizationId:String} AND TimeUnix >= now() - INTERVAL 1 DAY
+      GROUP BY service
+      ORDER BY service
+      LIMIT 2000
+    `).catch((): ArrivalRow[] => []));
+  const services = new Map<string, ServiceArrival>();
+  for (const row of (await Promise.all([events, ...metrics])).flat()) {
+    const name = row.service || "unknown_service";
+    const lastSeenAt = `${row.last_seen.replace(" ", "T")}Z`;
+    const service = services.get(name) ?? { lastSeenAt, logs: 0, metrics: 0, name, traces: 0 };
+    service[row.signal] += Number(row.c);
+    if (lastSeenAt > service.lastSeenAt) service.lastSeenAt = lastSeenAt;
+    services.set(name, service);
+  }
+  return [...services.values()].sort((a, b) => a.name.localeCompare(b.name)).slice(0, arrivalLimit);
+}
+
+async function telemetryArrivals(organizationId: string): Promise<ServiceArrival[]> {
+  const client = workspaceClient(organizationId);
+  return client ? telemetryArrivalsFrom(client, organizationId) : [];
+}
+
 async function telemetryStatus(organizationId: string): Promise<TelemetryStatus> {
   const client = workspaceClient(organizationId);
   return client ? telemetryStatusFrom(client, organizationId) : { lastSeenAt: null, services: 0 };
@@ -174,6 +236,7 @@ async function setupFacts(organizationId: string): Promise<SetupFacts> {
 
 const defaultDependencies: HomeRouteDependencies = {
   account: telemetryBillingAccount,
+  arrivals: telemetryArrivals,
   billingEnabled: billingIsEnabled,
   cardlessEnd: telemetryCardlessTrialEnd,
   cancelPlan: cancelTelemetryPlan,
@@ -230,6 +293,22 @@ export function createHomeRoutes(overrides: Partial<HomeRouteDependencies> = {})
         setup: { dismissed: settings.setupDismissedAt !== null, facts },
         status,
       });
+    })
+    // The services that sent telemetry in the last day, for setup to show
+    // what has arrived.
+    .get("/arrivals", async (context) => {
+      const tenant = await access(context.req.raw.headers);
+      if (tenant.ok === false) return context.json({ error: tenant.error }, tenant.status);
+      try {
+        return context.json({ services: await dependencies.arrivals(tenant.organizationId) });
+      } catch (error) {
+        console.error(JSON.stringify({
+          errorMessage: error instanceof Error ? error.message : String(error),
+          event: "telemetry_arrivals_failed",
+          organizationId: tenant.organizationId,
+        }));
+        return context.json({ error: "Could not check for new data" }, 502);
+      }
     })
     .post("/home/setup/dismiss", async (context) => {
       const tenant = await access(context.req.raw.headers);
@@ -310,7 +389,7 @@ export function createHomeRoutes(overrides: Partial<HomeRouteDependencies> = {})
       const tenant = await admin(context.req.raw.headers);
       if (tenant.ok === false) return context.json({ error: tenant.error }, tenant.status);
       if (!dependencies.billingEnabled()) return context.json({ error: "Billing is off" }, 409);
-      const url = await dependencies.portal(tenant.organizationId, new URL("/settings/usage", controlPlaneBaseUrl()).toString());
+      const url = await dependencies.portal(tenant.organizationId, new URL("/settings/billing", controlPlaneBaseUrl()).toString());
       return context.json({ url });
     });
 }

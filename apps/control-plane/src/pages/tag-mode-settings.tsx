@@ -27,7 +27,6 @@ import {
   AgentContextProviderMark,
   AgentContextRow,
 } from "../components/agent-context-controls";
-import { AppShell } from "../components/app-shell";
 import { IntegrationRowsSkeleton } from "../components/screen-skeletons";
 import { BraintrustConnectionDialog } from "../components/braintrust-connection-dialog";
 import { LangfuseConnectionDialog } from "../components/langfuse-connection-dialog";
@@ -43,7 +42,7 @@ import {
   contextProviderMetadata,
   providerDisplayName,
 } from "../components/provider-glyphs";
-import { SettingsHeading } from "../components/settings-heading";
+import { SettingsShell } from "../components/settings-shell";
 import { UpstashConnectionDialog } from "../components/upstash-connection-dialog";
 import { Button, Checkbox, IconButton, TextAreaField } from "../design-system";
 import { useDocumentTitle } from "../use-document-title";
@@ -456,7 +455,7 @@ export function TagModeSettingsPage() {
   }
 
   return (
-    <AppShell active="tag-mode" density="settings" redesigned>
+    <SettingsShell active="tag-mode">
       <DatadogConnectionDialog
         connectUrl={integrations.find((item) => item.id === "datadog")?.connectUrl ?? ""}
         onCancel={() => setChoosingDatadogSite(false)}
@@ -525,8 +524,6 @@ export function TagModeSettingsPage() {
         returnTo="/settings/tag-mode"
         selectionState={gcpSelectionState}
       />
-      <SettingsHeading active="tag-mode" />
-
       <form className="tagModeSettings" onSubmit={(event) => event.preventDefault()}>
         {error ? <p className="settingsNotice settingsNotice--error">{error}</p> : null}
         {saveError ? <p className="settingsNotice settingsNotice--error">{saveError}</p> : null}
@@ -1061,6 +1058,6 @@ export function TagModeSettingsPage() {
           </div>
         ) : null}
       </form>
-    </AppShell>
+    </SettingsShell>
   );
 }

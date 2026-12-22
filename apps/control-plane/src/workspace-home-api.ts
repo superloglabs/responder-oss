@@ -1,6 +1,6 @@
 import { apiErrorMessage } from "./agents-api";
 
-// Home and Usage and billing read these; see server/telemetry/home-routes.ts.
+// Home, Billing, and Telemetry setup read these; see server/telemetry/home-routes.ts.
 
 export type SetupFacts = {
   alert: boolean;
@@ -93,12 +93,20 @@ export function resumeTelemetryPlan(): Promise<{ resumed: boolean }> {
   return json("/api/telemetry/usage/resume", send("POST"));
 }
 
-export function openTelemetryBillingPortal(): Promise<{ url: string }> {
-  return json("/api/telemetry/usage/portal", send("POST"));
-}
-
 // Opens checkout to add a card to a workspace billed per GB. Null when the
 // plan is already active or billing is off.
 export function startCardCheckout(): Promise<{ url: string | null }> {
   return json("/api/mcp-signup/trial", send("POST", {}));
+}
+
+// The trial's checkout from Telemetry setup, which returns to its next step.
+export function startTelemetryCheckout(source: string): Promise<{ url: string | null }> {
+  return json("/api/mcp-signup/trial", send("POST", { flow: "onboarding", source }));
+}
+
+export type TelemetryArrival = { lastSeenAt: string; logs: number; metrics: number; name: string; traces: number };
+
+// The services that sent telemetry in the last day.
+export function fetchTelemetryArrivals(): Promise<{ services: TelemetryArrival[] }> {
+  return json("/api/telemetry/arrivals");
 }

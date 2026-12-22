@@ -3,7 +3,7 @@ import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { authClient } from "../auth-client";
 import { AppShell } from "../components/app-shell";
 import { Button } from "../design-system";
-import { useOrganizationCapabilities } from "../organization-capabilities";
+import { finishOnboarding, useOrganizationCapabilities, useWorkspaceProducts } from "../organization-capabilities";
 import { homePath } from "../primary-navigation";
 import { loadSignalSetupState, useSignalSetupState } from "./setup-state";
 import "./signal.css";
@@ -24,6 +24,14 @@ function SignalWorkspace() {
   useEffect(() => {
     contentRef.current?.closest(".workspaceSurface")?.scrollTo({ top: 0 });
   }, [pathname]);
+  // Finishing setup ends a new workspace's onboarding. A failure is tried
+  // again on the next Signal page; the workspace opens on Signal meanwhile.
+  const onboarding = useOrganizationCapabilities().includes("onboarding");
+  const { refresh } = useWorkspaceProducts();
+  useEffect(() => {
+    if (!onboarding || setup !== "complete") return;
+    finishOnboarding().then(refresh).catch(() => undefined);
+  }, [onboarding, setup, refresh]);
   const active = pathname.startsWith("/signal/usage") ? "signal-usage"
     : pathname.startsWith("/signal/findings") ? "signal-findings" : "signal-setup";
   return <AppShell active={active} redesigned>

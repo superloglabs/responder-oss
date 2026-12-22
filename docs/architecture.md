@@ -229,7 +229,8 @@ types. `drizzle/` contains the ordered schema history.
   (billing first, so telemetry is never granted without it). Anyone can reach
   the page by registering a client, so the signature shows only that, which
   is the case these capabilities are for. Workspaces created anywhere else
-  keep `RESPONDER_NEW_ORGANIZATION_CAPABILITIES`. `POST /api/mcp-signup/trial`
+  start from `RESPONDER_NEW_ORGANIZATION_CAPABILITIES`; see
+  [Choosing a product](#choosing-a-product). `POST /api/mcp-signup/trial`
   (owners and admins of a `telemetry_payg` workspace) opens checkout; from
   the OAuth page it returns to the same signed request with `trial=started`,
   and from the app to `/telemetry/trial`, where a workspace that left
@@ -332,6 +333,24 @@ issue records remain available after their investigation links are replaced.
 Reruns consume the normal investigation allowance and use normal delivery and
 external-action behavior.
 
+## Choosing a product
+
+When `RESPONDER_NEW_ORGANIZATION_CAPABILITIES` has both `signal` and
+`telemetry`, a new workspace gets neither. It gets `onboarding`, and opens on
+`/onboarding/product`, where an admin chooses Signal, which reads the
+telemetry the workspace keeps elsewhere, or Telemetry, which stores it in
+Superlog. `POST /api/workspace/products` grants the chosen product's
+capabilities: `signal`, or those of `telemetry_payg`, `telemetry`,
+`dashboards`, and `alerts` the deployment lists. `onboarding` goes once the
+product's setup is finished, or with `POST /api/workspace/onboarding/finish`.
+Until then the sidebar has only Setup and Settings.
+
+The other product is turned on later under Settings > General. Telemetry
+billed per GB is granted then only once its trial has started, so a workspace
+never has telemetry pages with an ingest that refuses its data. Workspaces
+made by an MCP client's sign-in or a Freebuff link get both products and skip
+the choice.
+
 ## Usage metering
 
 ### Telemetry billed per GB
@@ -375,13 +394,13 @@ holds the plan and the checks.
   that arrive after a report are reported by the next pass. Rows are kept
   after they are reported.
 
-### Home and Usage and billing
+### Home and Billing
 
 A workspace with the `telemetry` capability opens on Home at `/app`, the
 first sidebar entry; Signal-only workspaces keep opening on Signal. Home
 shows whether telemetry is arriving (services and the latest minute in the
 last day, from the `events_per_minute` rollup), this month's spend with a
-forecast, cards for telemetry, Signal, and billing, a setup card, new error
+forecast, cards for telemetry and Signal, a setup card, new error
 issues, and alerts. Its data comes from `GET /api/telemetry/home` and the
 existing error, alert, and Signal APIs. The setup card's steps are derived:
 telemetry sent (an ingest key used or a telemetry source added), a
@@ -390,15 +409,17 @@ in the last day (any `deployment.environment(.name)` other than empty,
 `local`, `localhost`, `dev`, `development`, or `test`). A member can dismiss
 it for the workspace.
 
-Usage and billing (`/settings/usage`, `GET /api/telemetry/usage?month=`)
-shows a calendar month (UTC) of `telemetry_usage` at $0.04 per GB: the
+Billing (`/settings/billing`) has a section for each product the workspace
+has, then the card and invoices they share (`GET /api/billing/account`, from
+the workspace's one Autumn customer). Signal's section shows its plan or free
+findings. Automations keep their own plans on the same page.
+
+The Telemetry section (`GET /api/telemetry/usage?month=`) shows a calendar month (UTC) of `telemetry_usage` at $0.04 per GB: the
 cumulative spend by day, a straight-line forecast for the current month,
 and the GB and cost per signal. Usage isn't attributed to services; that
 would need ingest to read every OTLP body. For a workspace on the per-GB
 plan it also shows the plan (trial days left, next invoice, or the end of a
-canceled plan), the card and latest invoices from Autumn, the Stripe
-customer portal, and canceling at the end of the period. Only per-GB plan
-invoices are listed, since the Autumn customer is shared with Signal. When
+canceled plan) and canceling at the end of the period. When
 Autumn can't be read, the plan shows as unavailable rather than as not
 started. Home adds Signal's monthly plan price to the spend when Signal has a
 plan. Home's ingestion status counts services that sent logs or spans (from

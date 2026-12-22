@@ -18,7 +18,6 @@ import {
   IconLayoutDashboardFilled,
   IconLayoutGrid,
   IconPuzzleFilled,
-  IconReceiptFilled,
   IconSitemapFilled,
   IconTagFilled,
   IconUsers,
@@ -62,8 +61,8 @@ const navigationIcons: Record<NavigationSection, typeof GearIcon | typeof IconBo
   synthetics: IconWorldFilled,
   "tag-mode": IconTagFilled,
   "telemetry-overview": IconCompassFilled,
+  "telemetry-setup": IconChecklist,
   traces: IconSitemapFilled,
-  "usage-billing": IconReceiptFilled,
 };
 
 export function NavigationIcon({ section, signal = false }: { section: NavigationSection; signal?: boolean }) {

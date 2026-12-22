@@ -12,8 +12,7 @@ import {
   revokeApiKey,
   type WorkspaceApiKey,
 } from "../api-keys-api";
-import { AppShell } from "../components/app-shell";
-import { SettingsHeading } from "../components/settings-heading";
+import { SettingsShell } from "../components/settings-shell";
 import { SelectField } from "../design-system";
 import { MemberListSkeleton } from "../components/screen-skeletons";
 import { useDocumentTitle } from "../use-document-title";
@@ -88,9 +87,7 @@ export function ApiKeySettingsPage() {
   }
 
   return (
-    <AppShell active="settings" density="settings" redesigned>
-      <SettingsHeading active="api-keys" />
-
+    <SettingsShell active="api-keys">
       <section className="workspaceSettings">
         <p className="memberAccessNote">
           API keys give the <a href={docsUrl} rel="noreferrer" target="_blank">management API</a> and
@@ -181,6 +178,6 @@ export function ApiKeySettingsPage() {
           )}
         </div>
       </section>
-    </AppShell>
+    </SettingsShell>
   );
 }

@@ -253,6 +253,8 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
       for (const capability of mcpSignupCapabilities) {
         await dependencies.grantCapability({ capability, enabled: true, organizationId, updatedBy: user.id });
       }
+      // The workspace is already set up, so it has nothing to choose.
+      await dependencies.grantCapability({ capability: "onboarding", enabled: false, organizationId, updatedBy: user.id });
       await dependencies.startCardlessTrial(
         organizationId,
         new Date(dependencies.now() + freebuffCardlessTrialDays * dayMs),

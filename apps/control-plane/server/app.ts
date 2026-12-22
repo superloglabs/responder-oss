@@ -67,6 +67,7 @@ import { createDashboardRoutes } from "./telemetry/dashboard-routes.js";
 import { createIngestKeyRoutes } from "./telemetry/ingest-key-routes.js";
 import { createLogMaskingRoutes } from "./telemetry/log-masking-routes.js";
 import { createArchiveRoutes } from "./telemetry/archive-routes.js";
+import { createProductRoutes } from "./product-routes.js";
 import { createHomeRoutes } from "./telemetry/home-routes.js";
 import { createIngestRoutes } from "./telemetry/ingest-routes.js";
 import { createSourceRoutes } from "./telemetry/source-routes.js";
@@ -93,7 +94,10 @@ import { automationModelBrokerRoutes } from "./automations/model-broker.js";
 import { automationRoutes } from "./automations/routes.js";
 import { sharedAutomationTemplateRoutes } from "./automations/shared-templates.js";
 import { createAutomationContextBrokerRoutes } from "./automations/context-broker.js";
-import { listEnabledOrganizationCapabilities } from "../../../packages/core/src/db/organization-capabilities.js";
+import {
+  listEnabledOrganizationCapabilities,
+  offeredWorkspaceProducts,
+} from "../../../packages/core/src/db/organization-capabilities.js";
 import { apiKeyRoutes } from "./management/api-key-routes.js";
 import { terraformRoutes } from "./terraform/routes.js";
 import { skillRoutes } from "./skills/routes.js";
@@ -615,9 +619,12 @@ export const app = instrumentedApp
         tenant.organizationId,
       ),
       organizationId: tenant.organizationId,
+      // The products an owner or admin can turn on for the workspace.
+      products: Object.keys(offeredWorkspaceProducts() ?? {}),
       user: tenant.user,
     });
   })
+  .route("/api/workspace", createProductRoutes())
   .route("/.well-known", oauthMetadataRoutes)
   .route("/api/v1/source-maps", sourceMapRoutes)
   .route("/api/v1", managementApiRoutes)

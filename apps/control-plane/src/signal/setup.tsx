@@ -1,14 +1,16 @@
 import { useState } from "react";
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { authClient } from "../auth-client";
 import { Button } from "../design-system";
+import { useOrganizationCapabilities } from "../organization-capabilities";
+import { productChoicePath } from "../primary-navigation";
 import { useDocumentTitle } from "../use-document-title";
 import { findingsDestinationChosen, saveDiscordWebhook, saveSignalSettings, type SignalSettings } from "./model";
 import { SignalPlanStep } from "./plan";
-import { contextSources, isConnectPage, slackScanReady, sourceActions, sourceName, telemetrySources, useOtelServices, useSetupData, type SetupData } from "./setup-data";
+import { contextSources, isConnectPage, slackScanReady, sourceActions, sourceName, storedTelemetryFirst, telemetrySources, useOtelServices, useSetupData, type SetupData } from "./setup-data";
 import { RepositoryPicker, SlackChannelChecklist, slackScanLabel, SlackScanSwitch, SourcePage, SourceRows } from "./setup-shared";
 import { useSignalSetupState } from "./setup-state";
-import { SignalSettingsView } from "./settings";
+import { settingsPathForStep } from "./setup-redirects";
 import { FindingsDestinationPicker } from "./destination";
 import { destinationBlocker, initialDestination, slackSignInProblem, type FindingsDestination } from "./destination-model";
 import { SettingsRow, SignalLogo } from "./shared";
@@ -16,7 +18,7 @@ import { SettingsRow, SignalLogo } from "./shared";
 const steps = ["telemetry", "code", "repositories", "slack", "context", "plan"] as const;
 type Step = (typeof steps)[number];
 const headings: Record<Step, string> = {
-  telemetry: "Connect your telemetry",
+  telemetry: "Connect your telemetry provider",
   code: "Connect your GitHub organization",
   repositories: "Select your repositories",
   slack: "Where should Signal post findings?",
@@ -24,29 +26,37 @@ const headings: Record<Step, string> = {
   plan: "Choose your plan",
 };
 const descriptions: Record<Step, string> = {
-  telemetry: "Signal investigates your telemetry and sends issues with real impact to Slack, Discord, or email.",
+  telemetry: "Signal scans your logs and finds bugs other tools miss. You keep your provider.",
   code: "Connect GitHub to choose the repositories Signal can read.",
   repositories: "Signal reads these repositories to find the cause of a problem. It never changes them.",
-  slack: "Pick one. You can add more later in Setup › Notifications.",
+  slack: "Pick one. You can add more later in Settings › Notifications.",
   context: "Signal skips problems already tracked in tickets, alerts, or Slack.",
   plan: "Start a monthly subscription to receive investigated findings.",
 };
 const stepNumber: Record<Step, number> = { telemetry: 1, code: 2, repositories: 2, slack: 3, context: 4, plan: 5 };
 
-// Setup is a step-by-step wizard until Signal has been turned on once, and
-// Signal's settings after that.
+// Setup is a step-by-step wizard until Signal has been turned on once. Its
+// settings are in Settings after that, so links to a step open them.
 export function SignalSetup() {
   useDocumentTitle("Signal · Setup");
   const organizationId = authClient.useSession().data?.session.activeOrganizationId;
   const setup = useSetupData(organizationId);
   const state = useSignalSetupState(organizationId, true);
+  const { step, page, mode } = useParams();
+  const { search } = useLocation();
+  // Finishing the wizard opens findings.
+  const [inWizard, setInWizard] = useState(false);
+  if (!inWizard && (state === "incomplete" || state === "unknown")) setInWizard(true);
+  if (state === "complete") {
+    return <Navigate replace to={inWizard ? "/signal/findings" : `${settingsPathForStep(step, page, mode)}${search}`} />;
+  }
   if (!setup.data || state === "loading") {
     return setup.error
       ? <section className="signalEmpty"><p className="signalError" role="alert">{setup.error}</p><Button onClick={() => setup.reload()}>Try again</Button></section>
       : <p className="signalLoading" role="status">Loading…</p>;
   }
   const props = { data: setup.data, organizationId: organizationId ?? undefined, reload: setup.reload, setSettings: setup.setSettings, setOptions: setup.setOptions };
-  return state === "complete" ? <SignalSettingsView {...props} /> : <SignalWizard {...props} />;
+  return <SignalWizard {...props} />;
 }
 
 export interface SetupViewProps {
@@ -63,6 +73,11 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
   const page = isConnectPage(pageParam) ? pageParam : undefined;
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  const capabilities = useOrganizationCapabilities();
+  const choosing = capabilities.includes("onboarding");
+  // Signal turned on in Settings, in a workspace that stores its telemetry
+  // in Superlog already.
+  const storesTelemetry = !choosing && capabilities.includes("telemetry");
   const { integrations, options, settings } = data;
   // Changes not saved yet, dropped when the settings load again.
   const [edit, setEdit] = useState<{ base: SignalSettings; draft: SignalSettings } | null>(null);
@@ -90,14 +105,13 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
   // Skipping GitHub skips choosing repositories too, so Back skips it.
   const previous = step === "slack" && !actions.connected("github") ? "code" : steps[index - 1];
 
-  async function save(next: SignalSettings, then?: Step | "findings") {
+  async function save(next: SignalSettings, then?: Step) {
     setSaving(true);
     setError("");
     try {
       const saved = await saveSignalSettings(next);
       setSettings(saved, true);
-      if (then === "findings") navigate("/signal/findings");
-      else if (then) go(then);
+      if (then) go(then);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not save.");
     } finally {
@@ -133,7 +147,11 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
 
   // A provider's own site sends people back here with the outcome.
   const failedProvider = searchParams.get("status") === "error" ? searchParams.get("integration") : null;
-  const header = <header className="signalWelcome"><h1>Welcome to Superlog</h1><p>Step {stepNumber[step]} out of 5</p></header>;
+  const header = <header className="signalWelcome"><h1>{storesTelemetry ? "Set up Signal" : "Welcome to Superlog"}</h1><p>Step {stepNumber[step]} out of 5</p></header>;
+
+  const intro = step === "telemetry" && storesTelemetry
+    ? { description: "Signal scans the logs you store in Superlog. Add other providers if some of your data is there.", title: "Choose what Signal scans" }
+    : { description: descriptions[step], title: headings[step] };
 
   if (page) {
     return <section className="signalSetup">
@@ -146,14 +164,14 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
   return <section className={`signalSetup${step === "repositories" ? " signalSetup--repositories" : ""}`}>
     {header}
     {/* The plan step says what it offers, which depends on the workspace's billing. */}
-    {step !== "plan" && <div className="signalIntro"><h2>{headings[step]}</h2><p>{descriptions[step]}</p></div>}
+    {step !== "plan" && <div className="signalIntro"><h2>{intro.title}</h2><p>{intro.description}</p></div>}
     {error && <p className="signalError" role="alert">{error}</p>}
     {failedProvider && !(step === "slack" && failedProvider === "slack") && <p className="signalError" role="alert">
       Could not connect {sourceName(failedProvider)}. Try again{searchParams.get("reason") ? ` (${searchParams.get("reason")})` : ""}.{" "}
       <button type="button" className="signalLinkButton" onClick={() => setSearchParams({}, { replace: true })}>Dismiss</button>
     </p>}
 
-    {step === "telemetry" && <SourceRows sources={telemetrySources} actions={actions} otelServices={otel.count} />}
+    {step === "telemetry" && <SourceRows sources={storesTelemetry ? storedTelemetryFirst : telemetrySources} actions={actions} otelServices={otel.count} />}
 
     {step === "repositories" && <RepositoryPicker repositories={options.repositories} selected={draft.repositoryIds}
       onChange={(repositoryIds) => setDraft({ ...draft, repositoryIds })}
@@ -189,11 +207,13 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
 
     {step === "plan" && <SignalPlanStep settings={settings} destinationChosen={findingsDestinationChosen(draft)} saving={saving}
       onBack={() => go("context")}
-      onTurnOn={() => save({ ...draft, enabled: true }, "findings")}
+      onTurnOn={() => save({ ...draft, enabled: true })}
       onTurnOff={() => save({ ...draft, enabled: false })} />}
 
     {step !== "plan" && <footer className={`signalSetupActions${step === "code" ? " signalSetupActions--inline" : ""}`}>
-      {previous ? <Button onClick={() => go(previous)}>Back</Button> : <span />}
+      {previous ? <Button onClick={() => go(previous)}>Back</Button>
+        // A new workspace can still choose Telemetry instead.
+        : choosing ? <Button onClick={() => navigate(productChoicePath)}>Back</Button> : <span />}
       {step === "code" && !actions.connected("github")
         // Without GitHub, Signal explains problems from telemetry alone.
         ? <div className="signalSetupChoice">

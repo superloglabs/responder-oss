@@ -33,7 +33,7 @@
 }
 .homeStatus:hover { background: #f6f6f6; }
 .homeStatus__title { font-size: 15px; font-weight: 500; line-height: 22px; color: #121212; }
-.homeStatus__title span, .homeSpend__label span, .homeCard__note span { color: #a0a0a0; }
+.homeStatus__title span, .homeSpend__label span { color: #a0a0a0; }
 .homeStatus__title em { font-style: normal; }
 .homeStatus__title em.isOk { color: #168255; }
 .homeStatus__title em.isIdle { color: #666; }
@@ -127,10 +127,6 @@
 .homeCard__body { display: flex; flex-direction: column; }
 .homeCard__figure { padding-bottom: 12px; font-size: 24px; font-weight: 600; line-height: 30px; letter-spacing: -.02em; color: #121212; }
 .homeCard__figure span { font-size: 14px; font-weight: 400; letter-spacing: 0; color: #666; }
-.homeCard__lead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-bottom: 10px; font-size: 13px; line-height: 20px; color: #444; }
-.homeCard__lead strong { font-size: 22px; font-weight: 600; line-height: 28px; letter-spacing: -.02em; color: #121212; white-space: nowrap; }
-.homeCard__note { margin-top: 12px !important; padding: 8px 12px; border-radius: 6px; background: #f1f1f1; font-size: 13px; line-height: 20px; color: #666; }
-.homeCard__note u { color: #202020; }
 .homeCard__empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 0 8px; text-align: center; font-size: 13px; line-height: 19px; color: #666; }
 .homeCard__empty strong { font-size: 14px; font-weight: 500; line-height: 20px; color: #121212; }
 .homeCard__emptyIcon { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; border-radius: 999px; background: #fff; box-shadow: 0 0 0 .5px #00000024; color: #666; }

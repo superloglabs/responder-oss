@@ -3,6 +3,7 @@ import {
   activeNavigationSection,
   homePath,
   navigationBlocks,
+  navigationOptions,
   newWorkspacePath,
   primaryNavigation,
   settingsInSidebar,
@@ -38,10 +39,10 @@ describe("primaryNavigation", () => {
   it("lists logs, traces and metrics with the telemetry capability", () => {
     expect(
       primaryNavigation({ automations: true, simplified: false, telemetry: true }).map((item) => item.label),
-    ).toEqual(["Home", "Agents", "Issues", "Scans", "Suggestions", "Automations", "Skills", "Memory", "PRs", "Overview", "Logs", "Metrics", "Traces", "Errors", "Usage and billing", "Settings"]);
+    ).toEqual(["Home", "Agents", "Issues", "Scans", "Suggestions", "Automations", "Skills", "Memory", "PRs", "Overview", "Logs", "Metrics", "Traces", "Errors", "Settings"]);
     expect(
       primaryNavigation({ automations: true, simplified: true, telemetry: true }).map((item) => item.label),
-    ).toEqual(["Home", "Automations", "Skills", "Memory", "PRs", "Overview", "Logs", "Metrics", "Traces", "Errors", "Usage and billing", "Settings"]);
+    ).toEqual(["Home", "Automations", "Skills", "Memory", "PRs", "Overview", "Logs", "Metrics", "Traces", "Errors", "Settings"]);
   });
 
   it("lists the traces overview and search under Traces", () => {
@@ -63,7 +64,7 @@ describe("primaryNavigation", () => {
   it("lists alerts and synthetic checks only with telemetry and the alerts capability", () => {
     expect(
       primaryNavigation({ alerts: true, automations: true, dashboards: true, simplified: true, telemetry: true }).map((item) => item.label),
-    ).toEqual(["Home", "Automations", "Skills", "Memory", "PRs", "Overview", "Dashboards", "Logs", "Metrics", "Traces", "Errors", "Alerts", "Synthetics", "Usage and billing", "Settings"]);
+    ).toEqual(["Home", "Automations", "Skills", "Memory", "PRs", "Overview", "Dashboards", "Logs", "Metrics", "Traces", "Errors", "Alerts", "Synthetics", "Settings"]);
     expect(primaryNavigation({ alerts: true, automations: true, simplified: true }).map((item) => item.label)).not.toContain("Alerts");
     expect(
       primaryNavigation({ alerts: false, automations: true, simplified: true, telemetry: true }).map((item) => item.label),
@@ -76,7 +77,7 @@ describe("primaryNavigation", () => {
   it("lists dashboards only with telemetry", () => {
     expect(
       primaryNavigation({ automations: true, dashboards: true, simplified: true, telemetry: true }).map((item) => item.label),
-    ).toEqual(["Home", "Automations", "Skills", "Memory", "PRs", "Overview", "Dashboards", "Logs", "Metrics", "Traces", "Errors", "Usage and billing", "Settings"]);
+    ).toEqual(["Home", "Automations", "Skills", "Memory", "PRs", "Overview", "Dashboards", "Logs", "Metrics", "Traces", "Errors", "Settings"]);
     expect(
       primaryNavigation({ automations: true, dashboards: true, simplified: true }).map((item) => item.label),
     ).not.toContain("Dashboards");
@@ -95,7 +96,6 @@ describe("primaryNavigation", () => {
       ["Automation", ["Automations", "Skills", "Memory", "PRs"]],
       ["Explore", ["Overview", "Dashboards", "Logs", "Metrics", "Traces"]],
       ["Detect", ["Errors", "Alerts", "Synthetics"]],
-      [undefined, ["Usage and billing"]],
       [undefined, ["Settings"]],
     ]);
   });
@@ -105,7 +105,15 @@ describe("primaryNavigation", () => {
       primaryNavigation({ automations: true, simplified: false, telemetry: true }),
     ).map((block) => block.group ?? block.items[0].label);
 
-    expect(blocks).toEqual(["Home", "Agents", "Issues", "Scans", "Suggestions", "Automation", "Explore", "Detect", "Usage and billing", "Settings"]);
+    expect(blocks).toEqual(["Home", "Agents", "Issues", "Scans", "Suggestions", "Automation", "Explore", "Detect", "Settings"]);
+  });
+
+  it("lists only telemetry pages in a workspace that signed up for Telemetry", () => {
+    const items = primaryNavigation(navigationOptions(["telemetry_payg", "telemetry", "dashboards", "alerts"]));
+    expect(items.map((item) => item.label)).toEqual([
+      "Home", "Overview", "Dashboards", "Logs", "Metrics", "Traces", "Errors", "Alerts", "Synthetics", "Settings",
+    ]);
+    expect(items.at(-1)).toEqual({ group: "Workspace", label: "Settings", section: "settings", to: "/settings/workspace" });
   });
 
   it("leaves pages ungrouped without telemetry", () => {
@@ -213,20 +221,39 @@ describe("Signal home", () => {
   });
 });
 
+describe("onboarding", () => {
+  it("opens the choice, then the chosen product's setup", () => {
+    for (const path of [homePath, newWorkspacePath]) {
+      expect(path(["onboarding"])).toBe("/onboarding/product");
+      expect(path(["onboarding", "telemetry_payg", "telemetry"])).toBe("/onboarding/telemetry");
+      expect(path(["onboarding", "signal"])).toBe("/signal");
+    }
+  });
+
+  it("lists only setup and settings until setup is finished", () => {
+    const base = { automations: false, onboarding: true, simplified: false };
+    expect(primaryNavigation(base).map((item) => item.to)).toEqual(["/onboarding/product", "/settings/workspace"]);
+    expect(primaryNavigation({ ...base, alerts: true, dashboards: true, telemetry: true }).map((item) => item.to))
+      .toEqual(["/onboarding/telemetry", "/settings/workspace"]);
+    expect(primaryNavigation({ ...base, signal: true, signalSetupComplete: false }).map((item) => item.to))
+      .toEqual(["/signal/setup", "/settings/workspace"]);
+  });
+});
+
 describe("Signal navigation", () => {
   it("shows only setup and settings until setup is complete", () => {
     expect(primaryNavigation({ automations: false, simplified: false, signal: true, signalSetupComplete: false })
       .map((item) => item.label)).toEqual(["Setup", "Settings"]);
     expect(primaryNavigation({ automations: false, simplified: false, signal: true, signalSetupComplete: true })
-      .map((item) => item.label)).toEqual(["Findings", "Usage", "Setup", "Settings"]);
+      .map((item) => item.label)).toEqual(["Findings", "Usage", "Settings"]);
     expect(primaryNavigation({ automations: false, simplified: false, signal: true })
-      .map((item) => item.label)).toEqual(["Findings", "Usage", "Setup", "Settings"]);
+      .map((item) => item.label)).toEqual(["Findings", "Usage", "Settings"]);
   });
 
   it("lists automations under their own group in a workspace that also has them", () => {
     const navigation = primaryNavigation({ automations: true, simplified: true, signal: true, signalSetupComplete: true });
     expect(navigation.map((item) => item.label))
-      .toEqual(["Findings", "Usage", "Setup", "Automations", "Skills", "Memory", "PRs", "Settings"]);
+      .toEqual(["Findings", "Usage", "Automations", "Skills", "Memory", "PRs", "Settings"]);
     expect(navigationBlocks(navigation).map((block) => block.group)).toEqual(["Signal", "Automation", "Workspace"]);
   });
 
@@ -242,11 +269,11 @@ describe("Signal navigation", () => {
     });
     expect(navigation.map((item) => item.label)).toEqual([
       "Home",
-      "Findings", "Usage", "Setup",
+      "Findings", "Usage",
       "Automations", "Skills", "Memory", "PRs",
       "Overview", "Dashboards", "Logs", "Metrics", "Traces",
       "Errors", "Alerts", "Synthetics",
-      "Usage and billing", "Settings",
+      "Settings",
     ]);
     expect(navigationBlocks(navigation).map((block) => block.group))
       .toEqual([undefined, "Signal", "Automation", "Explore", "Detect", "Workspace"]);

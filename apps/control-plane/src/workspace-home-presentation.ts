@@ -90,7 +90,10 @@ function tickDecimals(step: number): number {
 // The cumulative spend line across the month, its area, and the forecast
 // from the latest day to the month's end, for a plot of the given size.
 export function spendChart(summary: Pick<TelemetrySpendSummary, "daily" | "daysInMonth" | "forecast" | "totalCost">, width: number, height: number): SpendChart {
-  const max = chartMax(Math.max(summary.totalCost, summary.forecast ?? 0));
+  const highest = Math.max(summary.totalCost, summary.forecast ?? 0);
+  // Never scaled below a cent per line: the first data of a new workspace
+  // costs a small fraction of one.
+  const max = highest > 0 ? Math.max(chartMax(highest), 0.03) : chartMax(highest);
   const ticks = [3, 2, 1, 0].map((step) => (max / 3) * step);
   const places = tickDecimals(max / 3);
   const span = Math.max(summary.daysInMonth - 1, 1);
@@ -223,9 +226,4 @@ export function cardStep(week: FreeWeek, pricePerGb: number): { detail: string; 
 
 export function freeWeekEnd(week: FreeWeek): string {
   return dateLabel(week.endsAt);
-}
-
-// The billing card's headline during and after the free week.
-export function freeWeekPlan(week: FreeWeek): { label: string; value: string } {
-  return week.ended ? { label: "Free week", value: "Ended" } : { label: "Free until", value: freeWeekEnd(week) };
 }

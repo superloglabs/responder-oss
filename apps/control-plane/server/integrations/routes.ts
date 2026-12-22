@@ -1327,7 +1327,7 @@ const jiraSetupPath = "/signal/setup/context/jira";
 // Where a member picks one of several granted Jira sites: Signal's Jira page,
 // which returns to the notifications settings when they started there.
 function jiraSiteSelectionPath(returnTo: string): string {
-  return returnTo === "/signal/setup/notifications" ? `${jiraSetupPath}?next=notifications` : jiraSetupPath;
+  return returnTo === "/settings/signal/notifications" || returnTo === "/signal/setup/notifications" ? `${jiraSetupPath}?next=notifications` : jiraSetupPath;
 }
 
 // One connection per site, so an OAuth connection replaces an API token
@@ -2459,7 +2459,7 @@ export const integrationRoutes = new Hono()
     return context.json({
       accountId,
       redirectUrl: settingsRedirect(
-        parsed.data.returnTo ?? "/signal/setup/notifications",
+        parsed.data.returnTo ?? "/settings/signal/notifications",
         "jira",
         "connected",
       ),

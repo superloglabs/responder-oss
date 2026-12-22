@@ -1,7 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { AppShell } from "../components/app-shell";
 import { MemberListSkeleton } from "../components/screen-skeletons";
-import { SettingsHeading } from "../components/settings-heading";
+import { SettingsShell } from "../components/settings-shell";
 import {
   changeLogMasking,
   fetchLogMasking,
@@ -113,9 +112,7 @@ export function LogMaskingSettingsPage() {
   }
 
   return (
-    <AppShell active="settings" density="settings" redesigned>
-      <SettingsHeading active="log-masking" />
-
+    <SettingsShell active="log-masking">
       <section className="workspaceSettings">
         {state === undefined && error ? (
           <p className="settingsNotice settingsNotice--error" role="alert">{error}</p>
@@ -264,7 +261,7 @@ export function LogMaskingSettingsPage() {
           </div>
         )}
       </section>
-    </AppShell>
+    </SettingsShell>
   );
 }
 

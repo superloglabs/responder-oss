@@ -13,7 +13,7 @@ function axisDays(month: string, daysInMonth: number): string[] {
 
 // The month's cumulative spend and, for the current month, the forecast to
 // its end.
-export function SpendChart({ summary }: { summary: TelemetrySpendSummary }) {
+export function SpendChart({ label: name = "Usage", summary }: { label?: string; summary: TelemetrySpendSummary }) {
   const chart = spendChart(summary, WIDTH, HEIGHT);
   const label = `Spend in ${summary.month}: ${formatDollars(summary.totalCost)} so far${summary.forecast === null ? "" : `, forecast ${formatDollars(summary.forecast)}`}`;
   return (
@@ -36,7 +36,7 @@ export function SpendChart({ summary }: { summary: TelemetrySpendSummary }) {
         {axisDays(summary.month, summary.daysInMonth).map((day) => <span key={day}>{day}</span>)}
       </div>
       <figcaption className="spendChart__legend">
-        <span><i className="spendChart__swatch spendChart__swatch--usage" />Usage</span>
+        <span><i className="spendChart__swatch spendChart__swatch--usage" />{name}</span>
         {summary.forecast !== null ? <span><i className="spendChart__swatch spendChart__swatch--forecast" />Forecast {formatDollars(summary.forecast)}</span> : null}
       </figcaption>
     </figure>

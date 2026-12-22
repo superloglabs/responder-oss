@@ -521,9 +521,10 @@ export function fetchSignalBilling() {
 }
 
 // Returns the checkout page, or no URL when the plan changed without one.
-// Checkout returns to Signal's plan, to the workspace's members after an
-// upgrade to invite teammates, or to a finding the plan unlocks.
-export function startSignalCheckout(planId: string, returnTo?: "/settings/workspace" | `/signal/findings/${string}`) {
+// Checkout returns to setup, to Billing, or to a finding the plan unlocks.
+export type SignalCheckoutReturn = "/settings/billing" | `/signal/findings/${string}`;
+
+export function startSignalCheckout(planId: string, returnTo?: SignalCheckoutReturn) {
   return signalJson<{ url: string | null }>("/billing/checkout", jsonBody("POST", { planId, returnTo }));
 }
 
@@ -545,6 +546,16 @@ export function canStartFreeFindings(billing: SignalBilling) {
 
 export function openSignalBillingPortal() {
   return signalJson<{ url: string }>("/billing/portal", { method: "POST" });
+}
+
+// Ends the plan when its paid period ends.
+export function cancelSignalPlan() {
+  return signalJson<{ ok: true }>("/billing/cancel", { method: "POST" });
+}
+
+// Keeps the plan after it was set to end.
+export function resumeSignalPlan() {
+  return signalJson<{ ok: true }>("/billing/resume", { method: "POST" });
 }
 
 // Signal can be turned on with a plan, with free findings or findings

@@ -10,7 +10,6 @@ import { publishSignalSettings } from "./setup-state";
 export interface Source { provider: string; name: string; description: string }
 
 export const telemetrySources: Source[] = [
-  { provider: "otel", name: "OpenTelemetry", description: "Logs, traces, and metrics sent to Superlog, including CloudWatch and Google Cloud" },
   { provider: "sentry", name: providerDisplayName("sentry"), description: "Errors and issues" },
   { provider: "datadog", name: providerDisplayName("datadog"), description: "Monitors, logs, traces, and metrics" },
   { provider: "grafana", name: providerDisplayName("grafana"), description: "Dashboards, alerts, and queries" },
@@ -23,6 +22,14 @@ export const telemetrySources: Source[] = [
   { provider: "posthog", name: providerDisplayName("posthog"), description: "Logs, errors, and product usage" },
   { provider: "langfuse", name: providerDisplayName("langfuse"), description: "LLM traces, errors, and scores" },
   { provider: "braintrust", name: providerDisplayName("braintrust"), description: "LLM logs, errors, and scores" },
+  { provider: "otel", name: "OpenTelemetry", description: "Provider not listed? Send Signal a copy of your data" },
+];
+
+// The same sources for a workspace that stores its telemetry in Superlog,
+// which Signal reads without another connection.
+export const storedTelemetryFirst: Source[] = [
+  { provider: "otel", name: "Superlog Telemetry", description: "The logs, traces, and metrics you store in Superlog" },
+  ...telemetrySources.filter((source) => source.provider !== "otel"),
 ];
 
 export const contextSources: Source[] = [

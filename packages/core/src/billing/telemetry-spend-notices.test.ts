@@ -112,10 +112,10 @@ describe("notifyTelemetrySpendLimits", () => {
 
 describe("spendNoticeEmail", () => {
   it("says telemetry keeps arriving and links to the page", () => {
-    const email = spendNoticeEmail({ limitCents: 5_000, name: "Acme", threshold: 100, url: "https://superlog.sh/settings/usage" });
+    const email = spendNoticeEmail({ limitCents: 5_000, name: "Acme", threshold: 100, url: "https://superlog.sh/settings/billing" });
     expect(email.text).toContain("Telemetry sent to Acme this month reached the $50.00 monthly limit. Telemetry keeps arriving");
-    expect(email.text).toContain("https://superlog.sh/settings/usage");
-    expect(email.html).toContain("<a href=\"https://superlog.sh/settings/usage\">");
+    expect(email.text).toContain("https://superlog.sh/settings/billing");
+    expect(email.html).toContain("<a href=\"https://superlog.sh/settings/billing\">");
   });
 
   it("names the share of the limit below it", () => {

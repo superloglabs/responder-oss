@@ -26,10 +26,10 @@ export type NavigationSection =
   | "synthetics"
   | "tag-mode"
   | "telemetry-overview"
-  | "traces"
-  | "usage-billing";
+  | "telemetry-setup"
+  | "traces";
 
-export type NavigationGroup = "Automation" | "Detect" | "Explore" | "Shield" | "Signal" | "Workspace";
+export type NavigationGroup = "Automation" | "Detect" | "Explore" | "Shield" | "Signal" | "Telemetry" | "Workspace";
 
 export interface NavigationItem {
   // Pages within the section, listed under it while it is open.
@@ -47,7 +47,12 @@ interface NavigationOptions {
   automations: boolean;
   // Shown only with telemetry.
   dashboards?: boolean;
+  // The workspace is still choosing its product or setting it up.
+  onboarding?: boolean;
   simplified: boolean;
+  // The workspace signed up for Telemetry. It has no agents, so the pages
+  // about their work are not listed.
+  selfServeTelemetry?: boolean;
   shield?: boolean;
   shieldSetupComplete?: boolean;
   signal?: boolean;
@@ -61,6 +66,16 @@ interface NavigationOptions {
 // With telemetry the sidebar groups automation and telemetry pages under
 // labels, and lists the remaining product areas above them.
 export function primaryNavigation(options: NavigationOptions): NavigationItem[] {
+  // Until setup is finished there is nothing else to open. Signal's setup is
+  // in its own group below, which also has Setup only.
+  if (options.onboarding && !options.signal) {
+    return [
+      options.telemetry
+        ? { group: "Telemetry", label: "Setup", section: "telemetry-setup", to: telemetryOnboardingPath }
+        : { label: "Setup", section: "telemetry-setup", to: productChoicePath },
+      { group: "Workspace", label: "Settings", section: "settings", to: "/settings/workspace" },
+    ];
+  }
   const grouped = Boolean(options.telemetry || options.signal || options.shield);
   const inGroup = (group: NavigationGroup, items: NavigationItem[]) =>
     grouped ? items.map((item) => ({ ...item, group })) : items;
@@ -103,12 +118,8 @@ export function primaryNavigation(options: NavigationOptions): NavigationItem[] 
         ]),
       ]
     : [];
-  // A workspace with telemetry opens on Home, and sees its telemetry spend
-  // in Usage and billing.
+  // A workspace with telemetry opens on Home.
   const home: NavigationItem[] = options.telemetry ? [{ label: "Home", section: "home", to: "/app" }] : [];
-  const usage = (group?: NavigationGroup): NavigationItem[] => options.telemetry
-    ? [{ ...(group ? { group } : {}), label: "Usage and billing", section: "usage-billing", to: "/settings/usage" }]
-    : [];
   const shieldItems: NavigationItem[] = options.shield
     ? options.shieldSetupComplete === false
       ? [
@@ -127,23 +138,23 @@ export function primaryNavigation(options: NavigationOptions): NavigationItem[] 
   // them below Signal.
   if (options.signal) return [
     ...home,
-    ...(options.signalSetupComplete === false ? [] : [
+    // Once set up, Signal's settings are in Settings.
+    ...(options.signalSetupComplete === false ? [
+      { group: "Signal" as const, label: "Setup", section: "signal-setup" as const, to: "/signal/setup" },
+    ] : [
       { group: "Signal" as const, label: "Findings", section: "signal-findings" as const, to: "/signal/findings" },
       { group: "Signal" as const, label: "Usage", section: "signal-usage" as const, to: "/signal/usage" },
     ]),
-    { group: "Signal", label: "Setup", section: "signal-setup", to: "/signal/setup" },
     ...shieldItems,
     ...automations,
     ...telemetry,
-    ...usage("Workspace"),
     { group: "Workspace", label: "Settings", section: "settings", to: "/settings/workspace" },
   ];
-  if (options.shield) return [
+  if (options.shield || (options.telemetry && options.selfServeTelemetry)) return [
     ...home,
     ...shieldItems,
     ...automations,
     ...telemetry,
-    ...usage("Workspace"),
     { group: "Workspace", label: "Settings", section: "settings", to: "/settings/workspace" },
   ];
   if (options.simplified) {
@@ -152,7 +163,6 @@ export function primaryNavigation(options: NavigationOptions): NavigationItem[] 
       ...home,
       ...automations,
       ...telemetry,
-      ...usage(),
       ...(sidebarSettings
         ? [
             { label: "Integrations", section: "integrations" as const, to: "/settings" },
@@ -171,7 +181,7 @@ export function primaryNavigation(options: NavigationOptions): NavigationItem[] 
   const settings: NavigationItem = { label: "Settings", section: "settings", to: "/settings" };
   // Ungrouped pages go above the groups so none reads as part of one.
   return grouped
-    ? [...home, agents, ...productAreas, ...automations, ...telemetry, ...usage(), settings]
+    ? [...home, agents, ...productAreas, ...automations, ...telemetry, settings]
     : [agents, ...automations, ...productAreas, settings];
 }
 
@@ -205,8 +215,19 @@ export function activeNavigationSection(
     : active;
 }
 
+// Where a new workspace chooses Signal or Telemetry, and where Telemetry is
+// set up. Signal has its own setup.
+export const productChoicePath = "/onboarding/product";
+export const telemetryOnboardingPath = "/onboarding/telemetry";
+
+function onboardingPath(capabilities: readonly string[]): string {
+  if (capabilities.includes("signal")) return "/signal";
+  return capabilities.includes("telemetry") ? telemetryOnboardingPath : productChoicePath;
+}
+
 // Where the application opens for a signed-in member: the first sidebar entry.
 export function homePath(capabilities: readonly string[]): string {
+  if (capabilities.includes("onboarding")) return onboardingPath(capabilities);
   // Home is the landing page of a workspace with telemetry. Signal's home
   // opens findings once Signal is on, and setup until then.
   if (capabilities.includes("telemetry")) return "/app";
@@ -220,6 +241,8 @@ export function navigationOptions(capabilities: readonly string[]): NavigationOp
     alerts: capabilities.includes("alerts"),
     automations: capabilities.includes("automations"),
     dashboards: capabilities.includes("dashboards"),
+    onboarding: capabilities.includes("onboarding"),
+    selfServeTelemetry: capabilities.includes("telemetry_payg"),
     shield: capabilities.includes("shield"),
     signal: capabilities.includes("signal"),
     simplified: capabilities.includes("simplified_navigation"),
@@ -233,6 +256,7 @@ export function navigationOptions(capabilities: readonly string[]): NavigationOp
 // chooses later.
 export function newWorkspacePath(capabilities: readonly string[] | null): string {
   if (!capabilities) return "/app";
+  if (capabilities.includes("onboarding")) return onboardingPath(capabilities);
   if (capabilities.includes("signal")) return "/signal/setup";
   if (capabilities.includes("shield")) return "/shield/setup";
   return capabilities.includes("automations") ? "/onboarding/code" : "/agents/new";

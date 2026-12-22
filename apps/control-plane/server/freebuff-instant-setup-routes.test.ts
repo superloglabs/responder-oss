@@ -111,7 +111,7 @@ describe("Freebuff instant setup", () => {
     expect(deps.createAccount).toHaveBeenCalledWith({ email: "dev@example.com", name: "dev" });
     expect(deps.createOrganization).toHaveBeenCalledWith(expect.objectContaining({ name: "dev's workspace", userId: "user-new" }));
     expect((deps.grantCapability as ReturnType<typeof vi.fn>).mock.calls.map(([input]) => input.capability))
-      .toEqual([...mcpSignupCapabilities]);
+      .toEqual([...mcpSignupCapabilities, "onboarding"]);
     expect(deps.startCardlessTrial).toHaveBeenCalledWith("org-new", new Date(now + 7 * 24 * 60 * 60 * 1000));
     expect(deps.enableEmailNotifications).toHaveBeenCalledWith("org-new");
     expect(deps.claimSetup).toHaveBeenCalledWith({ organizationId: "org-new", subject: "subject-1", userId: "user-new" });

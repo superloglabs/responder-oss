@@ -131,6 +131,14 @@ export async function telemetryBillingStatus(
   };
 }
 
+// Whether the workspace has a per-GB plan, trialing or paid, whatever its
+// capabilities. A workspace that adds Telemetry later starts the plan first,
+// and is billed per GB only from then on.
+export async function telemetryPlanStarted(organizationId: string): Promise<boolean> {
+  if (!billingIsEnabled()) return false;
+  return payAsYouGoSubscription(await getCustomer(requireClient(), organizationId)) !== null;
+}
+
 // Whether ingest accepts the workspace's telemetry. A billing or capability
 // lookup error lets it through: losing a customer's data is worse than a few
 // unbilled minutes. That answer is checked again within 15 seconds.

@@ -19,6 +19,48 @@ export function newOrganizationCapabilities(
   );
 }
 
+// The products a new workspace chooses between, and the capabilities each one
+// turns on. telemetry_payg comes first: a workspace must never hold telemetry
+// without the billing that pays for it.
+export const workspaceProductCapabilities = {
+  signal: ["signal"],
+  telemetry: ["telemetry_payg", "telemetry", "dashboards", "alerts"],
+} as const satisfies Record<string, readonly OrganizationCapability[]>;
+
+export type WorkspaceProduct = keyof typeof workspaceProductCapabilities;
+
+export const workspaceProducts = ["signal", "telemetry"] as const satisfies readonly WorkspaceProduct[];
+
+export function isWorkspaceProduct(value: unknown): value is WorkspaceProduct {
+  return workspaceProducts.some((product) => product === value);
+}
+
+// The products this deployment offers, with the capabilities each turns on
+// here. Null unless operators configured both, and then there is no choice:
+// new organizations start with the configured capabilities.
+export function offeredWorkspaceProducts(
+  configured = process.env.RESPONDER_NEW_ORGANIZATION_CAPABILITIES,
+): Record<WorkspaceProduct, OrganizationCapability[]> | null {
+  const granted = new Set(newOrganizationCapabilities(configured));
+  if (!granted.has("signal") || !granted.has("telemetry")) return null;
+  return {
+    signal: workspaceProductCapabilities.signal.filter((capability) => granted.has(capability)),
+    telemetry: workspaceProductCapabilities.telemetry.filter((capability) => granted.has(capability)),
+  };
+}
+
+// What a new organization starts with. Where both products are offered it
+// gets neither until it chooses one, so it starts in onboarding with only the
+// capabilities that belong to no product.
+export function startingOrganizationCapabilities(
+  configured = process.env.RESPONDER_NEW_ORGANIZATION_CAPABILITIES,
+): OrganizationCapability[] {
+  const granted = newOrganizationCapabilities(configured);
+  if (!offeredWorkspaceProducts(configured)) return granted;
+  const chosenLater = new Set<OrganizationCapability>(Object.values(workspaceProductCapabilities).flat());
+  return ["onboarding", ...granted.filter((capability) => !chosenLater.has(capability) && capability !== "onboarding")];
+}
+
 export async function organizationHasCapability(
   organizationId: string,
   capability: OrganizationCapability,
@@ -106,9 +148,9 @@ export async function setOrganizationCapability(input: {
   updatedBy: string;
 }): Promise<void> {
   // The hosted private control room owns the allowlist UI and writes this
-  // shared table. The public application grants capabilities only to new
-  // organizations, from operator configuration, and has no route that lets
-  // an organization grant itself one.
+  // shared table. The public application grants capabilities to new
+  // organizations from operator configuration, and lets an owner or admin
+  // turn on a product the deployment offers.
   await getDatabase()
     .insert(organizationCapabilities)
     .values({

@@ -50,7 +50,7 @@ function usageUrl(): string | null {
   const base = process.env.CONTROL_PLANE_URL ?? process.env.BETTER_AUTH_URL;
   if (!base) return null;
   try {
-    return new URL("/settings/usage", base).toString();
+    return new URL("/settings/billing", base).toString();
   } catch {
     return null;
   }
