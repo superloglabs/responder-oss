@@ -1,6 +1,7 @@
 import { brotliCompressSync, gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { compileLogMasking } from "../../../../packages/core/src/telemetry/log-masking.js";
+import { createConcurrencyLimiter } from "../workspace-limits.js";
 import { createIngestRoutes, type IngestRouteDependencies } from "./ingest-routes.js";
 
 const token = `sl_ingest_${"a".repeat(43)}`;
@@ -292,6 +293,39 @@ describe("CloudWatch Logs subscriptions through Superlog's Firehose stream", () 
     expect(calls.map(([, init]) => (init!.headers as Headers).get("x-superlog-project-id"))).toEqual([otherOrganizationId]);
   });
 
+  it("waits for one of the workspace's log delivery slots, so the shared batch is not sent again", async () => {
+    const firehoseLogDeliveries = createConcurrencyLimiter({ limit: 1, maxWaiting: 1, waitMs: 5_000 });
+    const release = firehoseLogDeliveries.tryAcquire(organizationId)!;
+    const acquire = vi.spyOn(firehoseLogDeliveries, "acquire");
+    const { app, dependencies } = subscriptionRoutes({ firehoseLogDeliveries });
+
+    const response = deliver(app, [{ data: message() }]);
+    await vi.waitFor(() => expect(acquire).toHaveBeenCalledWith(organizationId));
+    expect(dependencies.forward).not.toHaveBeenCalled();
+
+    release();
+    expect((await response).status).toBe(200);
+    expect(dependencies.forward).toHaveBeenCalledTimes(1);
+    expect(firehoseLogDeliveries.tryAcquire(organizationId)).not.toBeNull();
+  });
+
+  it("sends the other workspaces' logs and asks for a retry when one workspace gets no log delivery slot", async () => {
+    const firehoseLogDeliveries = createConcurrencyLimiter({ limit: 1, maxWaiting: 0, waitMs: 0 });
+    firehoseLogDeliveries.tryAcquire(organizationId);
+    const releaseInFlight = vi.fn();
+    const { app, dependencies } = subscriptionRoutes({ firehoseLogDeliveries, inFlight: { tryAcquire: () => releaseInFlight } });
+
+    const response = await deliver(app, [
+      { data: message() },
+      { data: message({ owner: "222233334444", subscriptionFilters: ["superlog-us-east-1"] }) },
+    ]);
+
+    expect(response.status).toBe(503);
+    const calls = vi.mocked(dependencies.forward).mock.calls;
+    expect(calls.map(([, init]) => (init!.headers as Headers).get("x-superlog-project-id"))).toEqual([otherOrganizationId]);
+    expect(releaseInFlight).toHaveBeenCalledTimes(2);
+  });
+
   it("drops accounts and regions without a subscription, and policies that are not Superlog's", async () => {
     const { app, dependencies } = subscriptionRoutes();
     const response = await deliver(app, [
@@ -372,14 +406,7 @@ describe("ingest requests in flight per workspace", () => {
 
 describe("Firehose log deliveries in flight per workspace", () => {
   it("refuses a workspace's Firehose log delivery past its limit, and leaves metrics alone", async () => {
-    let held = 0;
-    const firehoseLogDeliveries = {
-      tryAcquire: vi.fn(() => {
-        if (held >= 1) return null;
-        held += 1;
-        return () => { held -= 1; };
-      }),
-    };
+    const firehoseLogDeliveries = createConcurrencyLimiter({ limit: 1, maxWaiting: 0, waitMs: 0 });
     let finish!: () => void;
     const forward = vi.fn(() => new Promise<Response>((resolve) => {
       finish = () => resolve(new Response("{}", { status: 200 }));
@@ -405,7 +432,7 @@ describe("Firehose log deliveries in flight per workspace", () => {
 
     finish();
     expect((await first).status).toBe(200);
-    expect(held).toBe(0);
+    expect(firehoseLogDeliveries.tryAcquire(organizationId)).not.toBeNull();
   });
 });
 

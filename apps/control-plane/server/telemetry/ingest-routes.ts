@@ -38,7 +38,7 @@ import {
   sentryServicePattern,
 } from "../../../../packages/core/src/telemetry/sources/sentry-envelope.js";
 import { cellOrigin } from "../integrations/urls.js";
-import { workspaceFirehoseLogDeliveries, workspaceIngestRequests } from "../workspace-limits.js";
+import { type createConcurrencyLimiter, WorkspaceBusyError, workspaceFirehoseLogDeliveries, workspaceIngestRequests } from "../workspace-limits.js";
 
 // OTLP over HTTP from applications, at /api/ingest/v1/{logs,traces,metrics}.
 // The key decides the workspace. Its organization ID is stamped as the
@@ -83,7 +83,7 @@ export type IngestRouteDependencies = {
   // Requests one workspace may have in flight; see workspace-limits.ts.
   inFlight?: { tryAcquire(organizationId: string): (() => void) | null };
   // Firehose log deliveries one workspace may have in flight.
-  firehoseLogDeliveries?: { tryAcquire(organizationId: string): (() => void) | null };
+  firehoseLogDeliveries?: Pick<ReturnType<typeof createConcurrencyLimiter>, "acquire" | "tryAcquire">;
   logSubscriptionWorkspace?: (awsAccountId: string, region: string) => Promise<string | null>;
   // The workspace's log masking, or null when it has none.
   logMasking?: (organizationId: string) => Promise<LogMasker | null>;
@@ -589,8 +589,6 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
           dropped += group.messages.length;
           continue;
         }
-        const logs = cloudWatchLogsMessagesToOtlp(group.messages, { accountId: group.awsAccountId, region: group.region }, dependencies.now());
-        if (logs.records === 0) continue;
         // A workspace at its in-flight limit is retried with the whole batch;
         // the other workspaces' logs are still sent now.
         const release = inFlight.tryAcquire(organizationId);
@@ -598,10 +596,18 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
           busy = busyBody.error;
           continue;
         }
+        let releaseLogs: (() => void) | null = null;
         let sent: { body: string; response: Response | null };
         try {
+          releaseLogs = await firehoseLogDeliveries.acquire(organizationId);
+          const logs = await cloudWatchLogsMessagesToOtlp(group.messages, { accountId: group.awsAccountId, region: group.region }, dependencies.now());
           sent = await forwardOtlpLogs({ collector, organizationId, payload: logs.payload });
+        } catch (error) {
+          if (!(error instanceof WorkspaceBusyError)) throw error;
+          busy = busyBody.error;
+          continue;
         } finally {
+          releaseLogs?.();
           release();
         }
         const response = sent.response;

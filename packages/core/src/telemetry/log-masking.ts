@@ -513,8 +513,12 @@ const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 // As maskOtlpLogsJson, but lets other work run between batches of records.
 export async function maskOtlpLogsJsonInTurns<T>(payload: T, masker: LogMasker, recordsPerTurn = maskedRecordsPerTurn): Promise<T> {
   const steps = maskOtlpLogsJsonSteps(payload, masker);
-  for (let count = 1; !steps.next().done; count += 1) {
-    if (count % recordsPerTurn === 0) await nextTurn();
+  let maskedThisTurn = 0;
+  while (!steps.next().done) {
+    maskedThisTurn += 1;
+    if (maskedThisTurn < recordsPerTurn) continue;
+    maskedThisTurn = 0;
+    await nextTurn();
   }
   return payload;
 }

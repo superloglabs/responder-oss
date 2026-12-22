@@ -1,6 +1,7 @@
 import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import {
+  cloudWatchLogsMessagesToOtlp,
   cloudWatchLogsToOtlp,
   decodeCloudWatchLogsRecords,
   firehoseAnswer,
@@ -189,5 +190,27 @@ describe("decodeCloudWatchLogsRecords", () => {
     const result = await decodeCloudWatchLogsRecords({ records: [large], requestId: "r" });
 
     expect(result).toEqual({ messages: [], skipped: 1 });
+  });
+});
+
+describe("cloudWatchLogsMessagesToOtlp", () => {
+  it("lets other work run between messages", async () => {
+    let converted = 0;
+    const messages = Array.from({ length: 3 }, (_, index) => ({
+      logEvents: [{ id: String(index), message: "hello", timestamp: 1 }],
+      get logGroup() { converted = index + 1; return "/ecs/app"; },
+      logStream: "s",
+      messageType: "DATA_MESSAGE",
+      owner: "123456789012",
+      subscriptionFilters: [],
+    }));
+    let convertedWhenOtherWorkRan: number | null = null;
+    setImmediate(() => { convertedWhenOtherWorkRan = converted; });
+
+    const result = await cloudWatchLogsMessagesToOtlp(messages, null, 1);
+
+    expect(convertedWhenOtherWorkRan).toBe(1);
+    expect(result.records).toBe(3);
+    expect(result.payload.resourceLogs).toHaveLength(3);
   });
 });
