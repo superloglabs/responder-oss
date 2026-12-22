@@ -382,6 +382,8 @@ describe("MCP sign-up routes", () => {
     const before = await app.request("https://superlog.test/api/mcp-signup/trial");
     expect(await before.json()).toMatchObject({ active: false, billingEnabled: true, canStart: true });
     expect(dependencies.status).not.toHaveBeenCalled();
+    // Connecting an MCP client doesn't ask it for the trial.
+    expect((await app.request("https://superlog.test/api/mcp-signup/trial?signal=1")).status).toBe(404);
 
     const started = await post("/trial", { flow: "onboarding", source: "datadog" });
     expect(started.status).toBe(200);

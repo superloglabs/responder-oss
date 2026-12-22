@@ -16,6 +16,15 @@ function setup(starting: OrganizationCapability[], overrides: Partial<ProductRou
   const dependencies: ProductRouteDependencies = {
     billingEnabled: () => true,
     capabilities: vi.fn(async () => [...enabled]),
+    changeCapabilities: vi.fn<ProductRouteDependencies["changeCapabilities"]>(async (input) => {
+      if (input.expected.length !== enabled.size || input.expected.some((capability) => !enabled.has(capability))) return false;
+      for (const change of input.changes) {
+        changes.push(`${change.enabled ? "+" : "-"}${change.capability}`);
+        if (change.enabled) enabled.add(change.capability);
+        else enabled.delete(change.capability);
+      }
+      return true;
+    }),
     forgetBilling: vi.fn(),
     offered: () => ({ signal: ["signal"], telemetry }),
     setCapability: vi.fn(async (input) => {
@@ -56,7 +65,6 @@ describe("product routes", () => {
 
     const other = setup(["onboarding"]);
     expect((await other.post("/products", { product: "telemetry" })).status).toBe(200);
-    // Billing comes before the telemetry it pays for.
     expect(other.changes).toEqual(["+telemetry_payg", "+telemetry", "+dashboards", "+alerts"]);
     expect(other.dependencies.forgetBilling).toHaveBeenCalledWith(organizationId);
   });
@@ -66,7 +74,7 @@ describe("product routes", () => {
 
     expect((await post("/products", { product: "signal" })).status).toBe(200);
 
-    expect(changes).toEqual(["-alerts", "-dashboards", "-telemetry", "-telemetry_payg", "+signal"]);
+    expect(changes).toEqual(["-telemetry_payg", "-telemetry", "-dashboards", "-alerts", "+signal"]);
     expect([...enabled]).toEqual(["onboarding", "signal"]);
   });
 
@@ -77,7 +85,31 @@ describe("product routes", () => {
 
     const paidSignal = setup(["onboarding", "signal"], { signalPlan: vi.fn(async () => true) });
     await paidSignal.post("/products", { product: "telemetry" });
-    expect(paidSignal.changes).not.toContain("-signal");
+    expect(paidSignal.changes).toEqual(["+telemetry_payg", "+telemetry", "+dashboards", "+alerts"]);
+  });
+
+  it("leaves one product when two admins choose at the same moment", async () => {
+    let enabled = new Set<OrganizationCapability>();
+    // Both choices read the workspace before either is saved.
+    let reads = 0;
+    let bothRead!: () => void;
+    const waiting = new Promise<void>((resolve) => { bothRead = resolve; });
+    const workspace = setup(["onboarding"], { capabilities: async () => {
+      const read = [...enabled];
+      reads += 1;
+      if (reads === 2) bothRead();
+      if (reads <= 2) await waiting;
+      return read;
+    } });
+    enabled = workspace.enabled;
+
+    const responses = await Promise.all([
+      workspace.post("/products", { product: "signal" }),
+      workspace.post("/products", { product: "telemetry" }),
+    ]);
+
+    expect(responses.map((response) => response.status)).toEqual([200, 200]);
+    expect(enabled.has("signal")).not.toBe(enabled.has("telemetry"));
   });
 
   it("changes nothing when it can't tell whether the other product is paid for", async () => {
@@ -101,7 +133,9 @@ describe("product routes", () => {
     });
 
     const unbilled = setup(["signal"], { billingEnabled: () => false });
-    expect(await (await unbilled.post("/products", { product: "telemetry" })).json()).toMatchObject({ on: true });
+    expect(await (await unbilled.post("/products", { product: "telemetry" })).json()).toEqual({
+      capabilities: ["signal", ...telemetry], on: true,
+    });
   });
 
   it("adds Signal to a Telemetry workspace and keeps Telemetry", async () => {

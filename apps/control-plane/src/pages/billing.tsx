@@ -1,5 +1,6 @@
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { authClient } from "../auth-client";
 import { type BillingAccount, fetchBillingAccount, openBillingPortal } from "../billing-account-api";
 import {
   billingDate,
@@ -14,8 +15,10 @@ import { SettingsShell } from "../components/settings-shell";
 import { SpendChart } from "../components/spend-chart";
 import { Button } from "../design-system";
 import { useOrganizationCapabilities } from "../organization-capabilities";
+import { usesAutomations } from "../primary-navigation";
 import { cancelSignalPlan, canStartFreeFindings, onFreeFindings, resumeSignalPlan } from "../signal/model";
 import { PlanCards } from "../signal/plan";
+import { useSignalSetupState } from "../signal/setup-state";
 import { SettingsPage, SettingsRow } from "../signal/shared";
 import { dollars, failureMessage, freeFindingsUsed, useSignalBilling } from "../signal/use-billing";
 import { useDocumentTitle } from "../use-document-title";
@@ -49,7 +52,7 @@ export function BillingPage() {
   const signal = capabilities.includes("signal");
   const telemetry = capabilities.includes("telemetry");
   const onboarding = capabilities.includes("onboarding");
-  const automations = capabilities.includes("automations") || (!signal && !telemetry && !onboarding);
+  const automations = usesAutomations(capabilities);
   const [account, setAccount] = useState<BillingAccount | null>(null);
   const [accountError, setAccountError] = useState<string | null>(null);
   useEffect(() => {
@@ -74,7 +77,7 @@ export function BillingPage() {
           ) : null}
         </SettingsPage>
       </div>
-      {automations ? <AutomationBillingSection /> : null}
+      {automations ? <AutomationBillingSection canManage={account?.canManage ?? true} /> : null}
       {signal || telemetry ? (
         <div className="signal billingPage">
           <PaymentSection account={account} error={accountError} signal={signal} telemetry={telemetry} />
@@ -157,7 +160,8 @@ function Meter({ label, max, value }: { label: string; max: number; value: numbe
 const keepState = () => undefined;
 
 function SignalSection({ canManage }: { canManage: boolean }) {
-  const { billing, busy, choose, reload, status } = useSignalBilling(keepState, "/settings/billing");
+  const { billing, busy, choose, reload, startFree, status } = useSignalBilling(keepState, "/settings/billing");
+  const setup = useSignalSetupState(authClient.useSession().data?.session.activeOrganizationId, true);
   const title = "Signal";
   if (!billing) return <Section title={title}>{status}</Section>;
   if (!billing.enabled) {
@@ -233,10 +237,11 @@ function SignalSection({ canManage }: { canManage: boolean }) {
       ) : startsFree ? (
         <div className="signalSettingsCard signalSettingsCard--rows">
           <SettingsRow
-            description="Finish Signal's setup and add a card to get them. The card is charged only when you choose a plan."
+            description={`${setup === "complete" ? "Add a card" : "Finish Signal's setup and add a card"} to get them. The card is charged only when you choose a plan.`}
             label={`${count} free findings`}
           >
-            <Link className="dsButton dsButton--secondary" to="/signal/setup/plan">Continue setup</Link>
+            {setup !== "complete" ? <Link className="dsButton dsButton--secondary" to="/signal/setup/plan">Continue setup</Link>
+              : canManage ? <Button disabled={busy !== null} onClick={() => void startFree()}>{busy === "free" ? "Opening…" : "Add card"}</Button> : null}
           </SettingsRow>
         </div>
       ) : billing.included > 0 ? (
@@ -278,7 +283,7 @@ function TelemetrySection({ canManage }: { canManage: boolean }) {
   return (
     <Section action={picker} description="Billed by the gigabytes you send." title="Telemetry">
       {error ? <p className="signalError" role="alert">{error}</p> : null}
-      {usage ? (
+      {usage?.summary.month === month ? (
         <TelemetryPlanCard
           canManage={canManage}
           currentMonth={months[0]!}

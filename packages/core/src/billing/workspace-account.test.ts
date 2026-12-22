@@ -45,6 +45,7 @@ describe("workspaceBillingAccount", () => {
     expect(invoiceProduct(["signal_max"])).toBe("Signal Team");
     expect(invoiceProduct(["signal_pro", "telemetry_payg"])).toBe("Signal Pro and Telemetry");
     expect(invoiceProduct(["responder_plan_team"])).toBe("Automations Team");
+    expect(invoiceProduct(["responder_automations_100"])).toBe("Automations");
     expect(invoiceProduct(["something_else"])).toBe("Superlog");
   });
 });

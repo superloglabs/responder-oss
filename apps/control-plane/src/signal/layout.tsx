@@ -31,7 +31,7 @@ function SignalWorkspace() {
   useEffect(() => {
     if (!onboarding || setup !== "complete") return;
     finishOnboarding().then(refresh).catch(() => undefined);
-  }, [onboarding, setup, refresh]);
+  }, [onboarding, pathname, setup, refresh]);
   const active = pathname.startsWith("/signal/usage") ? "signal-usage"
     : pathname.startsWith("/signal/findings") ? "signal-findings" : "signal-setup";
   return <AppShell active={active} redesigned>

@@ -7,7 +7,7 @@ import { SettingsShell } from "../components/settings-shell";
 import { Button, SelectField, Switch, TextAreaField, type SelectOption } from "../design-system";
 import { useDocumentTitle } from "../use-document-title";
 import { chooseProduct, useOrganizationCapabilities, useWorkspaceProducts, type WorkspaceProduct } from "../organization-capabilities";
-import { telemetryOnboardingPath } from "../primary-navigation";
+import { telemetryOnboardingPath, usesAutomations } from "../primary-navigation";
 import { useSignalSetupState } from "../signal/setup-state";
 import { SettingsGroup, SettingsPage, SettingsRow } from "../signal/shared";
 import "../signal/signal.css";
@@ -88,14 +88,13 @@ export function WorkspaceSettingsPage() {
   const capabilities = useOrganizationCapabilities();
   const signal = capabilities.includes("signal");
   const telemetry = capabilities.includes("telemetry");
-  // Agents and the pull requests they open; a workspace from before products
-  // has them too.
-  const automations = !signal && (capabilities.includes("automations") || (!telemetry && !capabilities.includes("onboarding")));
+  // Agents and the pull requests they open.
+  const automations = usesAutomations(capabilities);
   const session = authClient.useSession();
   const organization = authClient.useActiveOrganization();
   const activeMember = authClient.useActiveMember();
   const organizationId = session.data?.session.activeOrganizationId;
-  const isAdmin = activeMember.data?.role.split(",").includes("admin") ?? false;
+  const isAdmin = activeMember.data?.role.split(",").some((role) => ["owner", "admin"].includes(role.trim())) ?? false;
   const members = (organization.data?.members ?? []) as WorkspaceMember[];
   const invitations = (
     (organization.data?.invitations ?? []) as WorkspaceInvitation[]

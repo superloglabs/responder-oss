@@ -138,7 +138,9 @@ test("offers Team instead of the invite form on a plan with one seat", async ({ 
   await mockWorkspace(page, { billing: billing(true) });
   await page.goto("/settings/workspace");
 
-  await expect(page.getByText(/^Your plan includes one seat\. Team includes unlimited seats/u)).toBeVisible();
+  await expect(page.getByText(
+    "Your plan includes one seat. Team includes unlimited seats, $200 of usage credit and 500 machine hours each month, for $200 / month.",
+  )).toBeVisible();
   await expect(page.getByRole("button", { exact: true, name: "Invite" })).toHaveCount(0);
 
   await page.getByRole("link", { name: "See plans in Billing" }).click();

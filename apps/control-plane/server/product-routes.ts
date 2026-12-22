@@ -2,13 +2,13 @@ import { Hono } from "hono";
 import { billingIsEnabled } from "../../../packages/core/src/billing/autumn.js";
 import { forgetTelemetryBilling, telemetryPlanStarted } from "../../../packages/core/src/billing/telemetry-billing.js";
 import {
+  changeOrganizationCapabilities,
   isWorkspaceProduct,
   listEnabledOrganizationCapabilities,
   offeredWorkspaceProducts,
   setOrganizationCapability,
   type WorkspaceProduct,
 } from "../../../packages/core/src/db/organization-capabilities.js";
-import type { OrganizationCapability } from "../../../packages/core/src/db/schema.js";
 import { workspaceHasSignalPlan, type SignalCaller } from "./signal-extension.js";
 import { getActiveTenant, type ActiveTenantResult } from "./tenant.js";
 
@@ -23,10 +23,11 @@ import { getActiveTenant, type ActiveTenantResult } from "./tenant.js";
 
 export type ProductRouteDependencies = {
   billingEnabled: () => boolean;
-  capabilities: typeof listEnabledOrganizationCapabilities;
+  capabilities: (organizationId: string) => ReturnType<typeof listEnabledOrganizationCapabilities>;
+  changeCapabilities: typeof changeOrganizationCapabilities;
   forgetBilling: typeof forgetTelemetryBilling;
   offered: typeof offeredWorkspaceProducts;
-  setCapability: typeof setOrganizationCapability;
+  setCapability: (input: Parameters<typeof setOrganizationCapability>[0]) => Promise<void>;
   signalPlan: (caller: SignalCaller) => Promise<boolean>;
   telemetryPlan: typeof telemetryPlanStarted;
   tenant: (headers: Headers) => Promise<ActiveTenantResult>;
@@ -34,10 +35,11 @@ export type ProductRouteDependencies = {
 
 const defaultDependencies: ProductRouteDependencies = {
   billingEnabled: billingIsEnabled,
-  capabilities: listEnabledOrganizationCapabilities,
+  capabilities: (organizationId) => listEnabledOrganizationCapabilities(organizationId),
+  changeCapabilities: changeOrganizationCapabilities,
   forgetBilling: forgetTelemetryBilling,
   offered: () => offeredWorkspaceProducts(),
-  setCapability: setOrganizationCapability,
+  setCapability: (input) => setOrganizationCapability(input),
   signalPlan: (caller) => workspaceHasSignalPlan(caller),
   telemetryPlan: telemetryPlanStarted,
   tenant: getActiveTenant,
@@ -71,11 +73,6 @@ export function createProductRoutes(overrides: Partial<ProductRouteDependencies>
       if (!isWorkspaceProduct(product)) return context.json({ error: "Choose Signal or Telemetry" }, 400);
 
       const { organizationId, user } = tenant;
-      const enabled = new Set<OrganizationCapability>(await dependencies.capabilities(organizationId));
-      const set = async (capability: OrganizationCapability, on: boolean) => {
-        if (enabled.has(capability) === on) return;
-        await dependencies.setCapability({ capability, enabled: on, organizationId, updatedBy: user.id });
-      };
       // Whether the workspace pays for the product, or has started its trial.
       const started = async (candidate: WorkspaceProduct): Promise<boolean> => {
         if (!dependencies.billingEnabled()) return false;
@@ -83,30 +80,36 @@ export function createProductRoutes(overrides: Partial<ProductRouteDependencies>
           ? dependencies.telemetryPlan(organizationId)
           : dependencies.signalPlan({ organizationId, role: tenant.role, userId: user.id });
       };
-      const onboarding = enabled.has("onboarding");
 
       try {
-        if (enabled.has(product) && !onboarding) {
-          return context.json({ capabilities: [...enabled], on: true });
-        }
-        if (product === "telemetry" && !onboarding && dependencies.billingEnabled() && !(await started("telemetry"))) {
-          return context.json({ capabilities: [...enabled], on: false });
-        }
-        if (onboarding) {
-          // Choosing again replaces the first choice, unless the workspace
-          // has already started paying for it. telemetry_payg goes last, so
-          // telemetry never outlives its billing.
-          const other: WorkspaceProduct = product === "signal" ? "telemetry" : "signal";
-          if (enabled.has(other) && !(await started(other))) {
-            for (const capability of [...offered[other]].reverse()) await set(capability, false);
+        // Another admin can choose at the same moment. The choice is then
+        // made again from what the workspace has by now, so a new workspace
+        // still ends up with one product.
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const enabled = await dependencies.capabilities(organizationId);
+          const onboarding = enabled.includes("onboarding");
+          if (enabled.includes(product) && !onboarding) {
+            return context.json({ capabilities: enabled, on: true });
           }
+          if (product === "telemetry" && !onboarding && dependencies.billingEnabled() && !(await started("telemetry"))) {
+            return context.json({ capabilities: enabled, on: false });
+          }
+          // Choosing again replaces the first choice, unless the workspace
+          // has already started paying for it.
+          const other: WorkspaceProduct = product === "signal" ? "telemetry" : "signal";
+          const replaced = onboarding && enabled.includes(other) && !(await started(other)) ? offered[other] : [];
+          const changes = [
+            ...replaced.filter((capability) => enabled.includes(capability)).map((capability) => ({ capability, enabled: false })),
+            ...offered[product].filter((capability) => !enabled.includes(capability)).map((capability) => ({ capability, enabled: true })),
+          ];
+          if (!(await dependencies.changeCapabilities({ changes, expected: enabled, organizationId, updatedBy: user.id }))) continue;
+          // Ingest starts metering the workspace now, not when its cache expires.
+          if (product === "telemetry") dependencies.forgetBilling(organizationId);
+          const capabilities = await dependencies.capabilities(organizationId);
+          console.info(JSON.stringify({ event: "workspace_product_chosen", onboarding, organizationId, product }));
+          return context.json({ capabilities, on: true });
         }
-        for (const capability of offered[product]) await set(capability, true);
-        // Ingest starts metering the workspace now, not when its cache expires.
-        if (product === "telemetry") dependencies.forgetBilling(organizationId);
-        const capabilities = await dependencies.capabilities(organizationId);
-        console.info(JSON.stringify({ event: "workspace_product_chosen", onboarding, organizationId, product }));
-        return context.json({ capabilities, on: true });
+        throw new Error("The workspace's capabilities kept changing");
       } catch (error) {
         console.error(JSON.stringify({
           errorMessage: error instanceof Error ? error.message : String(error),

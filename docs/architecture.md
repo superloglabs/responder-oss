@@ -337,7 +337,7 @@ external-action behavior.
 
 When `RESPONDER_NEW_ORGANIZATION_CAPABILITIES` has both `signal` and
 `telemetry`, a new workspace gets neither. It gets `onboarding`, and opens on
-`/onboarding/product`, where an admin chooses Signal, which reads the
+`/onboarding/product`, where an owner or admin chooses Signal, which reads the
 telemetry the workspace keeps elsewhere, or Telemetry, which stores it in
 Superlog. `POST /api/workspace/products` grants the chosen product's
 capabilities: `signal`, or those of `telemetry_payg`, `telemetry`,

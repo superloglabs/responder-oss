@@ -31,10 +31,12 @@ export function OrganizationCapabilitiesProvider({
     return () => { cancelled = true; };
   }, [organizationId]);
 
-  // A failed refresh keeps what is known, rather than taking pages away.
+  // A failed refresh keeps what is known, rather than taking pages away, and
+  // fails for its caller: a page opened next would not know the new product.
   const refresh = useCallback(async () => {
     const context = await requestWorkspaceContext();
-    if (context) setLoaded((current) => current?.organizationId === organizationId ? { context, organizationId } : current);
+    if (!context) throw new Error("Could not load the workspace. Try again.");
+    setLoaded((current) => current?.organizationId === organizationId ? { context, organizationId } : current);
   }, [organizationId]);
   const offered = loaded?.context.products;
   const products = useMemo(() => ({ offered: offered ?? [], refresh }), [offered, refresh]);

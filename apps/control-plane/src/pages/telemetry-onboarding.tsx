@@ -70,9 +70,9 @@ function Wizard({ on, onboarding, trial }: { on: boolean; onboarding: boolean; t
   const from = telemetryOrigin(searchParams.get("from"));
   const step = telemetrySteps.find((candidate) => candidate === stepParam);
   // Back from checkout, or later in the trial, the step it was still counts.
-  const hasTrial = trial.kind === "needs-trial" || trial.kind === "cardless" ||
-    (trial.kind === "active" && (trial.trialEndsAt !== null || searchParams.get("status") === "started"));
   const needsTrial = telemetryNeedsCard(trial);
+  const hasTrial = needsTrial ||
+    (trial.kind === "active" && (trial.trialEndsAt !== null || searchParams.get("status") === "started"));
   const steps = shownTelemetrySteps(hasTrial);
   const go = (target: TelemetryStep, origin = from) =>
     navigate(`${telemetryOnboardingPath}/${target}${origin ? `?from=${origin}` : ""}`);
@@ -100,7 +100,7 @@ function Wizard({ on, onboarding, trial }: { on: boolean; onboarding: boolean; t
           onContinue={(origin) => go(needsTrial ? "trial" : "send", origin)}
         />
       ) : step === "trial" ? (
-        <TrialStep canStart={trial.kind !== "needs-trial" || trial.canStart} from={from!} onBack={() => go("source")} />
+        <TrialStep canStart={!("canStart" in trial) || trial.canStart} from={from!} onBack={() => go("source")} />
       ) : step === "send" ? (
         <SendStep from={from!} on={on} onBack={() => go("source")} onContinue={() => go("finish")} />
       ) : (

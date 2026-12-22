@@ -1,4 +1,4 @@
-import { settingsInSidebar, navigationOptions } from "./primary-navigation";
+import { navigationOptions, settingsInSidebar, usesAutomations } from "./primary-navigation";
 
 export type SettingsSection =
   | "api-keys"
@@ -35,8 +35,7 @@ export function settingsMenu(input: {
   const has = (capability: string) => capabilities.includes(capability);
   const signal = has("signal");
   const telemetry = has("telemetry");
-  // A workspace from before products has the agents and their automations.
-  const automations = has("automations") || (!signal && !telemetry && !has("onboarding"));
+  const automations = usesAutomations(capabilities);
   const sidebar = settingsInSidebar(navigationOptions(capabilities));
   const signalOnly = signal && !telemetry && !automations;
   const choosing = has("onboarding") && !telemetry;

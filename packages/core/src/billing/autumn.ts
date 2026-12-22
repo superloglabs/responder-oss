@@ -63,7 +63,7 @@ function requireAutumnClient(): Autumn {
   return client;
 }
 
-async function getOrCreateCustomer(
+export async function getOrCreateCustomer(
   client: Autumn,
   organizationId: string,
   data: BillingCustomerData = {},
@@ -309,7 +309,7 @@ export const AUTOMATION_FREE_MACHINE_HOURS = 2;
 // Plans from before Free, Pro, and Team. Workspaces that have them keep them
 // until they change plans. They have no machine hours, so where the edition
 // prices sandbox time it is paid from the usage credit.
-const LEGACY_AUTOMATION_PLANS = [
+export const LEGACY_AUTOMATION_PLANS = [
   { id: "responder_automations_free", included: 20, name: "Free", price: 0 },
   { id: "responder_automations_100", included: 100, name: "$100 / month", price: 100 },
   { id: "responder_automations_200", included: 200, name: "$200 / month", price: 200 },

@@ -300,12 +300,15 @@ function usageSegments(
 }
 
 function AutomationBilling({
+  canManage,
   onChangePlan,
   onManageBilling,
   redirecting,
   summary,
   usageBased,
 }: {
+  // Members see the plan; only owners and admins can change it.
+  canManage: boolean;
   onChangePlan: (planId: AutomationPlanId | "free" | "resume") => void;
   // Opens the billing portal; absent when the workspace has not paid yet.
   onManageBilling?: () => void;
@@ -440,7 +443,7 @@ function AutomationBilling({
               Billing needs an Autumn secret key before plans can be changed.
             </p>
           ) : null}
-          <div className="billingPlanActions">
+          {canManage ? <div className="billingPlanActions">
             <button
               aria-haspopup="dialog"
               className="button button--primary"
@@ -480,10 +483,10 @@ function AutomationBilling({
                 {`Keep ${summary.planName}`}
               </button>
             ) : null}
-          </div>
+          </div> : null}
         </article>
       </section>
-      {plansOpen ? (
+      {canManage && plansOpen ? (
         <BillingPlans
           billing={summary}
           catalog={planCatalog}
@@ -556,7 +559,7 @@ function resetLabel(timestamp: number | null): string {
 
 // Plans and usage of automations and investigations, on the Billing page of
 // workspaces that have them.
-export function AutomationBillingSection() {
+export function AutomationBillingSection({ canManage }: { canManage: boolean }) {
   const [summary, setSummary] = useState<BillingSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isRedirecting, setIsRedirecting] = useState(false);
@@ -701,7 +704,7 @@ export function AutomationBillingSection() {
                   Billing needs an Autumn secret key before checkout can be enabled.
                 </p>
               ) : null}
-              <button
+              {canManage ? <button
                 className="button button--primary"
                 disabled={isRedirecting || !summary.configured}
                 onClick={() =>
@@ -714,7 +717,7 @@ export function AutomationBillingSection() {
                   : summary.payAsYouGo
                     ? "Manage billing"
                     : "Enable pay as you go"}
-              </button>
+              </button> : null}
             </article>
           </section>
         )
@@ -722,6 +725,7 @@ export function AutomationBillingSection() {
 
       {summary?.enabled && summary.automations ? (
         <AutomationBilling
+          canManage={canManage}
           onChangePlan={(planId) => void changeAutomationPlan(planId)}
           // Usage-billed workspaces have no investigation card, so invoices
           // and payment methods are reached from here.

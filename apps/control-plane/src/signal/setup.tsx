@@ -44,9 +44,10 @@ export function SignalSetup() {
   const state = useSignalSetupState(organizationId, true);
   const { step, page, mode } = useParams();
   const { search } = useLocation();
-  // Finishing the wizard opens findings.
+  // Finishing the wizard opens findings. A failed lookup doesn't count as
+  // being in it: the workspace may be set up already.
   const [inWizard, setInWizard] = useState(false);
-  if (!inWizard && (state === "incomplete" || state === "unknown")) setInWizard(true);
+  if (!inWizard && state === "incomplete") setInWizard(true);
   if (state === "complete") {
     return <Navigate replace to={inWizard ? "/signal/findings" : `${settingsPathForStep(step, page, mode)}${search}`} />;
   }
@@ -156,7 +157,7 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
   if (page) {
     return <section className="signalSetup">
       {header}
-      <SourcePage page={page} mode={mode} actions={actions} otel={otel} organizationId={organizationId}
+      <SourcePage name={storesTelemetry ? storedTelemetryFirst.find((source) => source.provider === page)?.name : undefined} page={page} mode={mode} actions={actions} otel={otel} organizationId={organizationId}
         onChanged={(removed) => reload(removed)} />
     </section>;
   }

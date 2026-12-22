@@ -83,7 +83,8 @@ export function secondDsnPrompt(dsn: string): string {
   return [
     "Send this project's Sentry data to Superlog too, and keep Sentry running.",
     "",
-    "Superlog accepts Sentry envelopes. Add it as a second DSN everywhere Sentry.init is called.",
+    "Superlog accepts Sentry envelopes, but Sentry.init takes one DSN. Everywhere it is called, add a transport that sends every envelope to both DSNs.",
+    "In JavaScript, use makeMultiplexedTransport from the Sentry SDK, with a matcher that always returns both. In other languages, wrap the SDK's own transport.",
     "Every error, trace, and log that goes to Sentry must also go to Superlog. Don't change what Sentry receives.",
     "",
     "Put this DSN in the app's environment as SUPERLOG_SENTRY_DSN:",

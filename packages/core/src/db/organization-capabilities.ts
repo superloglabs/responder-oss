@@ -36,8 +36,8 @@ export function isWorkspaceProduct(value: unknown): value is WorkspaceProduct {
 }
 
 // The products this deployment offers, with the capabilities each turns on
-// here. Null unless operators configured both, and then there is no choice:
-// new organizations start with the configured capabilities.
+// here. Null unless operators configured both: without a choice, new
+// organizations start with the configured capabilities.
 export function offeredWorkspaceProducts(
   configured = process.env.RESPONDER_NEW_ORGANIZATION_CAPABILITIES,
 ): Record<WorkspaceProduct, OrganizationCapability[]> | null {
@@ -146,12 +146,12 @@ export async function setOrganizationCapability(input: {
   enabled: boolean;
   organizationId: string;
   updatedBy: string;
-}): Promise<void> {
+}, executor: Database | Transaction = getDatabase()): Promise<void> {
   // The hosted private control room owns the allowlist UI and writes this
   // shared table. The public application grants capabilities to new
   // organizations from operator configuration, and lets an owner or admin
   // turn on a product the deployment offers.
-  await getDatabase()
+  await executor
     .insert(organizationCapabilities)
     .values({
       capability: input.capability,
@@ -173,10 +173,34 @@ export async function setOrganizationCapability(input: {
     });
 }
 
+// Makes the changes together, if the organization still has exactly the
+// capabilities they were decided from. Returns false, and changes nothing,
+// when it has others by now.
+export async function changeOrganizationCapabilities(input: {
+  changes: Array<{ capability: OrganizationCapability; enabled: boolean }>;
+  expected: readonly OrganizationCapability[];
+  organizationId: string;
+  updatedBy: string;
+}): Promise<boolean> {
+  const { changes, expected, organizationId, updatedBy } = input;
+  return getDatabase().transaction(async (transaction) => {
+    // Concurrent changes to one organization take turns.
+    await transaction.select({ id: organization.id }).from(organization)
+      .where(eq(organization.id, organizationId)).for("no key update");
+    const current = await listEnabledOrganizationCapabilities(organizationId, transaction);
+    if (current.length !== expected.length || current.some((capability) => !expected.includes(capability))) return false;
+    for (const change of changes) {
+      await setOrganizationCapability({ ...change, organizationId, updatedBy }, transaction);
+    }
+    return true;
+  });
+}
+
 export async function listEnabledOrganizationCapabilities(
   organizationId: string,
+  executor: Database | Transaction = getDatabase(),
 ): Promise<OrganizationCapability[]> {
-  const rows = await getDatabase()
+  const rows = await executor
     .select({ capability: organizationCapabilities.capability })
     .from(organizationCapabilities)
     .where(

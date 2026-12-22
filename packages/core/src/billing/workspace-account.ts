@@ -1,5 +1,5 @@
 import type { Customer } from "autumn-js";
-import { AUTOMATION_PAID_PLANS, getAutumnClient, PAYG_PLAN_ID, type BillingCustomerData } from "./autumn.js";
+import { AUTOMATION_PAID_PLANS, getAutumnClient, getOrCreateCustomer, LEGACY_AUTOMATION_PLANS, PAYG_PLAN_ID, type BillingCustomerData } from "./autumn.js";
 import { customerCard, TELEMETRY_PAYG_PLAN_ID } from "./telemetry-billing.js";
 
 // What a workspace's plans share: one card, one billing email, and the
@@ -30,6 +30,8 @@ const productNames = new Map<string, string>([
   ["signal_max", "Signal Team"],
   [PAYG_PLAN_ID, "Investigations"],
   ...AUTOMATION_PAID_PLANS.map((plan): [string, string] => [plan.id, `Automations ${plan.name}`]),
+  // Named by their price, which the invoice shows.
+  ...LEGACY_AUTOMATION_PLANS.map((plan): [string, string] => [plan.id, "Automations"]),
 ]);
 
 export function invoiceProduct(planIds: readonly string[]): string {
@@ -47,12 +49,7 @@ export async function workspaceBillingAccount(
   if (!client) throw new Error("Autumn billing is not configured");
   // The member's email and name are used only if this read creates the
   // customer.
-  await client.customers.getOrCreate({
-    customerId: organizationId,
-    email: data.email,
-    metadata: { responderOrganizationId: organizationId },
-    name: data.name,
-  });
+  await getOrCreateCustomer(client, organizationId, data);
   const customer = await client.customers.get({ customerId: organizationId, expand: ["payment_method", "invoices"] });
   const full = customer as unknown as Customer & {
     invoices?: Array<{ createdAt: number; currency: string; hostedInvoiceUrl?: string | null; planIds: string[]; status: string; stripeId: string; total: number }>;

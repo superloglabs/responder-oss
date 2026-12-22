@@ -25,7 +25,7 @@ those requests fail and the pages show their errors.
 
 - **Setup** ends once Signal is turned on. After that the same settings are in
   Settings, under Signal: Investigations, Sources, and Notifications
-  (`/settings/signal/*`), with the plan in Billing.
+  (`/settings/signal/*`). Where the deployment bills, the plan is in Billing.
 - **Setup** shows the workspace's real connections. Providers with their own
   connection dialog open it here; OAuth providers return to the same step.
   Google Cloud and OpenTelemetry link to their settings pages. The manage

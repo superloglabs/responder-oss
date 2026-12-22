@@ -199,6 +199,13 @@ export function navigationBlocks(
   return blocks;
 }
 
+// Whether the workspace has agents and their automations. One from before
+// products has them without a capability that says so.
+export function usesAutomations(capabilities: readonly string[]): boolean {
+  return capabilities.includes("automations") ||
+    !["onboarding", "shield", "signal", "telemetry"].some((product) => capabilities.includes(product));
+}
+
 // Simplified navigation gives integrations and tag mode their own sidebar
 // entries. With telemetry they stay settings tabs.
 export function settingsInSidebar(options: Pick<NavigationOptions, "simplified" | "telemetry" | "signal" | "shield">): boolean {

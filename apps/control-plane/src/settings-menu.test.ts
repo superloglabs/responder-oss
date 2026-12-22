@@ -33,6 +33,12 @@ describe("settingsMenu", () => {
     });
   });
 
+  it("shows a Shield workspace no automation pages", () => {
+    expect(menu(["shield"])).not.toHaveProperty("Automation");
+    // One from before products has them.
+    expect(menu([])).toMatchObject({ Automation: ["Tag mode"] });
+  });
+
   it("groups both products when both are on", () => {
     expect(Object.keys(menu(["signal", ...telemetry]))).toEqual(["Workspace", "Signal", "Telemetry"]);
   });

@@ -71,7 +71,7 @@ function SettingsMenu({ active, capabilities }: { active: SettingsSection; capab
     billingEnabled,
     capabilities,
     ingestAvailable,
-    signalSetupComplete: signalSetup === "complete",
+    signalSetupComplete: signalSetup === "complete" || signalSetup === "unknown",
   });
   return (
     <nav aria-label="Settings sections" className="settingsMenu">

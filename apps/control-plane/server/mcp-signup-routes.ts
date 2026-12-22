@@ -247,7 +247,9 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
       const tenant = await dependencies.getTenant(context.req.raw.headers);
       if (tenant.ok === false) return context.json({ error: tenant.error }, tenant.status);
       const telemetry = await telemetryAccess(tenant.organizationId);
-      if (telemetry === null) return context.json({ error: "Not found" }, 404);
+      // A workspace without Telemetry connects an MCP client as it is; only
+      // turning Telemetry on asks it for the trial.
+      if (telemetry === null || (telemetry === "offered" && askSignal)) return context.json({ error: "Not found" }, 404);
       const canStart = isWorkspaceAdmin(tenant.role);
       if (!dependencies.billingEnabled()) {
         return context.json({ active: true, billingEnabled: false, canStart, cardlessEndsAt: null, trialEndsAt: null });
