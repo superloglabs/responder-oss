@@ -45,6 +45,7 @@ export const issueEvidenceSchema = z.object({
     "clickstack",
     "upstash",
     "langfuse",
+    "braintrust",
     "supabase",
     "github",
     "slack",

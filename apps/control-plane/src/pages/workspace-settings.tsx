@@ -1,27 +1,30 @@
-import { EnvelopeIcon } from "@phosphor-icons/react";
+import { CopyIcon, EnvelopeIcon } from "@phosphor-icons/react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { authErrorCode } from "../auth-error-code";
 import { authClient } from "../auth-client";
-import { AppShell } from "../components/app-shell";
-import { SettingsHeading } from "../components/settings-heading";
-import { MemberListSkeleton } from "../components/screen-skeletons";
-import { SelectField, Switch, TextAreaField, type SelectOption } from "../design-system";
+import { SettingsShell } from "../components/settings-shell";
+import { Button, SelectField, Switch, TextAreaField, type SelectOption } from "../design-system";
 import { useDocumentTitle } from "../use-document-title";
-import { useOrganizationCapabilities } from "../organization-capabilities";
+import { chooseProduct, useOrganizationCapabilities, useWorkspaceProducts, type WorkspaceProduct } from "../organization-capabilities";
+import { telemetryOnboardingPath, usesAutomations } from "../primary-navigation";
+import { useSignalSetupState } from "../signal/setup-state";
+import { SettingsGroup, SettingsPage, SettingsRow } from "../signal/shared";
+import "../signal/signal.css";
+import "./workspace-settings.css";
+import { handoffLabel, handoffTargets, type HandoffTarget } from "@responder/core/ide-handoff";
+import { codingAgentMarks } from "../coding-agent-marks";
 import {
+  extensionTeamPlanDescription,
   teamPlanDescription,
   teamPlanRequiredCode,
   teammatePlan,
+  type ExtensionTeamPlan,
   type TeamPlan,
+  type WorkspaceSeats,
 } from "./workspace-settings-presentation";
 
 type WorkspaceRole = "admin" | "member";
-
-const workspaceRoleOptions: Array<SelectOption<WorkspaceRole>> = [
-  { label: "Member", value: "member" },
-  { label: "Admin", value: "admin" },
-];
 
 interface WorkspaceMember {
   id: string;
@@ -73,17 +76,25 @@ function invitationUrl(invitationId: string): string {
 
 interface WorkspaceBilling {
   automations: { plans: TeamPlan[] } | null;
-  invitationsNeedTeamPlan?: boolean;
+}
+
+async function fetchWorkspaceSeats(): Promise<WorkspaceSeats | null> {
+  const response = await fetch("/api/billing/seats");
+  return response.ok ? ((await response.json()) as WorkspaceSeats) : null;
 }
 
 export function WorkspaceSettingsPage() {
-  useDocumentTitle("Workspace settings");
-  const signal = useOrganizationCapabilities().includes("signal");
+  useDocumentTitle("Settings");
+  const capabilities = useOrganizationCapabilities();
+  const signal = capabilities.includes("signal");
+  const telemetry = capabilities.includes("telemetry");
+  // Agents and the pull requests they open.
+  const automations = usesAutomations(capabilities);
   const session = authClient.useSession();
   const organization = authClient.useActiveOrganization();
   const activeMember = authClient.useActiveMember();
   const organizationId = session.data?.session.activeOrganizationId;
-  const isAdmin = activeMember.data?.role.split(",").includes("admin") ?? false;
+  const isAdmin = activeMember.data?.role.split(",").some((role) => ["owner", "admin"].includes(role.trim())) ?? false;
   const members = (organization.data?.members ?? []) as WorkspaceMember[];
   const invitations = (
     (organization.data?.invitations ?? []) as WorkspaceInvitation[]
@@ -94,27 +105,36 @@ export function WorkspaceSettingsPage() {
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false);
   const [latestInvitation, setLatestInvitation] = useState<string | null>(null);
   const [needsTeamPlan, setNeedsTeamPlan] = useState(false);
   const [teamPlan, setTeamPlan] = useState<TeamPlan | null>(null);
+  const [extensionTeamPlan, setExtensionTeamPlan] = useState<ExtensionTeamPlan | null>(null);
+
+  function showSeats(seats: WorkspaceSeats) {
+    setNeedsTeamPlan(seats.needsTeamPlan);
+    setExtensionTeamPlan(seats.extensionOffer);
+  }
 
   useEffect(() => {
-    if (signal || !isAdmin || !organizationId) return;
+    if (!isAdmin || !organizationId) return;
     let active = true;
-    // Without the billing summary the form stays, and a refused invitation
-    // still offers Team.
-    void fetch("/api/billing")
-      .then(async (response) =>
-        response.ok ? ((await response.json()) as WorkspaceBilling) : null)
-      .then((billing) => {
-        if (!active || !billing) return;
-        setNeedsTeamPlan(billing.invitationsNeedTeamPlan === true);
-        setTeamPlan(teammatePlan(billing));
-      })
+    // Without an answer the form stays, and a refused invitation still
+    // offers Team.
+    void fetchWorkspaceSeats()
+      .then((seats) => { if (active && seats) showSeats(seats); })
       .catch(() => undefined);
-    return () => {
-      active = false;
-    };
+    // Signal workspaces have no automation plans to offer.
+    if (!signal) {
+      void fetch("/api/billing")
+        .then(async (response) =>
+          response.ok ? ((await response.json()) as WorkspaceBilling) : null)
+        .then((billing) => {
+          if (active && billing) setTeamPlan(teammatePlan(billing));
+        })
+        .catch(() => undefined);
+    }
+    return () => { active = false; };
   }, [signal, isAdmin, organizationId]);
 
   async function invite(event: FormEvent<HTMLFormElement>) {
@@ -147,6 +167,12 @@ export function WorkspaceSettingsPage() {
       );
       if (result.error?.code === teamPlanRequiredCode) {
         setNeedsTeamPlan(true);
+        // Reads which plan to offer.
+        void fetchWorkspaceSeats()
+          .then((seats) => {
+            if (seats?.needsTeamPlan) setExtensionTeamPlan(seats.extensionOffer);
+          })
+          .catch(() => undefined);
         return;
       }
       setError(result.error?.message ?? "Could not create the invitation");
@@ -167,6 +193,7 @@ export function WorkspaceSettingsPage() {
       `Invitation created for ${result.data.email}. Copy the link if they don't receive the email.`,
     );
     form.reset();
+    setInviteOpen(false);
     setInvitationRole("member");
     await organization.refetch();
   }
@@ -298,207 +325,479 @@ export function WorkspaceSettingsPage() {
     await organization.refetch();
   }
 
+  const name = organization.data?.name ?? "Workspace";
+  const count = `${members.length} ${members.length === 1 ? "member" : "members"}`;
   return (
-    <AppShell active="settings" density="settings" redesigned>
-      <SettingsHeading active="workspace" />
+    <SettingsShell active="workspace">
+      <div className="signal generalSettings">
+        <SettingsPage description={organization.isPending ? name : `${name} · ${count}`} title="General">
+          {error ? <p className="signalError" role="alert">{error}</p> : null}
+          {notice ? <p className="generalSettings__notice" role="status">{notice}</p> : null}
+          <ProductsSection isAdmin={isAdmin} organizationId={organizationId} signal={signal} telemetry={telemetry} />
 
-      <section className="workspaceSettings">
-        <div className="workspaceSettings__intro">
-          <span className="workspaceSettings__mark">
-            {organization.data?.name.slice(0, 1).toUpperCase() ?? "W"}
-          </span>
-          <div>
-            <h2>{organization.data?.name ?? "Workspace"}</h2>
-            <p>
-              {members.length} {members.length === 1 ? "member" : "members"} ·{" "}
-              {organization.data?.slug}
-            </p>
-          </div>
-        </div>
-
-        {error ? <p className="settingsNotice settingsNotice--error">{error}</p> : null}
-        {notice ? (
-          <p className="settingsNotice settingsNotice--success">{notice}</p>
-        ) : null}
-
-        {isAdmin && needsTeamPlan ? (
-          <section aria-labelledby="team-plan-offer" className="inviteForm teamPlanOffer">
-            <div>
-              <h3 id="team-plan-offer">Invite teammates on the Team plan</h3>
-              <p>{teamPlanDescription(teamPlan)}</p>
-            </div>
-            <div className="inviteForm__controls">
-              <Link className="button button--primary" to="/settings/billing#plans">
-                {teamPlan ? `Upgrade to ${teamPlan.name}` : "See plans"}
-              </Link>
-            </div>
-          </section>
-        ) : isAdmin ? (
-          <form className="inviteForm" onSubmit={invite}>
-            <div>
-              <h3>Invite a teammate</h3>
-              <p>Email an invitation, with a secure link you can also copy.</p>
-            </div>
-            <div className="inviteForm__controls">
-              <input
-                aria-label="Email address"
-                name="email"
-                placeholder="teammate@company.com"
-                required
-                type="email"
-              />
-              <SelectField
-                className="settingsRoleSelect settingsRoleSelect--invite"
-                label="Invitation role"
-                name="role"
-                onChange={setInvitationRole}
-                options={workspaceRoleOptions}
-                value={invitationRole}
-              />
-              <button
-                className="button button--primary"
-                disabled={isInviting}
-                type="submit"
-              >
-                {isInviting ? "Inviting…" : "Invite"}
-              </button>
-            </div>
-            {latestInvitation ? (
-              <div className="invitationLink">
-                <input
-                  aria-label="New invitation link"
-                  readOnly
-                  value={latestInvitation}
-                />
-                <button
-                  className="button button--secondary"
-                  onClick={() => void copyInvitation(latestInvitation)}
-                  type="button"
-                >
-                  Copy link
-                </button>
-              </div>
-            ) : null}
-          </form>
-        ) : (
-          <p className="memberAccessNote">
-            You are a member of this workspace. Admins can invite people and
-            manage roles.
-          </p>
-        )}
-
-        <div className="memberSection">
-          <div className="memberSection__heading">
-            <h3>Members</h3>
-            <span>{members.length}</span>
-          </div>
-          {organization.isPending ? (
-            <MemberListSkeleton />
-          ) : (
-            <div className="memberList">
+          <SettingsGroup title="Members">
+            <div className="signalSettingsCard signalSettingsCard--rows">
+              {organization.isPending ? <p className="signalLoading" role="status">Loading…</p> : null}
               {members.map((member) => {
                 const isCurrentUser = member.userId === session.data?.user.id;
+                const memberName = member.user.name || member.user.email;
+                const role: WorkspaceRole = member.role.includes("admin") ? "admin" : "member";
                 return (
-                  <div className="memberRow" key={member.id}>
-                    <span className="memberAvatar">
-                      {member.user.image ? (
-                        <img alt="" src={member.user.image} />
-                      ) : (
-                        initials(member.user.name || member.user.email)
-                      )}
+                  <div className="generalMember" key={member.id}>
+                    <span aria-hidden="true" className="generalMember__mark">
+                      {member.user.image ? <img alt="" src={member.user.image} /> : initials(memberName)}
                     </span>
-                    <span className="memberIdentity">
-                      <strong>
-                        {member.user.name}
-                        {isCurrentUser ? <small>You</small> : null}
-                      </strong>
+                    <span className="generalMember__identity">
+                      <strong>{memberName}{isCurrentUser ? " · You" : ""}</strong>
                       <span>{member.user.email}</span>
                     </span>
-                    {isAdmin ? (
-                      <SelectField
-                        className="settingsRoleSelect settingsRoleSelect--member"
-                        disabled={updatingId === member.id}
-                        label={`Role for ${member.user.name || member.user.email}`}
-                        onChange={(role) => void updateRole(member.id, role)}
-                        options={workspaceRoleOptions}
-                        value={member.role.includes("admin") ? "admin" : "member"}
-                      />
-                    ) : (
-                      <span className="roleLabel">
-                        {member.role.includes("admin") ? "Admin" : "Member"}
-                      </span>
-                    )}
                     {isAdmin && !isCurrentUser ? (
                       <button
-                        className="memberAction"
+                        className="signalLinkButton"
                         disabled={updatingId === member.id}
                         onClick={() => void removeMember(member)}
                         type="button"
                       >
                         Remove
                       </button>
-                    ) : (
-                      <span className="memberActionPlaceholder" />
-                    )}
+                    ) : null}
+                    {isAdmin && members.length > 1 ? (
+                      <select
+                        aria-label={`Role for ${memberName}`}
+                        className="generalMember__role"
+                        disabled={updatingId === member.id}
+                        onChange={(event) => void updateRole(member.id, event.target.value as WorkspaceRole)}
+                        value={role}
+                      >
+                        <option value="admin">Admin</option>
+                        <option value="member">Member</option>
+                      </select>
+                    ) : <span className="generalMember__roleText">{role === "admin" ? "Admin" : "Member"}</span>}
                   </div>
                 );
               })}
-            </div>
-          )}
-        </div>
-
-        {isAdmin && invitations.length > 0 ? (
-          <div className="memberSection">
-            <div className="memberSection__heading">
-              <h3>Pending invitations</h3>
-              <span>{invitations.length}</span>
-            </div>
-            <div className="memberList">
-              {invitations.map((invitation) => (
-                <div className="memberRow invitationRow" key={invitation.id}>
-                  <span className="memberAvatar memberAvatar--pending"><EnvelopeIcon size={16} aria-hidden="true" /></span>
-                  <span className="memberIdentity">
+              {isAdmin ? invitations.map((invitation) => (
+                <div className="generalMember" key={invitation.id}>
+                  <span aria-hidden="true" className="generalMember__mark"><EnvelopeIcon size={14} /></span>
+                  <span className="generalMember__identity">
                     <strong>{invitation.email}</strong>
                     <span>
-                      Expires{" "}
-                      {new Intl.DateTimeFormat(undefined, {
-                        dateStyle: "medium",
-                      }).format(new Date(invitation.expiresAt))}
+                      Invited as {invitation.role === "admin" ? "an admin" : "a member"} · expires{" "}
+                      {new Date(invitation.expiresAt).toLocaleDateString("en-US", { day: "numeric", month: "long" })}
                     </span>
                   </span>
-                  <span className="roleLabel">
-                    {invitation.role === "admin" ? "Admin" : "Member"}
-                  </span>
-                  <span className="invitationActions">
-                    <button
-                      className="memberAction"
-                      onClick={() => void copyInvitation(invitation.id)}
-                      type="button"
-                    >
-                      Copy link
-                    </button>
-                    <button
-                      className="memberAction memberAction--danger"
+                  <span className="signalRowActions">
+                    <Button aria-label={`Copy the invitation link for ${invitation.email}`} onClick={() => void copyInvitation(invitation.id)}>Copy link</Button>
+                    <Button
+                      aria-label={`Cancel the invitation for ${invitation.email}`}
                       disabled={updatingId === invitation.id}
                       onClick={() => void cancelInvitation(invitation.id)}
-                      type="button"
                     >
                       Cancel
-                    </button>
+                    </Button>
                   </span>
                 </div>
-              ))}
+              )) : null}
+              {!isAdmin ? null : needsTeamPlan ? (
+                <SettingsRow
+                  description={extensionTeamPlan ? extensionTeamPlanDescription(extensionTeamPlan) : teamPlanDescription(teamPlan)}
+                  label="Invite teammates"
+                >
+                  <Link className="dsButton dsButton--secondary" to={extensionTeamPlan ? "/settings/billing" : "/settings/billing#plans"}>
+                    See plans in Billing
+                  </Link>
+                </SettingsRow>
+              ) : (
+                <SettingsRow
+                  description="Email an invitation, with a secure link you can also copy."
+                  label="Invite a teammate"
+                  stacked={inviteOpen}
+                >
+                  {inviteOpen ? (
+                    <form className="generalInvite" onSubmit={invite}>
+                      <input aria-label="Email address" autoFocus name="email" placeholder="teammate@company.com" required type="email" />
+                      <select
+                        aria-label="Invitation role"
+                        name="role"
+                        onChange={(event) => setInvitationRole(event.target.value as WorkspaceRole)}
+                        value={invitationRole}
+                      >
+                        <option value="member">Member</option>
+                        <option value="admin">Admin</option>
+                      </select>
+                      <Button disabled={isInviting} onClick={() => setInviteOpen(false)}>Cancel</Button>
+                      <Button disabled={isInviting} type="submit" variant="primary">{isInviting ? "Inviting…" : "Send invitation"}</Button>
+                    </form>
+                  ) : <Button onClick={() => { setLatestInvitation(null); setInviteOpen(true); }}>Invite</Button>}
+                </SettingsRow>
+              )}
+              {latestInvitation ? (
+                <div className="generalInvite generalInvite--link">
+                  <input aria-label="New invitation link" readOnly value={latestInvitation} />
+                  <Button onClick={() => void copyInvitation(latestInvitation)}>Copy link</Button>
+                </div>
+              ) : null}
             </div>
-          </div>
-        ) : null}
+            {!isAdmin && !organization.isPending ? (
+              <p className="signalNote">Admins can invite people and manage roles.</p>
+            ) : null}
+          </SettingsGroup>
 
-        {!signal && <>
+          {telemetry ? <EmailNotificationsSection /> : null}
+          {telemetry || automations ? <HandoffButtonsSection /> : null}
+        </SettingsPage>
+      </div>
+
+      {automations ? (
+        <section className="workspaceSettings">
           <PullRequestAuthorSection currentUserId={session.data?.user.id} />
+          <PullRequestApprovalSection />
           <SandboxImageSection />
           <SandboxNetworkSection />
-        </>}
-      </section>
-    </AppShell>
+        </section>
+      ) : null}
+    </SettingsShell>
+  );
+}
+
+const productDetails: Record<WorkspaceProduct, { name: string; off: string; on: string }> = {
+  signal: {
+    name: "Signal",
+    off: "Scans your logs and finds bugs other tools miss. 5 free findings, then from $100 per month.",
+    on: "Scans your logs and finds bugs other tools miss.",
+  },
+  telemetry: {
+    name: "Telemetry",
+    off: "Store your logs, metrics, and traces in Superlog. 7 days free, then $0.04 per GB.",
+    on: "Stores your logs, metrics, and traces in Superlog.",
+  },
+};
+
+// The workspace's products, those it uses first, and how to turn the other
+// one on.
+function ProductsSection({ isAdmin, organizationId, signal, telemetry }: {
+  isAdmin: boolean;
+  organizationId: string | null | undefined;
+  signal: boolean;
+  telemetry: boolean;
+}) {
+  const navigate = useNavigate();
+  const { offered, refresh } = useWorkspaceProducts();
+  const signalSetup = useSignalSetupState(organizationId, signal);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (offered.length === 0) return null;
+
+  const isOn = (product: WorkspaceProduct) => product === "signal" ? signal : telemetry;
+  async function setUp(product: WorkspaceProduct) {
+    if (product === "telemetry") {
+      navigate(telemetryOnboardingPath);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await chooseProduct("signal");
+      await refresh();
+      navigate("/signal/setup");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not turn on Signal.");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <SettingsGroup title="Products">
+      {error ? <p className="signalError" role="alert">{error}</p> : null}
+      <div className="signalSettingsCard signalSettingsCard--rows">
+        {[...offered].sort((a, b) => Number(isOn(b)) - Number(isOn(a))).map((product) => {
+          const { name, off, on } = productDetails[product];
+          return (
+            <SettingsRow description={isOn(product) ? on : off} key={product} label={name}>
+              {product === "signal" && signal && signalSetup === "incomplete" ? (
+                <Link className="dsButton dsButton--secondary" to="/signal/setup">Continue setup</Link>
+              ) : isOn(product) ? (
+                <span className="generalProduct__state"><i />On</span>
+              ) : isAdmin ? (
+                <Button disabled={busy} onClick={() => void setUp(product)}>{busy && product === "signal" ? "Setting up…" : `Set up ${name}`}</Button>
+              ) : <span className="generalMember__roleText">Off</span>}
+            </SettingsRow>
+          );
+        })}
+      </div>
+    </SettingsGroup>
+  );
+}
+
+const handoffTargetDetails: Record<HandoffTarget, { description: string; logo: string | null; name: string }> = {
+  conductor: codingAgentMarks.conductor,
+  claude: codingAgentMarks.claude,
+  codex: codingAgentMarks.codex,
+  t3: codingAgentMarks.t3,
+  capy: codingAgentMarks.capy,
+  prompt: { description: "Shows the prompt in a code block only you can see.", logo: null, name: "Copy prompt" },
+};
+
+// Chooses the buttons under alerts, synthetic checks, error notifications and
+// automation results in Slack that hand the context to a coding agent. Each
+// one prefills a prompt; nothing runs until the person sends it.
+function HandoffButtonsSection() {
+  const [state, setState] = useState<{ canEdit: boolean; targets: HandoffTarget[] } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/handoff-settings")
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not load the Slack buttons");
+        return (await response.json()) as { canEdit: boolean; targets: HandoffTarget[] };
+      })
+      .then((next) => { if (active) setState(next); })
+      .catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : "Could not load the Slack buttons"); });
+    return () => { active = false; };
+  }, []);
+
+  async function toggle(target: HandoffTarget) {
+    if (!state) return;
+    const previous = state;
+    const enabled = !state.targets.includes(target);
+    const targets = handoffTargets.filter((value) => value === target ? enabled : state.targets.includes(value));
+    setState({ ...state, targets });
+    setError(null);
+    setSaving(true);
+    try {
+      const response = await fetch("/api/handoff-settings", {
+        body: JSON.stringify({ targets }),
+        headers: { "content-type": "application/json" },
+        method: "PUT",
+      });
+      const body = (await response.json().catch(() => null)) as { error?: string; targets?: HandoffTarget[] } | null;
+      if (!response.ok || !body?.targets) throw new Error(body?.error ?? "Could not save the Slack buttons");
+      setState({ canEdit: true, targets: body.targets });
+    } catch (cause) {
+      setState(previous);
+      setError(cause instanceof Error ? cause.message : "Could not save the Slack buttons");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <SettingsGroup title="Slack buttons">
+      <p className="signalSettingsGroup__description">
+        Buttons under alerts, error notifications, and synthetic checks. Each opens the app with a prompt that links back
+        to Superlog. Nothing runs until you send it.
+        {state && !state.canEdit ? " Admins can change these." : null}
+      </p>
+      {error ? <p className="signalError" role="alert">{error}</p> : null}
+      {state ? (
+        <div className="signalSettingsCard signalSettingsCard--rows">
+          {handoffTargets.map((target) => {
+            const details = handoffTargetDetails[target];
+            const checked = state.targets.includes(target);
+            return (
+              <div className="generalMember" key={target}>
+                <span className="generalMember__mark">
+                  {details.logo ? <img alt="" className="generalMember__logo" src={details.logo} /> : <CopyIcon aria-hidden="true" size={14} />}
+                </span>
+                <span className="generalMember__identity">
+                  <strong>{details.name}</strong>
+                  <span>{details.description}</span>
+                </span>
+                <Switch
+                  aria-label={handoffLabel(target, "fix")}
+                  checked={checked}
+                  className="signalSwitch"
+                  disabled={!state.canEdit || saving}
+                  label={checked ? "On" : "Off"}
+                  onCheckedChange={() => void toggle(target)}
+                />
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+    </SettingsGroup>
+  );
+}
+
+type EmailNotificationState = { alerts: boolean; canEdit: boolean; errorIssues: boolean; receive: boolean };
+type EmailNotificationSwitch = "alerts" | "errorIssues" | "receive";
+
+const emailNotificationRows: Array<{ description: string; key: EmailNotificationSwitch; label: string }> = [
+  {
+    description: "When an alert or synthetic check starts firing or failing, and when it recovers.",
+    key: "alerts",
+    label: "Alerts and checks",
+  },
+  {
+    description: "When an error issue is new, or was resolved and happens again.",
+    key: "errorIssues",
+    label: "Error issues",
+  },
+  {
+    description: "Your own copy. Turning it off doesn't change what other members get.",
+    key: "receive",
+    label: "Email me",
+  },
+];
+
+// Emails to every workspace member about alerts, synthetic checks and error
+// issues. Administrators turn each kind on for everyone; each member can
+// stop their own copy.
+function EmailNotificationsSection() {
+  const [state, setState] = useState<EmailNotificationState | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/email-notifications")
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not load notification emails");
+        return (await response.json()) as EmailNotificationState;
+      })
+      .then((next) => { if (active) setState(next); })
+      .catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : "Could not load notification emails"); });
+    return () => { active = false; };
+  }, []);
+
+  async function toggle(key: EmailNotificationSwitch) {
+    if (!state) return;
+    const previous = state;
+    const value = !state[key];
+    setState({ ...state, [key]: value });
+    setError(null);
+    setSaving(true);
+    try {
+      const response = await fetch("/api/email-notifications", {
+        body: JSON.stringify({ [key]: value }),
+        headers: { "content-type": "application/json" },
+        method: "PUT",
+      });
+      const body = (await response.json().catch(() => null)) as (EmailNotificationState & { error?: string }) | null;
+      if (!response.ok || typeof body?.alerts !== "boolean") throw new Error(body?.error ?? "Could not save notification emails");
+      setState(body);
+    } catch (cause) {
+      setState(previous);
+      setError(cause instanceof Error ? cause.message : "Could not save notification emails");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <SettingsGroup title="Notification emails">
+      {error ? <p className="signalError" role="alert">{error}</p> : null}
+      {state ? (
+        <div className="signalSettingsCard signalSettingsCard--rows">
+          {emailNotificationRows.map((row) => (
+            <SettingsRow description={row.description} key={row.key} label={row.label}>
+              <Switch
+                aria-label={row.label}
+                checked={state[row.key]}
+                className="signalSwitch"
+                disabled={saving || (row.key !== "receive" && !state.canEdit)}
+                label={state[row.key] ? "On" : "Off"}
+                onCheckedChange={() => void toggle(row.key)}
+              />
+            </SettingsRow>
+          ))}
+        </div>
+      ) : null}
+      <p className="signalNote">
+        Every member gets these, at most 30 an hour for the workspace. Recoveries don&apos;t count.
+        {state && !state.canEdit ? " Admins can change which emails are sent." : null}
+      </p>
+    </SettingsGroup>
+  );
+}
+
+// Whether pull requests from runs that an alert, a webhook request, or a
+// channel message started wait for a workspace member to approve them.
+function PullRequestApprovalSection() {
+  const [state, setState] = useState<{ canEdit: boolean; requireApproval: boolean } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/pull-request-approval")
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not load the pull request approval setting");
+        return (await response.json()) as { canEdit: boolean; requireApproval: boolean };
+      })
+      .then((next) => { if (active) setState(next); })
+      .catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : "Could not load the pull request approval setting"); });
+    return () => { active = false; };
+  }, []);
+
+  async function toggle() {
+    if (!state) return;
+    const previous = state;
+    const requireApproval = !state.requireApproval;
+    setState({ ...state, requireApproval });
+    setError(null);
+    setSaving(true);
+    try {
+      const response = await fetch("/api/pull-request-approval", {
+        body: JSON.stringify({ requireApproval }),
+        headers: { "content-type": "application/json" },
+        method: "PUT",
+      });
+      const body = (await response.json().catch(() => null)) as { error?: string; requireApproval?: boolean } | null;
+      if (!response.ok || typeof body?.requireApproval !== "boolean") {
+        throw new Error(body?.error ?? "Could not save the pull request approval setting");
+      }
+      setState({ canEdit: true, requireApproval: body.requireApproval });
+    } catch (cause) {
+      setState(previous);
+      setError(cause instanceof Error ? cause.message : "Could not save the pull request approval setting");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="memberSection pullRequestApproval">
+      <div className="memberSection__heading">
+        <h3>Pull request approval</h3>
+        <p>
+          Alerts, webhook requests and channel messages can carry text from
+          anyone who can send them.
+          {state && !state.canEdit ? " Admins can change this." : null}
+        </p>
+      </div>
+      {error ? <p className="settingsNotice settingsNotice--error">{error}</p> : null}
+      {state ? (
+        <div className="memberList">
+          <div className="memberRow">
+            <span className="memberIdentity">
+              <strong>Ask before opening pull requests from outside events</strong>
+              <span>
+                Covers runs started by alerts, error issues, webhooks,
+                schedules, channel messages and GitHub events. The agent posts
+                its fix with a button, or waits for a message on the run page,
+                and opens the pull request once a workspace member answers.
+                Runs a member starts are not affected.
+              </span>
+            </span>
+            <button
+              aria-checked={state.requireApproval}
+              aria-label="Ask before opening pull requests from outside events"
+              className="dsSwitch handoffRow__switch"
+              disabled={!state.canEdit || saving}
+              onClick={() => void toggle()}
+              role="switch"
+              type="button"
+            >
+              <span aria-hidden="true" className="dsSwitch__track"><span /></span>
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -628,6 +927,7 @@ function PullRequestAuthorSection({ currentUserId }: { currentUserId: string | u
 type SandboxImageBuildState = "building" | "failed" | "none" | "queued" | "ready";
 
 interface SandboxImageSettingsValue {
+  installDependencies: boolean;
   packages: string[];
   setupScript: string;
   startCommand: string;
@@ -693,14 +993,15 @@ async function fetchSandboxImageState(): Promise<SandboxImageState> {
 }
 
 // Adds system packages and a setup script to the workspace's sandboxes, built
-// once into an image, plus a command for every sandbox start and the
-// sandbox size.
+// once into an image, plus a command for every sandbox start, whether to
+// install repository dependencies after checkout, and the sandbox size.
 function SandboxImageSection() {
   const [state, setState] = useState<SandboxImageState | null>(null);
   const [packages, setPackages] = useState("");
   const [setupScript, setSetupScript] = useState("");
   const [startCommand, setStartCommand] = useState("");
   const [vcpus, setVcpus] = useState("2");
+  const [installDependencies, setInstallDependencies] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -710,6 +1011,7 @@ function SandboxImageSection() {
     setSetupScript(next.settings.setupScript);
     setStartCommand(next.settings.startCommand);
     setVcpus(String(next.settings.vcpus));
+    setInstallDependencies(next.settings.installDependencies);
   }
 
   useEffect(() => {
@@ -764,6 +1066,7 @@ function SandboxImageSection() {
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void send("/api/sandbox-settings", "PUT", {
+      installDependencies,
       packages: packageList(packages),
       setupScript,
       startCommand,
@@ -776,7 +1079,8 @@ function SandboxImageSection() {
     packageList(packages).join("\n") !== state.settings.packages.join("\n") ||
     setupScript.trim() !== state.settings.setupScript ||
     startCommand.trim() !== state.settings.startCommand ||
-    Number(vcpus) !== state.settings.vcpus
+    Number(vcpus) !== state.settings.vcpus ||
+    installDependencies !== state.settings.installDependencies
   );
   const status = state ? sandboxImageStatus(state.image) : null;
   const vcpuOptions: Array<SelectOption<string>> = (state?.vcpuOptions ?? [2]).map((count) => ({
@@ -839,6 +1143,13 @@ function SandboxImageSection() {
             rows={3}
             spellCheck={false}
             value={startCommand}
+          />
+          <Switch
+            checked={installDependencies}
+            description="After checkout, installs each repository's dependencies from its lockfiles, such as with npm ci or uv sync, so agents can run tests. A failed install does not stop the run."
+            disabled={!canEdit || saving}
+            label="Install repository dependencies"
+            onCheckedChange={setInstallDependencies}
           />
           <SelectField
             disabled={!canEdit || saving}

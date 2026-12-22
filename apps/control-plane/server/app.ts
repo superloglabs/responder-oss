@@ -1,4 +1,8 @@
 import { ideHandoffRoutes } from "./ide-handoff.js";
+import { createHandoffSettingsRoutes } from "./handoff-settings-routes.js";
+import { createPullRequestApprovalRoutes } from "./pull-request-approval-routes.js";
+import { createEmailNotificationRoutes } from "./email-notification-routes.js";
+import { createExtensionSlackRoutes } from "./extension-slack-routes.js";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import * as Sentry from "@sentry/hono/node";
@@ -34,6 +38,7 @@ import { agentRoutes } from "./agents/routes.js";
 import {
   authHandlerErrorMessage,
   canImpersonateSupportUser,
+  configuredAuthTrustedOrigins,
   configuredSuperuserEmails,
   getAuth,
   platformRoleForIdentity,
@@ -44,6 +49,10 @@ import {
   shouldRedirectLegacyAccount,
 } from "../../../packages/core/src/db/legacy-account-redirect.js";
 import { billingRoutes } from "./billing/routes.js";
+import { createMcpSignupRoutes } from "./mcp-signup-routes.js";
+import { createAgentSetupRoutes } from "./agent-setup-routes.js";
+import { createFreebuffInstantSetupRoutes } from "./freebuff-instant-setup-routes.js";
+import { createSignInRoutes } from "./sign-in-routes.js";
 import { consentBasePath, handleConsentRequest } from "./consent.js";
 import { smsConsentRoutes } from "./sms-consent.js";
 import { integrationRoutes } from "./integrations/routes.js";
@@ -56,6 +65,10 @@ import { createSandboxImageRoutes } from "./agents/sandbox-image-routes.js";
 import { createErrorIssueRoutes } from "./telemetry/error-issue-routes.js";
 import { createDashboardRoutes } from "./telemetry/dashboard-routes.js";
 import { createIngestKeyRoutes } from "./telemetry/ingest-key-routes.js";
+import { createLogMaskingRoutes } from "./telemetry/log-masking-routes.js";
+import { createArchiveRoutes } from "./telemetry/archive-routes.js";
+import { createProductRoutes } from "./product-routes.js";
+import { createHomeRoutes } from "./telemetry/home-routes.js";
 import { createIngestRoutes } from "./telemetry/ingest-routes.js";
 import { createSourceRoutes } from "./telemetry/source-routes.js";
 import { createTelemetryRoutes } from "./telemetry/routes.js";
@@ -81,7 +94,10 @@ import { automationModelBrokerRoutes } from "./automations/model-broker.js";
 import { automationRoutes } from "./automations/routes.js";
 import { sharedAutomationTemplateRoutes } from "./automations/shared-templates.js";
 import { createAutomationContextBrokerRoutes } from "./automations/context-broker.js";
-import { listEnabledOrganizationCapabilities } from "../../../packages/core/src/db/organization-capabilities.js";
+import {
+  listEnabledOrganizationCapabilities,
+  offeredWorkspaceProducts,
+} from "../../../packages/core/src/db/organization-capabilities.js";
 import { apiKeyRoutes } from "./management/api-key-routes.js";
 import { terraformRoutes } from "./terraform/routes.js";
 import { skillRoutes } from "./skills/routes.js";
@@ -91,6 +107,8 @@ import { managementApiRoutes } from "./management/routes.js";
 import { sourceMapRoutes } from "./source-maps/routes.js";
 import { oauthMetadataRoutes } from "./oauth-metadata-routes.js";
 import { requestMetrics } from "./request-metrics.js";
+import { rejectDotSegments } from "./request-target.js";
+import { cookieWriteOriginGuard } from "./cookie-write-origin.js";
 
 const sessionCookiePattern =
   /(?:^|[;,]\s*)(?:__Secure-)?(?:better-auth|responder-auth)\.session_token=/;
@@ -103,6 +121,8 @@ export const MAX_WEBHOOK_REQUEST_BODY_BYTES = 25 * 1024 * 1024;
 export const MAX_SKILL_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
 // OTLP batches from applications, which may be uncompressed JSON.
 export const MAX_TELEMETRY_INGEST_BODY_BYTES = 8 * 1024 * 1024;
+// Shield SDK event batches: up to 500 captured requests, at most 5 MiB.
+export const MAX_SHIELD_EVENTS_BODY_BYTES = 5 * 1024 * 1024;
 // Source maps of large bundles run to tens of megabytes.
 export const MAX_SOURCE_MAP_BODY_BYTES = 64 * 1024 * 1024;
 
@@ -321,12 +341,18 @@ const githubWebhookBodyLimit = requestBodyLimit(
 const skillBodyLimit = requestBodyLimit(MAX_SKILL_REQUEST_BODY_BYTES);
 const telemetryIngestBodyLimit = requestBodyLimit(MAX_TELEMETRY_INGEST_BODY_BYTES);
 const sourceMapBodyLimit = requestBodyLimit(MAX_SOURCE_MAP_BODY_BYTES);
+const shieldEventsBodyLimit = requestBodyLimit(MAX_SHIELD_EVENTS_BODY_BYTES);
 const githubWebhookPaths = new Set([
   "/api/webhooks/github",
   "/api/webhooks/github/",
 ]);
+const shieldEventsPaths = new Set([
+  "/api/shield/v2/events",
+  "/api/shield/v2/events/",
+]);
 // Sentry names each middleware span after its function, so middleware here
 // and in mounted routers are named functions rather than arrows.
+instrumentedApp.use("*", rejectDotSegments());
 instrumentedApp.use("*", function bodyLimitByPath(context, next) {
   return githubWebhookPaths.has(context.req.path)
     ? githubWebhookBodyLimit(context, next)
@@ -336,7 +362,9 @@ instrumentedApp.use("*", function bodyLimitByPath(context, next) {
         ? telemetryIngestBodyLimit(context, next)
         : context.req.path.startsWith("/api/v1/source-maps/")
           ? sourceMapBodyLimit(context, next)
-          : apiBodyLimit(context, next);
+          : shieldEventsPaths.has(context.req.path)
+            ? shieldEventsBodyLimit(context, next)
+            : apiBodyLimit(context, next);
 });
 if (Sentry.isInitialized()) {
   const sentryMiddleware = Sentry.sentry(instrumentedApp);
@@ -349,6 +377,9 @@ if (Sentry.isInitialized()) {
   });
 }
 instrumentedApp.use("/api/*", requestMetrics());
+// Writes that carry a session cookie must come from a trusted origin. See
+// cookie-write-origin.ts.
+instrumentedApp.use("*", cookieWriteOriginGuard(configuredAuthTrustedOrigins()));
 // After the body limits and monitoring, before the webhook and OAuth callback
 // handlers.
 instrumentedApp.use("/api/webhooks/*", legacyWebhookForwarder());
@@ -367,6 +398,8 @@ export const app = instrumentedApp
       status: "ok",
     }),
   )
+  // A private extension posts to one of a workspace's Slack channels.
+  .route("/api/internal/extensions", createExtensionSlackRoutes())
   // Another cell asks whether this cell holds a webhook's tenant.
   .post("/api/internal/cells/webhook-tenant", async (context) => {
     if (
@@ -565,6 +598,8 @@ export const app = instrumentedApp
       return context.json({ error: "Could not load users" }, 500);
     }
   })
+  // Email-first sign-in's lookup and sign-up links, ahead of Better Auth.
+  .route("/api/auth", createSignInRoutes({ origins: configuredAuthTrustedOrigins() }))
   .on(["GET", "POST"], "/api/auth/*", (context) =>
     handleAuthRequest(context.req.raw),
   )
@@ -584,9 +619,12 @@ export const app = instrumentedApp
         tenant.organizationId,
       ),
       organizationId: tenant.organizationId,
+      // The products an owner or admin can turn on for the workspace.
+      products: Object.keys(offeredWorkspaceProducts() ?? {}),
       user: tenant.user,
     });
   })
+  .route("/api/workspace", createProductRoutes())
   .route("/.well-known", oauthMetadataRoutes)
   .route("/api/v1/source-maps", sourceMapRoutes)
   .route("/api/v1", managementApiRoutes)
@@ -600,20 +638,29 @@ export const app = instrumentedApp
   .route("/api/skills", skillRoutes)
   .route("/api/memories", memoryRoutes)
   .route("/api/billing", billingRoutes)
+  .route("/api/mcp-signup", createMcpSignupRoutes())
+  .route("/api/agent-setup", createAgentSetupRoutes())
+  .route("/api/freebuff/instant-setup", createFreebuffInstantSetupRoutes())
   .route("/api/issues", issueRoutes)
   .route("/api/scans", scanRoutes)
   .route("/api/suggestions", suggestionRoutes)
   .route("/api/ingest", createIngestRoutes())
   .route("/api/telemetry/ingest-keys", createIngestKeyRoutes())
+  .route("/api/telemetry/log-masking", createLogMaskingRoutes())
+  .route("/api/telemetry/archive", createArchiveRoutes())
   .route("/api/telemetry/sources", createSourceRoutes())
   .route("/api/telemetry/alerts", createAlertRoutes())
   .route("/api/synthetic-checks", createSyntheticRoutes())
   .route("/api/terraform", terraformRoutes)
   .route("/api/error-notifications", createErrorNotificationRoutes())
+  .route("/api/email-notifications", createEmailNotificationRoutes())
+  .route("/api/handoff-settings", createHandoffSettingsRoutes())
+  .route("/api/pull-request-approval", createPullRequestApprovalRoutes())
   .route("/api/sandbox-network", createSandboxNetworkRoutes())
   .route("/api/sandbox-settings", createSandboxImageRoutes())
   .route("/api/error-issues", createErrorIssueRoutes())
   .route("/api/telemetry/dashboards", createDashboardRoutes())
+  .route("/api/telemetry", createHomeRoutes())
   .route("/api/telemetry", createTelemetryRoutes())
   .route("/api/automation-model-broker", automationModelBrokerRoutes)
   .route(

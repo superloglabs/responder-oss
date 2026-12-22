@@ -60,29 +60,6 @@ body:has(.appShell--investigation) {
   line-height: 20px;
 }
 
-.appShell--settings .settingsTabs {
-  min-height: 42px;
-  border-bottom-color: var(--ds-border-subtle);
-}
-
-.appShell--settings .settingsTabs a {
-  height: 42px;
-  color: var(--ds-text-disabled);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-}
-
-.appShell--settings .settingsTabs a:hover,
-.appShell--settings .settingsTabs a:focus-visible,
-.appShell--settings .settingsTabs a.isActive {
-  color: var(--ds-text-primary);
-}
-
-.appShell--settings .settingsTabs a.isActive {
-  border-bottom-color: var(--ds-text-primary);
-}
-
 .appShell--settings .workspaceSettings {
   width: 100%;
   gap: 32px;
@@ -330,6 +307,15 @@ body:has(.appShell--investigation) {
 .appShell--settings .settingsRoleSelect--invite {
   width: 118px;
   flex: 0 0 auto;
+}
+
+.appShell--settings .settingsRoleSelect--apiKeyScope {
+  width: 168px;
+  flex: 0 0 auto;
+}
+
+.appShell--settings .memberRow--inactive .memberIdentity {
+  opacity: 0.5;
 }
 
 .appShell--settings .settingsRoleSelect .dsSelect__trigger {
@@ -1904,6 +1890,15 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+/* Turnstile takes no space until it needs the person to do something. */
+.authHumanCheck {
+  position: absolute;
+}
+
+.authHumanCheck[data-interactive] {
+  position: static;
 }
 
 .socialAuth {
@@ -5230,32 +5225,6 @@ button:disabled {
     width: 100%;
     min-width: 0;
   }
-}
-
-.settingsTabs {
-  min-height: 34px;
-  margin-top: -24px;
-  display: flex;
-  align-items: flex-end;
-  gap: 24px;
-  border-bottom: 1px solid var(--border);
-}
-
-.settingsTabs a {
-  height: 34px;
-  border-bottom: 1px solid transparent;
-  color: var(--dim);
-  font-size: 12px;
-}
-
-.settingsTabs a:hover,
-.settingsTabs a:focus-visible,
-.settingsTabs a.isActive {
-  color: var(--foreground);
-}
-
-.settingsTabs a.isActive {
-  border-bottom-color: var(--foreground);
 }
 
 .workspaceSettings {
@@ -11425,6 +11394,53 @@ body:has(.appShell--scans) {
   font-size: 14px;
   line-height: 20px;
 }
+
+/* The sign-up form's outline (components/sign-up-skeleton.tsx), sized like
+   the form so nothing moves when it renders. Scoped to the outline so it
+   wins over .dsSkeleton's own width and height. */
+.signUpSkeleton .dsSkeleton {
+  border-radius: 6px;
+}
+.signUpSkeleton .signUpSkeleton__title {
+  width: 42%;
+  height: 16px;
+  margin: 4px auto 0;
+}
+.signUpSkeleton .signUpSkeleton__subtitle {
+  width: 62%;
+  height: 14px;
+  margin: 13px auto 35px;
+}
+.signUpSkeleton .signUpSkeleton__button {
+  height: 32px;
+}
+.signUpSkeleton .signUpSkeleton__button + .signUpSkeleton__button {
+  margin-top: 8px;
+}
+.signUpSkeleton .signUpSkeleton__divider {
+  height: 60px;
+}
+.signUpSkeleton .signUpSkeleton__label {
+  width: 22%;
+  height: 12px;
+  margin: 4px 0 10px;
+}
+.signUpSkeleton .signUpSkeleton__input {
+  height: 28px;
+  margin-bottom: 16px;
+}
+.signUpSkeleton .signUpSkeleton__submit {
+  height: 28px;
+}
+.signUpSkeleton .signUpSkeleton__terms {
+  width: 84%;
+  height: 12px;
+  margin: 28px auto 0;
+}
+.signUpSkeleton .signUpSkeleton__terms + .signUpSkeleton__terms {
+  width: 36%;
+  margin-top: 12px;
+}
 .authPage .socialAuth {
   gap: 8px;
 }
@@ -11587,6 +11603,15 @@ body:has(.appShell--scans) {
   margin-top: 8px;
 }
 
+/* Email-first sign-in: the line under the heading, such as the address with
+   its Change link, and the quiet alternatives under a form. */
+.authPage .authIntro .authLead { margin-top: 8px; color: #666; }
+/* An address stays on one line when it fits, and breaks when it doesn't. */
+.authPage .authIntro .authLead strong { display: inline-block; max-width: 100%; color: #202020; font-weight: 400; overflow-wrap: anywhere; }
+.authPage .authIntro .authLead .authSwitch { margin: 0 0 0 6px; font-size: 14px; }
+.authPage .authAltAction { display: flex; justify-content: center; gap: 20px; margin-top: 16px; }
+.authPage .authAltAction .authForgot:disabled { cursor: default; opacity: .7; }
+
 /* Use the account switch as the subtitle; invitations retain their guidance. */
 .authPage .authDescription { display: none; }
 .authPage .authHeading { flex-direction: column; gap: 8px; }
@@ -11723,6 +11748,226 @@ body:has(.appShell--scans) {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.authPage .oauthCreateWorkspace {
+  align-self: center;
+  padding: 4px 0 0;
+  background: transparent;
+  color: #202020;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* MCP sign-up: name the workspace, start the telemetry trial, all set. */
+.mcpSignupPill {
+  width: fit-content;
+  margin: 0 auto 12px;
+  padding: 3px 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 0 0 .5px #00000029;
+  color: #444;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+.mcpSignupPill__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #4e58f9;
+}
+.mcpSignupPill--done .mcpSignupPill__dot {
+  background: #168255;
+}
+.mcpSignupPrice,
+.mcpSignupSteps {
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 1px 1.5px #0000000f, 0 0 0 .5px #00000024;
+  list-style: none;
+}
+.mcpSignupPrice__rate {
+  padding: 16px 16px 14px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  color: #666;
+  font-size: 13px;
+  line-height: 20px;
+}
+.mcpSignupPrice__rate strong {
+  margin-right: 4px;
+  color: #121212;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 32px;
+}
+.mcpSignupPrice__included {
+  margin: 0;
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: .5px solid #e8e8e8;
+  list-style: none;
+}
+.mcpSignupPrice__included li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #202020;
+  font-size: 13px;
+  line-height: 20px;
+}
+.mcpSignupPrice__included svg {
+  flex-shrink: 0;
+  color: #168255;
+}
+.mcpSignupSteps li {
+  padding: 14px 16px;
+  display: flex;
+  gap: 12px;
+  text-align: left;
+}
+.mcpSignupSteps li + li {
+  border-top: .5px solid #e8e8e8;
+}
+.mcpSignupSteps__number {
+  width: 16px;
+  flex-shrink: 0;
+  color: #666;
+  font-family: var(--ds-font-mono, ui-monospace, "SFMono-Regular", Menlo, monospace);
+  font-size: 12px;
+  line-height: 20px;
+}
+.mcpSignupSteps__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #666;
+  font-size: 13px;
+  line-height: 20px;
+}
+.mcpSignupSteps__body strong {
+  color: #121212;
+  font-weight: 500;
+}
+.mcpSignupPrompt {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: #444;
+  font-size: 13px;
+  line-height: 20px;
+}
+.mcpSignupPrompt__box {
+  height: 32px;
+  padding: 0 6px 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-radius: 6px;
+  background: #f5f5f5;
+  box-shadow: 0 0 0 .5px #00000014;
+}
+.mcpSignupPrompt__box code {
+  overflow: hidden;
+  color: #202020;
+  font-family: var(--ds-font-mono, ui-monospace, "SFMono-Regular", Menlo, monospace);
+  font-size: 12px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mcpSignupPrompt .mcpSignupPrompt__copy {
+  height: 22px;
+  padding: 0 8px;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 5px;
+  background: #fff;
+  color: #202020;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  border: 0;
+  border-radius: 4px;
+  box-shadow: 0 1px 1px #00000014, 0 0 0 .5px #00000024;
+}
+
+.agentSignupPrompt {
+  margin: 0;
+  padding: 14px 16px;
+  overflow-x: auto;
+  border-radius: 8px;
+  background: #f5f5f5;
+  box-shadow: 0 0 0 .5px #00000014;
+  color: #202020;
+  font-family: var(--ds-font-mono, ui-monospace, "SFMono-Regular", Menlo, monospace);
+  font-size: 11.5px;
+  line-height: 18px;
+  text-align: left;
+  white-space: pre;
+}
+.agentSetupCode {
+  margin: 0;
+  padding: 18px 16px;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 1px 1.5px #0000000f, 0 0 0 .5px #00000024;
+  color: #121212;
+  font-family: var(--ds-font-mono, ui-monospace, "SFMono-Regular", Menlo, monospace);
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 36px;
+  text-align: center;
+}
+.authPage .agentSignupCopy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.telemetryTrial {
+  width: min(100%, 420px);
+  padding: 48px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.telemetryTrial__intro h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 24px;
+}
+.telemetryTrial__intro p {
+  margin: 4px 0 0;
+  color: #666;
+  font-size: 14px;
+  line-height: 20px;
+}
+.telemetryTrial__start {
+  width: 100%;
+}
 
 .appShell--settings .billingSectionTitle {
   margin: 12px 0 0;
@@ -11730,6 +11975,44 @@ body:has(.appShell--scans) {
   font-size: 14px;
   font-weight: 500;
   line-height: 20px;
+}
+
+.appShell--settings .billingRunUsage__list {
+  display: grid;
+  gap: 20px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.appShell--settings .billingRunUsage__row,
+.appShell--settings .billingRunUsage__detail {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 13px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.appShell--settings .billingRunUsage__row span,
+.appShell--settings .billingRunUsage__row strong {
+  color: var(--ds-text-primary);
+  font-weight: 500;
+}
+
+.appShell--settings .billingRunUsage .billingProgress {
+  margin-top: 8px;
+}
+
+.appShell--settings .billingRunUsage__detail {
+  margin-top: 6px;
+  color: var(--ds-text-muted);
+}
+
+.appShell--settings .billingRunUsage__detail span:last-child:not(:first-child) {
+  color: var(--ds-text-primary);
 }
 
 .appShell--settings .billingPlanActions {

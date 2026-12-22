@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { Daytona, type Sandbox } from "@daytona/sdk";
+import { Daytona } from "@daytona/sdk";
 import {
   parseSubscriptionAuth,
   subscriptionAccessTokenExpiresAt,
-  subscriptionCliVersion,
   subscriptionSecretHosts,
 } from "@responder/core/automations/chatgpt-subscription";
 import {
@@ -15,7 +14,12 @@ import {
 } from "@responder/core/db/automation-model-credentials";
 import { daytonaClientOptions, isDaytonaNotFound, requireDaytonaClientConfig } from "@responder/core/daytona-config";
 import { sandboxProvider } from "@responder/core/sandbox-config";
-import { prebuiltHarnessRoot } from "./automation-harness.js";
+import {
+  createSubscriptionSandbox,
+  subscriptionClientSetup,
+  subscriptionSandboxRoot,
+  type SubscriptionSandbox,
+} from "@responder/core/automations/subscription-sandbox";
 import { vercelSecretPlaceholder } from "./vercel-sandbox.js";
 
 interface SubscriptionOwner {
@@ -23,17 +27,17 @@ interface SubscriptionOwner {
   organizationId: string;
 }
 
-const root = "/home/daytona/.responder-subscription-refresh";
-const prebuiltExecutable = `${prebuiltHarnessRoot}/codex/${subscriptionCliVersion}/node_modules/.bin/codex`;
-const installedExecutable = `${root}/node_modules/.bin/codex`;
 
 // The official client refreshes its own login; Responder never calls the
 // provider token endpoint. `account/read` reports success even when the
 // refresh fails, so callers check the stored expiry afterwards.
 export const subscriptionRefreshRunner = `
 import { spawn } from "node:child_process";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
-const root = ${JSON.stringify(root)};
+// The runner sits in the sandbox folder it works in.
+const root = dirname(fileURLToPath(import.meta.url));
 const child = spawn(process.argv[2], ["app-server", "--config", 'cli_auth_credentials_store="file"'], { env: { PATH: process.env.PATH, HOME: root, CODEX_HOME: root + "/auth" }, stdio: ["pipe", "pipe", "ignore"] });
 const send = (value) => child.stdin.write(JSON.stringify(value) + "\\n");
 let done = false;
@@ -63,36 +67,33 @@ export async function refreshSubscriptionInSandbox(
   owner: SubscriptionOwner,
   environment: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
-  const config = requireDaytonaClientConfig(environment);
-  const sdk = new Daytona(daytonaClientOptions(config));
+  const root = subscriptionSandboxRoot("subscription-refresh", environment);
   const lease = { ...owner, leaseId: crypto.randomUUID() };
-  let sandbox: Sandbox | undefined;
+  let sandbox: SubscriptionSandbox | undefined;
   let leased = false;
   let originalAccountId: string | undefined;
   try {
-    sandbox = await sdk.create({ snapshot: config.sandboxSnapshotName, name: `responder-refresh-${crypto.randomUUID()}`, ephemeral: true, autoStopInterval: 5, autoDeleteInterval: 0 }, { timeout: 60 });
-    const setup = await sandbox.process.executeCommand(`set -e; umask 077; mkdir -p ${root}/auth; chmod 700 ${root}/auth; if [ -x ${prebuiltExecutable} ]; then ln -sf ${prebuiltExecutable} ${root}/codex; else npm install --prefix ${root} --ignore-scripts --no-audit --no-fund --no-package-lock --no-save @openai/codex@${subscriptionCliVersion}; ln -sf ${installedExecutable} ${root}/codex; fi`, undefined, undefined, 60);
-    if (setup.exitCode !== 0) throw new Error("Unable to prepare the subscription refresh");
-    await sandbox.fs.uploadFile(Buffer.from(subscriptionRefreshRunner), `${root}/refresh.mjs`);
+    sandbox = await createSubscriptionSandbox({ name: "refresh", lifetimeMinutes: 5 }, environment);
+    if (await sandbox.run(subscriptionClientSetup(root), 60) !== 0) throw new Error("Unable to prepare the subscription refresh");
+    await sandbox.writeFile(`${root}/refresh.mjs`, subscriptionRefreshRunner);
     const authJson = await acquireSubscriptionCredential({ ...lease, expiresAt: new Date(Date.now() + 120_000) });
     leased = true;
     originalAccountId = parseSubscriptionAuth(authJson).tokens.account_id;
-    await sandbox.fs.uploadFile(Buffer.from(authJson), `${root}/auth/auth.json`);
-    const result = await sandbox.process.executeCommand(`chmod 600 ${root}/auth/auth.json; node ${root}/refresh.mjs ${root}/codex`, undefined, undefined, 55);
-    if (result.exitCode !== 0) throw new Error("Unable to refresh the ChatGPT subscription");
+    await sandbox.writeFile(`${root}/auth/auth.json`, authJson);
+    if (await sandbox.run(`chmod 600 ${root}/auth/auth.json; node ${root}/refresh.mjs ${root}/node_modules/.bin/codex`, 55) !== 0) {
+      throw new Error("Unable to refresh the ChatGPT subscription");
+    }
   } finally {
     try {
       if (sandbox && originalAccountId) {
         // Keep a rotated token even if the runner failed after rotating it.
-        const updated = await sandbox.fs.downloadFile(`${root}/auth/auth.json`).catch(() => null);
+        const updated = await sandbox.readFile(`${root}/auth/auth.json`).catch(() => null);
         if (updated) await persistSubscriptionCredential({ ...lease, authJson: updated.toString(), previousAccountId: originalAccountId });
       }
     } finally {
-      try {
-        if (sandbox) await sdk.delete(sandbox);
-        // Do not hand the refresh token to another operation unless this sandbox is gone.
-        if (leased) await releaseSubscriptionCredential(lease);
-      } finally { await sdk[Symbol.asyncDispose](); }
+      if (sandbox) await sandbox.delete();
+      // Do not hand the refresh token to another operation unless this sandbox is gone.
+      if (leased) await releaseSubscriptionCredential(lease);
     }
   }
 }

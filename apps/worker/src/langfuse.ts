@@ -10,6 +10,10 @@ import {
   langfuseBasicAuthorization,
   langfuseMcpUrl,
 } from "@responder/core/integrations/langfuse";
+import {
+  sanitizedMcpString,
+  sanitizeMcpResult,
+} from "./mcp-output.js";
 
 export const LANGFUSE_CONTEXT_MCP_TOOLS = [
   "getAlert",
@@ -31,10 +35,6 @@ export const LANGFUSE_CONTEXT_MCP_TOOLS = [
 const LANGFUSE_CONTEXT_MCP_TOOL_SET = new Set<string>(
   LANGFUSE_CONTEXT_MCP_TOOLS,
 );
-const SENSITIVE_KEY =
-  /api.?key|authorization|credential|password|private.?key|secret|session|signature|token/i;
-const REDACTED = "[redacted]";
-const MAX_OUTPUT_LENGTH = 100_000;
 const MAX_LANGFUSE_CONCURRENCY = 2;
 const DEFAULT_OBSERVATION_WINDOW_MS = 24 * 60 * 60 * 1_000;
 
@@ -56,86 +56,6 @@ async function withLangfuseConcurrencyLimit<T>(
     if (nextOperation) nextOperation();
     else activeLangfuseOperations -= 1;
   }
-}
-
-function sanitizedString(value: string, secrets: readonly string[]): string {
-  let sanitized = value;
-  for (const secret of secrets) {
-    if (secret.length > 0) sanitized = sanitized.replaceAll(secret, REDACTED);
-  }
-  try {
-    const parsed = JSON.parse(sanitized) as unknown;
-    if (parsed && typeof parsed === "object") {
-      sanitized = JSON.stringify(sanitizeLangfuseOutput(parsed, secrets));
-    }
-  } catch {
-    // Most text content is not serialized JSON.
-  }
-  return sanitized.length > MAX_OUTPUT_LENGTH
-    ? `${sanitized.slice(0, MAX_OUTPUT_LENGTH)}\n[output truncated]`
-    : sanitized;
-}
-
-export function sanitizeLangfuseOutput(
-  value: unknown,
-  secrets: readonly string[] = [],
-): unknown {
-  if (typeof value === "string") return sanitizedString(value, secrets);
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeLangfuseOutput(item, secrets));
-  }
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [
-        key,
-        SENSITIVE_KEY.test(key)
-          ? REDACTED
-          : sanitizeLangfuseOutput(item, secrets),
-      ]),
-    );
-  }
-  return value;
-}
-
-function boundedRecord(
-  value: Record<string, unknown>,
-  secrets: readonly string[],
-): Record<string, unknown> {
-  const sanitized = sanitizeLangfuseOutput(value, secrets) as Record<
-    string,
-    unknown
-  >;
-  const encoded = JSON.stringify(sanitized);
-  return encoded.length > MAX_OUTPUT_LENGTH
-    ? {
-        output: `${encoded.slice(0, MAX_OUTPUT_LENGTH)}\n[output truncated]`,
-        truncated: true,
-      }
-    : sanitized;
-}
-
-function sanitizeMcpResult(
-  result: CallToolResultContent,
-  secrets: readonly string[],
-): CallToolResultContent {
-  const sanitizedItems = result.map((item) =>
-    sanitizeLangfuseOutput(item, secrets),
-  ) as CallToolResultContent;
-  const encodedItems = JSON.stringify(sanitizedItems);
-  const content = (encodedItems.length > MAX_OUTPUT_LENGTH
-    ? [
-        {
-          type: "text",
-          text: `${encodedItems.slice(0, MAX_OUTPUT_LENGTH)}\n[output truncated]`,
-        },
-      ]
-    : sanitizedItems) as CallToolResultContent;
-  if (result._meta) content._meta = boundedRecord(result._meta, secrets);
-  if (result.structuredContent) {
-    content.structuredContent = boundedRecord(result.structuredContent, secrets);
-  }
-  if (result.isError !== undefined) content.isError = result.isError;
-  return content;
 }
 
 function boundedLimit(value: unknown, maximum: number): number {
@@ -223,7 +143,7 @@ export class ScopedLangfuseMcpServer implements MCPServer {
       return sanitizeMcpResult(result, secrets);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      throw new Error(sanitizedString(message, secrets));
+      throw new Error(sanitizedMcpString(message, secrets));
     }
   }
 

@@ -31,6 +31,7 @@ export function OnboardingFrame({
   connected?: readonly string[];
   footer: ReactNode;
   step: OnboardingStep;
+  // An empty list hides the progress.
   steps: readonly OnboardingStep[];
 }) {
   const currentIndex = steps.indexOf(step);
@@ -38,17 +39,19 @@ export function OnboardingFrame({
     <main className="onboarding">
       <section className={`onboarding__card${activeStages ? "" : " onboarding__card--wide"}`}>
         <div className="onboarding__main">
-          <ol aria-label="Setup progress" className="onboarding__steps">
-            {steps.map((candidate, index) => (
-              <li
-                aria-current={candidate === step ? "step" : undefined}
-                className={index < currentIndex ? "isComplete" : index === currentIndex ? "isCurrent" : undefined}
-                key={candidate}
-              >
-                {onboardingStepLabels[candidate]}
-              </li>
-            ))}
-          </ol>
+          {steps.length > 0 ? (
+            <ol aria-label="Setup progress" className="onboarding__steps">
+              {steps.map((candidate, index) => (
+                <li
+                  aria-current={candidate === step ? "step" : undefined}
+                  className={index < currentIndex ? "isComplete" : index === currentIndex ? "isCurrent" : undefined}
+                  key={candidate}
+                >
+                  {onboardingStepLabels[candidate]}
+                </li>
+              ))}
+            </ol>
+          ) : null}
           <div className="onboarding__content">{children}</div>
           <footer className="onboarding__footer">{footer}</footer>
         </div>
@@ -65,9 +68,14 @@ export function OnboardingFrame({
 // The setup card while the session, the workspace, or a step's data loads,
 // so the progress stays on screen between steps and after a page load. It
 // has the step's layout, so the card keeps its shape when the step appears.
-export function OnboardingLoading({ step }: { step: OnboardingStep }) {
+export function OnboardingLoading({ step }: { step: Exclude<OnboardingStep, "workspace"> }) {
   return (
-    <OnboardingFrame activeStages={onboardingStepStages[step]} footer={null} step={step} steps={onboardingSteps}>
+    <OnboardingFrame
+      activeStages={onboardingStepStages[step]}
+      footer={null}
+      step={step}
+      steps={onboardingSteps}
+    >
       <CardContentSkeleton label="Loading setup…" />
     </OnboardingFrame>
   );

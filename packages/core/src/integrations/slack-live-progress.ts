@@ -142,9 +142,6 @@ function eventId(event: SlackProgressTraceEvent, prefix: string): string {
 // as an investigation.
 function assistantPhaseForTool(tool: string): string {
   if (tool === "open_pull_request") return "Opening a pull request.";
-  if (/^(create|update)_automation$|^update_tag_mode$/.test(tool)) {
-    return "Updating the workspace.";
-  }
   if (/^get_(workspace|automation)/.test(tool)) return "Reading the workspace settings.";
   if (
     tool === "list_repository_files" ||
@@ -153,7 +150,7 @@ function assistantPhaseForTool(tool: string): string {
   ) {
     return "Reading the code.";
   }
-  if (/axiom|betterstack|datadog|grafana|honeycomb|sentry|signoz|clickstack|upstash|langfuse|vercel|mcp/i.test(tool)) {
+  if (/axiom|betterstack|datadog|grafana|honeycomb|sentry|signoz|clickstack|upstash|langfuse|braintrust|vercel|mcp/i.test(tool)) {
     return "Checking connected tools.";
   }
   return "Working on the request.";
@@ -170,7 +167,7 @@ function phaseForTool(tool: string): string {
   ) {
     return "Inspecting the relevant source code.";
   }
-  if (/axiom|betterstack|datadog|grafana|honeycomb|sentry|signoz|clickstack|upstash|langfuse|vercel|mcp/i.test(tool)) {
+  if (/axiom|betterstack|datadog|grafana|honeycomb|sentry|signoz|clickstack|upstash|langfuse|braintrust|vercel|mcp/i.test(tool)) {
     return "Gathering telemetry and surrounding service activity.";
   }
   return "Gathering evidence for the investigation.";

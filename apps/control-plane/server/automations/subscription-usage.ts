@@ -1,15 +1,19 @@
 import { z } from "zod";
 import { createModelCatalogCache } from "./model-catalog-cache.js";
 import { runSubscriptionClient } from "./subscription-models.js";
+import { subscriptionSandboxRoot } from "../../../../packages/core/src/automations/subscription-sandbox.js";
 
-const root = "/home/daytona/.responder-subscription-usage";
+const root = subscriptionSandboxRoot("subscription-usage");
 // The managed client reads the subscription's rate limits, refreshing its own
 // login first when it needs to.
 export const subscriptionUsageRunner = `
 import { spawn } from "node:child_process";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
-const root = ${JSON.stringify(root)};
+// The runner sits in the sandbox folder it works in.
+const root = dirname(fileURLToPath(import.meta.url));
 const child = spawn(root + "/node_modules/.bin/codex", ["app-server", "--config", 'cli_auth_credentials_store="file"'], { env: { PATH: process.env.PATH, HOME: root, CODEX_HOME: root + "/auth" }, stdio: ["pipe", "pipe", "ignore"] });
 const send = (value) => child.stdin.write(JSON.stringify(value) + "\\n");
 let done = false;

@@ -1,5 +1,6 @@
 import { automationTemplates, type AutomationTemplate } from "./automation-templates";
 import type { PlanCatalog } from "../plan-comparison";
+import { connectionErrorDetail } from "../connection-errors";
 
 export type OnboardingStep = "workspace" | "code" | "alerts" | "usage" | "templates";
 
@@ -36,10 +37,13 @@ export function onboardingStepFromPath(value: string | undefined): Exclude<Onboa
   return step && step !== "workspace" ? step : "code";
 }
 
-// The step a setup URL opens, or null outside guided setup.
+// The step a setup URL opens, or null outside guided setup. Choosing a
+// product and setting up Telemetry are under the same address, with pages of
+// their own.
 export function onboardingStepAtPath(pathname: string): Exclude<OnboardingStep, "workspace"> | null {
   const match = /^\/onboarding(?:\/([^/]*))?\/?$/.exec(pathname);
-  return match ? onboardingStepFromPath(match[1]) : null;
+  if (!match || match[1] === "product" || match[1] === "telemetry") return null;
+  return onboardingStepFromPath(match[1]);
 }
 
 // Providers with a working connection. Accounts that failed or were revoked
@@ -53,7 +57,9 @@ export function connectedProviders(integrations: ReadonlyArray<{ id: string; sta
 export function returnedConnectionError(search: string, provider: string): string | null {
   const params = new URLSearchParams(search);
   if (params.get("integration") !== provider || params.get("status") !== "error") return null;
-  return params.get("reason") === "cancelled" ? "The connection was cancelled." : "The connection could not be completed.";
+  const reason = params.get("reason");
+  if (reason === "cancelled") return "The connection was cancelled.";
+  return connectionErrorDetail(reason) ?? "The connection could not be completed.";
 }
 
 export function formatPlanPrice(value: number): string {

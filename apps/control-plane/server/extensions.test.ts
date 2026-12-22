@@ -3,8 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import {
   extensionConfig,
   extensionProxy,
+  extensionSeats,
   forwardExtensionSlackAction,
   isExtensionSlackAction,
+  shieldExtensionConfig,
   type ExtensionConfig,
 } from "./extensions.js";
 
@@ -56,6 +58,29 @@ describe("extension configuration", () => {
     for (const url of ["http://x/base", "http://x/?a=1", "http://x/#a", "http://user:pass@x", "not a url"]) {
       expect(extensionConfig({ ...base, RESPONDER_EXTENSION_URL: url })).toBeNull();
     }
+  });
+
+  it("configures the Shield extension with its own token or the shared extension token", () => {
+    expect(shieldExtensionConfig({})).toBeNull();
+    expect(shieldExtensionConfig({ RESPONDER_SHIELD_URL: "http://shield.internal:3200" })).toBeNull();
+    expect(shieldExtensionConfig({
+      RESPONDER_SHIELD_URL: "http://shield.internal:3200/base",
+      RESPONDER_EXTENSION_TOKEN: "shared-token",
+    })).toBeNull();
+    expect(shieldExtensionConfig({
+      RESPONDER_SHIELD_URL: "http://shield.internal:3200/",
+      RESPONDER_EXTENSION_TOKEN: "shared-token",
+    })).toEqual({
+      origin: "http://shield.internal:3200",
+      token: "shared-token",
+      pathPrefix: "/api/shield",
+      slackActionPrefix: null,
+    });
+    expect(shieldExtensionConfig({
+      RESPONDER_SHIELD_URL: "http://shield.internal:3200",
+      RESPONDER_EXTENSION_TOKEN: "shared-token",
+      RESPONDER_SHIELD_TOKEN: "shield-token",
+    })?.token).toBe("shield-token");
   });
 });
 
@@ -125,6 +150,66 @@ describe("extension proxy", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     expect((await app.request("/api/example/findings")).status).toBe(502);
   });
+
+  it("routes Shield requests alongside the primary extension and forwards x-shield-key", async () => {
+    const shieldConfig: ExtensionConfig = {
+      origin: "http://shield.internal:3200",
+      token: "shield-internal-token",
+      pathPrefix: "/api/shield",
+      slackActionPrefix: null,
+    };
+    const fetch = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+    const app = new Hono();
+    app.all("/api/*", extensionProxy({
+      config: () => config,
+      extraConfigs: () => [shieldConfig],
+      tenant: vi.fn().mockResolvedValue({ ok: false, error: "Unauthorized", status: 401 }),
+      fetch,
+    }));
+
+    const eventsRes = await app.request("/api/shield/v2/events", {
+      method: "POST",
+      body: JSON.stringify({ events: [] }),
+      headers: {
+        "content-type": "application/json",
+        "x-shield-key": "shld_live_test123",
+      },
+    });
+    expect(eventsRes.status).toBe(200);
+    const [eventsUrl, eventsInit] = fetch.mock.calls[0]!;
+    expect(String(eventsUrl)).toBe("http://shield.internal:3200/api/shield/v2/events");
+    const forwardedHeaders = eventsInit.headers as Headers;
+    expect(forwardedHeaders.get("authorization")).toBe("Bearer shield-internal-token");
+    expect(forwardedHeaders.get("x-shield-key")).toBe("shld_live_test123");
+    expect(eventsInit.signal).toBeDefined();
+
+    vi.useFakeTimers();
+    try {
+      await app.request("/api/shield/v2/bans/stream?cursor=0");
+      const [streamUrl, streamInit] = fetch.mock.calls[1]!;
+      expect(String(streamUrl)).toBe("http://shield.internal:3200/api/shield/v2/bans/stream?cursor=0");
+      expect(streamInit.signal).toBeDefined();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(streamInit.signal.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Encoded actor IDs travel in query parameters so forwardablePath stays strict.
+    await app.request("/api/shield/actor?id=alex%40acme.dev");
+    const [actorUrl] = fetch.mock.calls[2]!;
+    expect(String(actorUrl)).toBe("http://shield.internal:3200/api/shield/actor?id=alex%40acme.dev");
+
+    // Non-Shield extensions do not receive x-shield-key.
+    await app.request("/api/example/findings", {
+      headers: { "x-shield-key": "shld_live_should_not_leak" },
+    });
+    const [, exampleInit] = fetch.mock.calls[3]!;
+    expect((exampleInit.headers as Headers).get("x-shield-key")).toBeNull();
+  });
 });
 
 describe("extension Slack actions", () => {
@@ -158,5 +243,33 @@ describe("extension Slack actions", () => {
       else await forwarded;
       expect(cancel).toHaveBeenCalled();
     }
+  });
+});
+
+describe("extension seats", () => {
+  const offer = { planId: "team", name: "Team", price: 200, included: 100 };
+  const answer = (body: unknown, status = 200) =>
+    vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status }));
+
+  it("asks the extension's internal route for the workspace with the token", async () => {
+    const fetch = answer({ includesTeammates: false, offer });
+    expect(await extensionSeats(member.organizationId, config, fetch)).toEqual({ includesTeammates: false, offer });
+    expect(fetch).toHaveBeenCalledWith(
+      `http://extension.internal:3100/api/example/internal/seats?organizationId=${member.organizationId}`,
+      expect.objectContaining({ headers: { authorization: "Bearer extension-token" } }),
+    );
+  });
+
+  it("has no answer without an extension, or from one without the route", async () => {
+    const none = { includesTeammates: null, offer: null };
+    expect(await extensionSeats(member.organizationId, null, vi.fn())).toEqual(none);
+    expect(await extensionSeats(member.organizationId, config, answer({ error: "Not found" }, 404))).toEqual(none);
+  });
+
+  it("throws when the extension fails or answers something else", async () => {
+    await expect(extensionSeats(member.organizationId, config, answer({}, 500))).rejects.toThrow("500");
+    await expect(extensionSeats(member.organizationId, config, answer({ includesTeammates: "yes" }))).rejects.toThrow("invalid");
+    await expect(extensionSeats(member.organizationId, config, answer({ includesTeammates: false, offer: { planId: 1 } })))
+      .rejects.toThrow("invalid");
   });
 });

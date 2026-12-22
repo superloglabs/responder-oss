@@ -9,10 +9,13 @@
   },
   "dependencies": {
     "@aws-crypto/sha256-js": "5.2.0",
+    "@aws-sdk/client-cloudwatch-logs": "3.1111.0",
     "@aws-sdk/client-s3": "3.1111.0",
     "@aws-sdk/client-sts": "3.1111.0",
+    "@aws-sdk/lib-storage": "3.1111.0",
     "@aws-sdk/s3-request-presigner": "3.1111.0",
     "@clickhouse/client": "1.24.0",
+    "@daytona/sdk": "0.203.0",
     "@jridgewell/trace-mapping": "0.3.31",
     "@modelcontextprotocol/sdk": "1.30.0",
     "@opentelemetry/api": "1.9.1",
@@ -32,6 +35,8 @@
     "@sentry/opentelemetry": "10.69.0",
     "@smithy/protocol-http": "5.6.2",
     "@smithy/signature-v4": "5.7.2",
+    "@vercel/sandbox": "3.3.0",
+    "@wakeshift/sdk": "0.11.0",
     "autumn-js": "1.2.45",
     "drizzle-orm": "0.45.2",
     "google-auth-library": "11.0.2",
@@ -39,8 +44,9 @@
     "pg": "8.22.0",
     "pg-boss": "12.26.3",
     "posthog-node": "^5.47.0",
+    "re2js": "2.11.0",
     "resend": "6.12.3",
-    "undici": "8.10.0",
+    "undici": "8.13.1",
     "zod": "4.4.3"
   }
 }

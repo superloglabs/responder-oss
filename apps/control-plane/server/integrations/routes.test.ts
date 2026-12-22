@@ -1,10 +1,12 @@
 import { Hono } from "hono";
+import { removeAwsLogSubscriptionsBeforeDisconnect, restoreAwsLogSubscriptions } from "./aws-log-subscriptions.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   decryptCredentials,
   encryptCredentials,
 } from "../../../../packages/core/src/credentials/encryption.js";
 import {
+  connectSlackTeamAccount,
   consumeIntegrationConnectionState,
   createIntegrationConnectionState,
   deleteIntegrationAccount,
@@ -39,7 +41,10 @@ import {
   gcpAuthorizeUrl,
   listGcpProjects,
 } from "../../../../packages/core/src/integrations/gcp-setup.js";
-import { queueGcpProjectSetup } from "../investigations/queue.js";
+import {
+  queueGcpProjectSetup,
+  queueSlackConnect,
+} from "../investigations/queue.js";
 import {
   beginCustomMcpOAuth,
   callCustomMcpTool,
@@ -54,6 +59,7 @@ import { normalizeDash0McpUrl } from "../../../../packages/core/src/integrations
 import {
   POSTHOG_MCP_URL,
   POSTHOG_READ_WRITE_MCP_URL,
+  postHogOAuthScope,
 } from "../../../../packages/core/src/integrations/posthog.js";
 import { CLOUDFLARE_MCP_URL } from "../../../../packages/core/src/integrations/cloudflare.js";
 import {
@@ -63,11 +69,19 @@ import {
   getDevRevOrganization,
 } from "../../../../packages/core/src/integrations/devrev.js";
 import {
+  exchangeJiraOAuthCode,
+  getJiraAccount,
+  JiraApiError,
+  listJiraAccessibleSites,
+} from "../../../../packages/core/src/integrations/jira.js";
+import {
   createLinearPkce,
   exchangeLinearOAuthCode,
   getLinearWorkspace,
   linearAuthorizeUrl,
 } from "../../../../packages/core/src/integrations/linear.js";
+import { BraintrustOrganizationError } from "@responder/core/integrations/braintrust";
+import { braintrustAccount } from "./braintrust.js";
 import { langfuseProject } from "./langfuse.js";
 import { railwayConnectionProfile } from "./railway.js";
 import { exchangeSlackCode, listSlackChannels } from "./slack.js";
@@ -90,6 +104,7 @@ vi.mock("../../../../packages/core/src/credentials/encryption.js", () => ({
 }));
 
 vi.mock("../../../../packages/core/src/db/integrations.js", () => ({
+  connectSlackTeamAccount: vi.fn(),
   claimIntegrationRegistration: vi.fn(),
   consumeIntegrationConnectionState: vi.fn(),
   createIntegrationConnectionState: vi.fn(),
@@ -189,6 +204,12 @@ vi.mock("../../../../packages/core/src/integrations/dash0.js", async (importOrig
   };
 });
 
+vi.mock("../../../../packages/core/src/integrations/jira.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../../packages/core/src/integrations/jira.js")>(),
+  getJiraAccount: vi.fn(),
+  exchangeJiraOAuthCode: vi.fn(),
+  listJiraAccessibleSites: vi.fn(),
+}));
 vi.mock("../../../../packages/core/src/integrations/devrev.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../../packages/core/src/integrations/devrev.js")>(),
   createDevRevTicketWebhook: vi.fn(),
@@ -208,6 +229,8 @@ vi.mock("../../../../packages/core/src/integrations/linear.js", () => ({
   linearDefaultClientId: () => "linear-client",
 }));
 
+vi.mock("./braintrust.js", () => ({ braintrustAccount: vi.fn() }));
+
 vi.mock("./langfuse.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./langfuse.js")>();
   return {
@@ -221,12 +244,22 @@ vi.mock("./railway.js", async (importOriginal) => ({
   railwayConnectionProfile: vi.fn(),
 }));
 
+vi.mock("./aws-log-subscriptions.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./aws-log-subscriptions.js")>()),
+  removeAwsLogSubscriptionsBeforeDisconnect: vi.fn(async () => ({ left: [], ok: true, removed: [] as string[] })),
+  restoreAwsLogSubscriptions: vi.fn(async () => undefined),
+}));
 vi.mock("../investigations/queue.js", () => ({
   queueGcpProjectSetup: vi.fn(),
+  queueSlackConnect: vi.fn(),
 }));
 
 vi.mock("../tenant.js", () => ({
   getActiveTenant: vi.fn(),
+}));
+
+vi.mock("../../../../packages/core/src/db/organizations.js", () => ({
+  getOrganizationName: vi.fn(async () => "Acme <Ops>"),
 }));
 
 vi.mock("./slack.js", async (importOriginal) => ({
@@ -240,6 +273,8 @@ vi.mock("../../../../packages/core/src/db/organization-capabilities.js", () => (
 }));
 
 const app = new Hono().route("/api/integrations", integrationRoutes);
+// Responder's own pages open connection links from the same origin.
+const sameOrigin = { headers: { "sec-fetch-site": "same-origin" } };
 
 const tenant = {
   ok: true as const,
@@ -297,7 +332,7 @@ describe("integration callback routing", () => {
     });
     vi.mocked(createIntegrationConnectionState).mockResolvedValue("routed-state");
 
-    const response = await app.request("/api/integrations/sentry/start");
+    const response = await app.request("/api/integrations/sentry/start", sameOrigin);
 
     expect(response.status).toBe(302);
     expect(new URL(response.headers.get("location")!).searchParams.get("state"))
@@ -320,6 +355,7 @@ describe("integration callback routing", () => {
 
     const response = await app.request(
       "/api/integrations/sentry/start?mode=reconnect",
+      sameOrigin,
     );
 
     expect(response.status).toBe(302);
@@ -367,7 +403,7 @@ describe("integration callback routing", () => {
         .mockResolvedValueOnce(new Response(null, { status: 200 })),
     );
 
-    const response = await app.request("/api/integrations/sentry/start");
+    const response = await app.request("/api/integrations/sentry/start", sameOrigin);
 
     expect(response.status).toBe(302);
     expect(new URL(response.headers.get("location")!).searchParams.get("status"))
@@ -398,7 +434,7 @@ describe("integration callback routing", () => {
     vi.mocked(createIntegrationConnectionState).mockResolvedValue("fresh-state");
     vi.spyOn(console, "error").mockImplementation(() => {});
 
-    const response = await app.request("/api/integrations/sentry/start");
+    const response = await app.request("/api/integrations/sentry/start", sameOrigin);
 
     expect(response.status).toBe(302);
     expect(new URL(response.headers.get("location")!).searchParams.get("state"))
@@ -653,7 +689,7 @@ describe("integration callback routing", () => {
     vi.mocked(getActiveTenant).mockResolvedValue(tenant);
     vi.mocked(createIntegrationConnectionState).mockResolvedValue("routed-state");
 
-    const response = await app.request("/api/integrations/vercel/start");
+    const response = await app.request("/api/integrations/vercel/start", sameOrigin);
 
     expect(response.status).toBe(302);
     const location = new URL(response.headers.get("location")!);
@@ -670,7 +706,31 @@ describe("integration callback routing", () => {
     });
   });
 
-  function connectSlack() {
+  it("asks Slack for write scopes only when the workspace is post-only", async () => {
+    vi.stubEnv("BETTER_AUTH_URL", "https://responder.example");
+    vi.stubEnv("SLACK_CLIENT_ID", "slack-client");
+    vi.stubEnv("SLACK_CLIENT_SECRET", "slack-secret");
+    vi.stubEnv("SLACK_SIGNING_SECRET", "slack-signing");
+    vi.mocked(getActiveTenant).mockResolvedValue(tenant);
+    vi.mocked(createIntegrationConnectionState).mockResolvedValue("slack-state");
+    vi.mocked(organizationHasCapability).mockImplementation(
+      async (_organizationId, capability) => capability === "slack_post_only",
+    );
+
+    const response = await app.request("/api/integrations/slack/start", sameOrigin);
+
+    expect(response.status).toBe(302);
+    const location = new URL(response.headers.get("location")!);
+    const scopes = location.searchParams.get("scope")?.split(",") ?? [];
+    expect(scopes).toEqual(expect.arrayContaining(["chat:write", "chat:write.public", "channels:read"]));
+    expect(scopes).not.toContain("app_mentions:read");
+    expect(scopes).not.toContain("channels:history");
+    expect(scopes).not.toContain("groups:history");
+    expect(scopes).not.toContain("im:history");
+    expect(location.searchParams.has("user_scope")).toBe(false);
+  });
+
+  function connectSlack(options: { allowed?: boolean; userToken?: boolean } = {}) {
     vi.stubEnv("BETTER_AUTH_URL", "https://responder.example");
     vi.mocked(consumeIntegrationConnectionState).mockResolvedValue({
       organizationId: tenant.organizationId,
@@ -682,26 +742,47 @@ describe("integration callback routing", () => {
     vi.mocked(exchangeSlackCode).mockResolvedValue({
       access_token: "xoxb-token",
       app_id: "A123",
-      authed_user: {
-        access_token: "xoxp-token",
-        id: "U123",
-        scope: "search:read",
-        token_type: "user",
-      },
+      authed_user: options.userToken === false
+        ? { id: "U123" }
+        : {
+          access_token: "xoxp-token",
+          id: "U123",
+          scope: "search:read",
+          token_type: "user",
+        },
       bot_user_id: "B123",
       scope: "app_mentions:read,chat:write",
       team: { id: "T123", name: "Acme" },
       token_type: "bot",
     } as never);
     vi.mocked(encryptCredentials).mockReturnValue("encrypted-credentials");
-    vi.mocked(upsertIntegrationAccount).mockResolvedValue(
-      "30000000-0000-4000-8000-000000000000",
+    vi.mocked(connectSlackTeamAccount).mockResolvedValue(
+      options.allowed === false ? null : "30000000-0000-4000-8000-000000000000",
     );
     vi.mocked(listSlackChannels).mockResolvedValue([]);
     return app.request(
       "/api/integrations/slack/callback?state=oauth-state&code=oauth-code",
     );
   }
+
+  it("refuses a Slack team another workspace holds unless the user may connect it", async () => {
+    vi.spyOn(console, "info").mockImplementation(() => undefined);
+
+    const response = await connectSlack({ allowed: false });
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(
+      "https://responder.example/settings" +
+        "?integration=slack&status=error&reason=slack_team_connected_elsewhere",
+    );
+    expect(connectSlackTeamAccount).toHaveBeenCalledWith(expect.objectContaining({
+      externalAccountId: "T123",
+      organizationId: tenant.organizationId,
+      userId: tenant.user.id,
+    }));
+    expect(listSlackChannels).not.toHaveBeenCalled();
+    expect(startDefaultSlackThreadMode).not.toHaveBeenCalled();
+  });
 
   it("turns tag mode on when Slack connects", async () => {
     vi.mocked(startDefaultSlackThreadMode).mockResolvedValue();
@@ -714,6 +795,21 @@ describe("integration callback routing", () => {
       organizationId: tenant.organizationId,
       userId: tenant.user.id,
     });
+  });
+
+  it("connects a Slack install that has no user token", async () => {
+    vi.mocked(startDefaultSlackThreadMode).mockResolvedValue();
+
+    const response = await connectSlack({ userToken: false });
+
+    expect(response.headers.get("location")).toContain("status=connected");
+    expect(encryptCredentials).toHaveBeenCalledWith({
+      accessToken: "xoxb-token",
+      tokenType: "bot",
+    });
+    expect(connectSlackTeamAccount).toHaveBeenCalledWith(expect.objectContaining({
+      metadata: expect.objectContaining({ userScopes: [] }),
+    }));
   });
 
   it("keeps Slack connected when tag mode can't start", async () => {
@@ -730,6 +826,45 @@ describe("integration callback routing", () => {
       event: "integration_callback_failed",
       provider: "slack tag mode",
     }));
+  });
+
+  it("queues a Slack Connect channel when the operator's Slack is set up", async () => {
+    vi.stubEnv("SLACK_CONNECT_HOST_TOKEN", "xoxb-host");
+    vi.mocked(startDefaultSlackThreadMode).mockResolvedValue();
+    vi.mocked(queueSlackConnect).mockResolvedValue("job-id");
+
+    const response = await connectSlack();
+
+    expect(response.headers.get("location")).toContain("status=connected");
+    expect(queueSlackConnect).toHaveBeenCalledWith({
+      integrationAccountId: "30000000-0000-4000-8000-000000000000",
+      kind: "slack_connect",
+      organizationId: tenant.organizationId,
+      queuedAt: expect.any(String),
+      slackUserId: "U123",
+      userId: tenant.user.id,
+    });
+  });
+
+  it("does not queue a Slack Connect channel without the operator's Slack", async () => {
+    vi.stubEnv("SLACK_CONNECT_HOST_TOKEN", "");
+    vi.mocked(startDefaultSlackThreadMode).mockResolvedValue();
+
+    const response = await connectSlack();
+
+    expect(response.headers.get("location")).toContain("status=connected");
+    expect(queueSlackConnect).not.toHaveBeenCalled();
+  });
+
+  it("keeps Slack connected when the Slack Connect job can't be queued", async () => {
+    vi.stubEnv("SLACK_CONNECT_HOST_TOKEN", "xoxb-host");
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.mocked(startDefaultSlackThreadMode).mockResolvedValue();
+    vi.mocked(queueSlackConnect).mockRejectedValue(new Error("queue down"));
+
+    const response = await connectSlack();
+
+    expect(response.headers.get("location")).toContain("status=connected");
   });
 
   it("stores a Vercel installation and synchronizes its projects", async () => {
@@ -975,7 +1110,7 @@ describe("integration callback routing", () => {
   it("does not expose the Discord installation route without the capability", async () => {
     vi.mocked(organizationHasCapability).mockResolvedValue(false);
 
-    const response = await app.request("/api/integrations/discord/start");
+    const response = await app.request("/api/integrations/discord/start", sameOrigin);
 
     expect(response.status).toBe(404);
     await expect(response.json()).resolves.toEqual({
@@ -999,6 +1134,7 @@ describe("integration callback routing", () => {
 
     const response = await app.request(
       "/api/integrations/linear/start?returnTo=%2Fagents%2Fnew",
+      sameOrigin,
     );
 
     expect(response.status).toBe(302);
@@ -1898,6 +2034,7 @@ describe("integration callback routing", () => {
 
     const response = await app.request(
       "/api/integrations/gcp/start?returnTo=%2Fagents%2Fnew",
+      sameOrigin,
     );
 
     expect(response.status).toBe(302);
@@ -1923,7 +2060,7 @@ describe("integration callback routing", () => {
   it("offers the projects visible to the Google account after OAuth", async () => {
     vi.stubEnv("BETTER_AUTH_URL", "https://responder.example");
     const projects = [
-      { name: "Konex", projectId: "konex-prod", projectNumber: "123456789012" },
+      { name: "Northwind", projectId: "northwind-prod", projectNumber: "123456789012" },
     ];
     vi.mocked(consumeIntegrationConnectionState).mockResolvedValue({
       organizationId: tenant.organizationId,
@@ -1971,7 +2108,7 @@ describe("integration callback routing", () => {
     vi.mocked(decryptCredentials).mockReturnValue({
       accessToken: "google-token",
       projects: [
-        { name: "Konex", projectId: "konex-prod", projectNumber: "123456789012" },
+        { name: "Northwind", projectId: "northwind-prod", projectNumber: "123456789012" },
       ],
     });
     vi.mocked(createGcpSessionName).mockReturnValue(
@@ -1987,7 +2124,7 @@ describe("integration callback routing", () => {
     vi.mocked(queueGcpProjectSetup).mockResolvedValue("job-id");
 
     const unauthorized = await app.request("/api/integrations/gcp/select-project", {
-      body: JSON.stringify({ projectId: "someone-else", selectionState: "selection-state" }),
+      body: JSON.stringify({ projectIds: ["northwind-prod", "someone-else"], selectionState: "selection-state" }),
       headers: { "content-type": "application/json" },
       method: "POST",
     });
@@ -1996,25 +2133,28 @@ describe("integration callback routing", () => {
     expect(queueGcpProjectSetup).not.toHaveBeenCalled();
 
     const response = await app.request("/api/integrations/gcp/select-project", {
-      body: JSON.stringify({ projectId: "konex-prod", selectionState: "selection-state" }),
+      body: JSON.stringify({ projectIds: ["northwind-prod"], selectionState: "selection-state" }),
       headers: { "content-type": "application/json" },
       method: "POST",
     });
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({
-      accountId: "30000000-0000-4000-8000-000000000000",
-      setup: { status: "running", step: "starting" },
+      accounts: [{
+        accountId: "30000000-0000-4000-8000-000000000000",
+        projectId: "northwind-prod",
+        setup: { status: "running", step: "starting" },
+      }],
     });
     expect(encryptCredentials).toHaveBeenCalledWith({
-      projectId: "konex-prod",
+      projectId: "northwind-prod",
       projectNumber: "123456789012",
       sessionName: "responder-gcp-abcdefghijklmnopqrstuvwxyz123456",
     });
     expect(upsertIntegrationAccount).toHaveBeenCalledWith(
       expect.objectContaining({
-        displayName: "GCP · konex-prod",
-        externalAccountId: "konex-prod",
+        displayName: "GCP · northwind-prod",
+        externalAccountId: "northwind-prod",
         provider: "gcp",
         status: "pending",
       }),
@@ -2035,6 +2175,74 @@ describe("integration callback routing", () => {
     }));
   });
 
+  it("starts one setup per chosen project and marks them all running before queueing", async () => {
+    vi.mocked(consumeIntegrationConnectionState).mockResolvedValue({
+      organizationId: tenant.organizationId,
+      userId: tenant.user.id,
+      returnTo: "/settings",
+      codeVerifier: null,
+      metadata: { encryptedCredentials: "encrypted-selection" },
+    });
+    vi.mocked(decryptCredentials).mockReturnValue({
+      accessToken: "google-token",
+      projects: [
+        { name: "Northwind", projectId: "northwind-prod", projectNumber: "123456789012" },
+        { name: "Northwind staging", projectId: "northwind-staging", projectNumber: "223456789012" },
+        { name: "Other", projectId: "other-project", projectNumber: "323456789012" },
+      ],
+    });
+    vi.mocked(createGcpSessionName).mockReturnValue(
+      "responder-gcp-abcdefghijklmnopqrstuvwxyz123456",
+    );
+    vi.mocked(encryptCredentials).mockReturnValue("encrypted");
+    vi.mocked(upsertIntegrationAccount)
+      .mockResolvedValueOnce("30000000-0000-4000-8000-000000000001")
+      .mockResolvedValueOnce("30000000-0000-4000-8000-000000000002");
+    const order: string[] = [];
+    vi.mocked(updateIntegrationAccountSetup).mockImplementation(async (input) => {
+      order.push(`${input.setup.status}:${input.integrationAccountId}`);
+      return true;
+    });
+    vi.mocked(queueGcpProjectSetup).mockImplementation(async (job) => {
+      order.push(`queue:${job.integrationAccountId}`);
+      if (job.integrationAccountId.endsWith("2")) throw new Error("queue down");
+      return "job-id";
+    });
+
+    const response = await app.request("/api/integrations/gcp/select-project", {
+      body: JSON.stringify({
+        projectIds: ["northwind-prod", "northwind-staging", "northwind-prod"],
+        selectionState: "selection-state",
+      }),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      accounts: [
+        {
+          accountId: "30000000-0000-4000-8000-000000000001",
+          projectId: "northwind-prod",
+          setup: { status: "running" },
+        },
+        {
+          accountId: "30000000-0000-4000-8000-000000000002",
+          projectId: "northwind-staging",
+          setup: { status: "failed" },
+        },
+      ],
+    });
+    expect(upsertIntegrationAccount).toHaveBeenCalledTimes(2);
+    expect(order).toEqual([
+      "running:30000000-0000-4000-8000-000000000001",
+      "running:30000000-0000-4000-8000-000000000002",
+      "queue:30000000-0000-4000-8000-000000000001",
+      "queue:30000000-0000-4000-8000-000000000002",
+      "failed:30000000-0000-4000-8000-000000000002",
+    ]);
+  });
+
   it("marks a new GCP account as failed when its setup cannot be queued", async () => {
     vi.mocked(consumeIntegrationConnectionState).mockResolvedValue({
       organizationId: tenant.organizationId,
@@ -2046,7 +2254,7 @@ describe("integration callback routing", () => {
     vi.mocked(decryptCredentials).mockReturnValue({
       accessToken: "google-token",
       projects: [
-        { name: "Konex", projectId: "konex-prod", projectNumber: "123456789012" },
+        { name: "Northwind", projectId: "northwind-prod", projectNumber: "123456789012" },
       ],
     });
     vi.mocked(createGcpSessionName).mockReturnValue(
@@ -2060,7 +2268,7 @@ describe("integration callback routing", () => {
     vi.mocked(queueGcpProjectSetup).mockRejectedValue(new Error("queue down"));
 
     const response = await app.request("/api/integrations/gcp/select-project", {
-      body: JSON.stringify({ projectId: "konex-prod", selectionState: "selection-state" }),
+      body: JSON.stringify({ projectIds: ["northwind-prod"], selectionState: "selection-state" }),
       headers: { "content-type": "application/json" },
       method: "POST",
     });
@@ -2171,6 +2379,46 @@ describe("integration callback routing", () => {
     });
   });
 
+  it("deletes an AWS connection's log subscriptions only once nothing else blocks the removal", async () => {
+    const id = "30000000-0000-4000-8000-000000000000";
+    const remove = () => app.request(`/api/integrations/aws/accounts/${id}`, { method: "DELETE" });
+    const target = { integrationAccountId: id, organizationId: tenant.organizationId, provider: "aws" };
+
+    vi.mocked(deleteIntegrationAccount).mockResolvedValueOnce({ automationNames: ["Nightly triage"], status: "in_use" });
+    expect((await remove()).status).toBe(409);
+    expect(deleteIntegrationAccount).toHaveBeenCalledWith({ ...target, dryRun: true });
+    expect(removeAwsLogSubscriptionsBeforeDisconnect).not.toHaveBeenCalled();
+
+    vi.mocked(removeAwsLogSubscriptionsBeforeDisconnect).mockResolvedValueOnce({ error: "Superlog could not remove the log subscriptions in us-east-1", ok: false });
+    vi.mocked(deleteIntegrationAccount).mockResolvedValueOnce({ status: "removable" });
+    const blocked = await remove();
+    expect(blocked.status).toBe(409);
+    await expect(blocked.json()).resolves.toEqual({ error: "Superlog could not remove the log subscriptions in us-east-1" });
+    expect(deleteIntegrationAccount).toHaveBeenCalledTimes(2);
+
+    vi.mocked(deleteIntegrationAccount).mockResolvedValueOnce({ status: "removable" }).mockResolvedValueOnce({ status: "removed" });
+    const removed = await remove();
+    expect(removed.status).toBe(200);
+    expect(removeAwsLogSubscriptionsBeforeDisconnect).toHaveBeenCalledWith({ integrationAccountId: id, organizationId: tenant.organizationId });
+    expect(deleteIntegrationAccount).toHaveBeenLastCalledWith(target);
+    // The subscriptions go before the connection does.
+    const cleanupOrder = vi.mocked(removeAwsLogSubscriptionsBeforeDisconnect).mock.invocationCallOrder.at(-1)!;
+    const deleteOrder = vi.mocked(deleteIntegrationAccount).mock.invocationCallOrder.at(-1)!;
+    expect(cleanupOrder).toBeLessThan(deleteOrder);
+    expect(restoreAwsLogSubscriptions).not.toHaveBeenCalled();
+  });
+
+  it("puts an AWS connection's subscriptions back when it becomes used during the removal", async () => {
+    const id = "30000000-0000-4000-8000-000000000000";
+    vi.mocked(removeAwsLogSubscriptionsBeforeDisconnect).mockResolvedValueOnce({ left: [], ok: true, removed: ["eu-west-1"] });
+    vi.mocked(deleteIntegrationAccount)
+      .mockResolvedValueOnce({ status: "removable" })
+      .mockResolvedValueOnce({ automationNames: ["Nightly triage"], status: "in_use" });
+    const response = await app.request(`/api/integrations/aws/accounts/${id}`, { method: "DELETE" });
+    expect(response.status).toBe(409);
+    expect(restoreAwsLogSubscriptions).toHaveBeenCalledWith({ integrationAccountId: id, organizationId: tenant.organizationId, regions: ["eu-west-1"] });
+  });
+
   it("removes a Signal source's connection for its own provider only", async () => {
     vi.mocked(deleteIntegrationAccount).mockResolvedValue({ status: "removed" });
 
@@ -2185,6 +2433,54 @@ describe("integration callback routing", () => {
       integrationAccountId: "30000000-0000-4000-8000-000000000000",
       organizationId: tenant.organizationId,
       provider: "datadog",
+    });
+  });
+
+  it("removes an Axiom connection from Signal setup", async () => {
+    vi.mocked(deleteIntegrationAccount).mockResolvedValue({ status: "removed" });
+
+    const response = await app.request(
+      "/api/integrations/axiom/accounts/30000000-0000-4000-8000-000000000000",
+      { method: "DELETE" },
+    );
+
+    expect(response.status).toBe(200);
+    expect(deleteIntegrationAccount).toHaveBeenCalledWith({
+      integrationAccountId: "30000000-0000-4000-8000-000000000000",
+      organizationId: tenant.organizationId,
+      provider: "axiom",
+    });
+  });
+
+  it("removes a Langfuse connection from Signal setup", async () => {
+    vi.mocked(deleteIntegrationAccount).mockResolvedValue({ status: "removed" });
+
+    const response = await app.request(
+      "/api/integrations/langfuse/accounts/30000000-0000-4000-8000-000000000000",
+      { method: "DELETE" },
+    );
+
+    expect(response.status).toBe(200);
+    expect(deleteIntegrationAccount).toHaveBeenCalledWith({
+      integrationAccountId: "30000000-0000-4000-8000-000000000000",
+      organizationId: tenant.organizationId,
+      provider: "langfuse",
+    });
+  });
+
+  it("removes a Braintrust connection from Signal setup", async () => {
+    vi.mocked(deleteIntegrationAccount).mockResolvedValue({ status: "removed" });
+
+    const response = await app.request(
+      "/api/integrations/braintrust/accounts/30000000-0000-4000-8000-000000000000",
+      { method: "DELETE" },
+    );
+
+    expect(response.status).toBe(200);
+    expect(deleteIntegrationAccount).toHaveBeenCalledWith({
+      integrationAccountId: "30000000-0000-4000-8000-000000000000",
+      organizationId: tenant.organizationId,
+      provider: "braintrust",
     });
   });
 
@@ -3184,6 +3480,7 @@ describe("integration callback routing", () => {
 
     const response = await app.request(
       "/api/integrations/axiom/start?returnTo=%2Fagents%2Fnew",
+      sameOrigin,
     );
 
     expect(response.status).toBe(302);
@@ -3226,7 +3523,7 @@ describe("integration callback routing", () => {
     vi.mocked(createIntegrationConnectionState).mockResolvedValue("oauth-state");
     vi.mocked(beginCustomMcpOAuth).mockRejectedValue(new Error("OAuth failed"));
 
-    const response = await app.request("/api/integrations/axiom/start");
+    const response = await app.request("/api/integrations/axiom/start", sameOrigin);
 
     expect(response.status).toBe(302);
     expect(upsertIntegrationAccount).not.toHaveBeenCalled();
@@ -3489,6 +3786,7 @@ describe("integration callback routing", () => {
 
     const response = await app.request(
       "/api/integrations/posthog/start?returnTo=%2Fagents%2Fnew",
+      sameOrigin,
     );
 
     expect(upsertIntegrationAccount).not.toHaveBeenCalled();
@@ -3509,6 +3807,7 @@ describe("integration callback routing", () => {
       connectionState: "oauth-state",
       mcpUrl: POSTHOG_MCP_URL,
       redirectUrl: "https://responder.example/api/integrations/posthog/callback",
+      scope: postHogOAuthScope("read_only"),
     });
     expect(encryptCredentials).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -3532,6 +3831,7 @@ describe("integration callback routing", () => {
 
     const response = await app.request(
       "/api/integrations/posthog/start?returnTo=%2Fautomations%2Fnew&mode=read_write",
+      sameOrigin,
     );
 
     expect(response.status).toBe(302);
@@ -3539,12 +3839,40 @@ describe("integration callback routing", () => {
       connectionState: "oauth-state",
       mcpUrl: POSTHOG_READ_WRITE_MCP_URL,
       redirectUrl: "https://responder.example/api/integrations/posthog/callback",
+      scope: postHogOAuthScope("read_write"),
     });
     expect(encryptCredentials).toHaveBeenLastCalledWith(
       expect.objectContaining({
         accessLevel: "read_write",
         mcpUrl: POSTHOG_READ_WRITE_MCP_URL,
       }),
+    );
+  });
+
+  it("starts Signal PostHog OAuth read-only with Signal's scopes", async () => {
+    vi.stubEnv("BETTER_AUTH_URL", "https://responder.example");
+    vi.mocked(encryptCredentials).mockReturnValue("encrypted-credentials");
+    vi.mocked(createIntegrationConnectionState).mockResolvedValue("oauth-state");
+    vi.mocked(beginCustomMcpOAuth).mockResolvedValue({
+      authorizationUrl: "https://us.posthog.com/oauth/authorize",
+      oauth: { codeVerifier: "pkce-verifier" },
+    });
+    vi.mocked(updateIntegrationConnectionStateMetadata).mockResolvedValue(true);
+
+    const response = await app.request(
+      "/api/integrations/posthog/start?returnTo=%2Fsignal%2Fsetup%2Fposthog&mode=signal",
+      sameOrigin,
+    );
+
+    expect(response.status).toBe(302);
+    expect(beginCustomMcpOAuth).toHaveBeenCalledWith({
+      connectionState: "oauth-state",
+      mcpUrl: POSTHOG_MCP_URL,
+      redirectUrl: "https://responder.example/api/integrations/posthog/callback",
+      scope: postHogOAuthScope("signal"),
+    });
+    expect(encryptCredentials).toHaveBeenLastCalledWith(
+      expect.objectContaining({ accessLevel: "read_only", mcpUrl: POSTHOG_MCP_URL }),
     );
   });
 
@@ -3672,6 +4000,7 @@ describe("integration callback routing", () => {
 
     const response = await app.request(
       "/api/integrations/cloudflare/start?returnTo=%2Fautomations%2Fnew",
+      sameOrigin,
     );
 
     expect(upsertIntegrationAccount).not.toHaveBeenCalled();
@@ -3764,15 +4093,18 @@ describe("integration callback routing", () => {
 
     const redeploy = await app.request(
       "/api/integrations/railway/start?mode=redeploy&returnTo=%2Fsettings%2Ftag-mode",
+      sameOrigin,
     );
-    const readOnly = await app.request("/api/integrations/railway/start?mode=admin");
+    const readOnly = await app.request("/api/integrations/railway/start?mode=admin", sameOrigin);
 
     expect(redeploy.status).toBe(302);
     expect(readOnly.status).toBe(302);
     expect(redeploy.headers.get("location")).toBe("https://backboard.railway.com/oauth/auth");
+    // Both ask for member access, which Railway needs to read logs; the mode
+    // decides whether runs may redeploy.
     expect(vi.mocked(beginCustomMcpOAuth).mock.calls.map(([input]) => input.scope)).toEqual([
       "openid email profile offline_access workspace:member",
-      "openid email profile offline_access workspace:viewer",
+      "openid email profile offline_access workspace:member",
     ]);
     expect(beginCustomMcpOAuth).toHaveBeenCalledWith(expect.objectContaining({
       clientMetadataUrl: "https://responder.example/api/integrations/railway/client-metadata.json",
@@ -3792,7 +4124,7 @@ describe("integration callback routing", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       client_id: "https://responder.example/api/integrations/railway/client-metadata.json",
-      client_name: "Responder",
+      client_name: "Superlog",
       grant_types: ["authorization_code", "refresh_token"],
       redirect_uris: ["https://responder.example/api/integrations/railway/callback"],
       token_endpoint_auth_method: "none",
@@ -3868,7 +4200,7 @@ describe("integration callback routing", () => {
     }));
   });
 
-  it("refuses a read-only Railway grant with member access", async () => {
+  it("refuses a Railway grant beyond member access", async () => {
     vi.stubEnv("BETTER_AUTH_URL", "https://responder.example");
     vi.mocked(consumeIntegrationConnectionState).mockResolvedValue({
       organizationId: tenant.organizationId,
@@ -3885,7 +4217,7 @@ describe("integration callback routing", () => {
     vi.mocked(finishCustomMcpOAuth).mockResolvedValue({
       tokens: {
         access_token: "railway-access-token",
-        scope: "openid workspace:member",
+        scope: "openid workspace:admin",
         token_type: "bearer",
       },
     });
@@ -4102,6 +4434,77 @@ describe("integration callback routing", () => {
         provider: "langfuse",
       }),
     );
+  });
+
+  it("validates and encrypts a Braintrust API key with its organization's data plane", async () => {
+    vi.stubEnv("BETTER_AUTH_URL", "https://responder.example");
+    vi.mocked(getActiveTenant).mockResolvedValue(tenant);
+    vi.mocked(encryptCredentials).mockReturnValue("encrypted-credentials");
+    vi.mocked(upsertIntegrationAccount).mockResolvedValue(
+      "30000000-0000-4000-8000-000000000000",
+    );
+    vi.mocked(braintrustAccount).mockResolvedValue({
+      apiUrl: "https://api-eu.braintrust.dev",
+      displayName: "Example",
+      externalAccountId: "org-1",
+      metadata: {
+        apiUrl: "https://api-eu.braintrust.dev",
+        organizationId: "org-1",
+        organizationName: "Example",
+      },
+      orgId: "org-1",
+      orgName: "Example",
+    });
+
+    const response = await app.request("/api/integrations/braintrust/connect", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ apiKey: "sk-example-key", returnTo: "/agents/new" }),
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      accountId: "30000000-0000-4000-8000-000000000000",
+      redirectUrl:
+        "https://responder.example/agents/new?integration=braintrust&status=connected&integration_account_id=30000000-0000-4000-8000-000000000000",
+    });
+    expect(braintrustAccount).toHaveBeenCalledWith({ apiKey: "sk-example-key" });
+    expect(encryptCredentials).toHaveBeenCalledWith({
+      apiKey: "sk-example-key",
+      apiUrl: "https://api-eu.braintrust.dev",
+      authType: "api_key",
+      orgId: "org-1",
+      orgName: "Example",
+    });
+    expect(upsertIntegrationAccount).toHaveBeenCalledWith(
+      expect.objectContaining({
+        encryptedCredentials: "encrypted-credentials",
+        externalAccountId: "org-1",
+        organizationId: tenant.organizationId,
+        provider: "braintrust",
+      }),
+    );
+  });
+
+  it("asks for the Braintrust organization when the key reaches several", async () => {
+    vi.mocked(getActiveTenant).mockResolvedValue(tenant);
+    vi.mocked(braintrustAccount).mockRejectedValue(
+      new BraintrustOrganizationError(
+        "This API key reaches several Braintrust organizations. Enter the organization name.",
+      ),
+    );
+
+    const response = await app.request("/api/integrations/braintrust/connect", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ apiKey: "sk-example-key" }),
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: "This API key reaches several Braintrust organizations. Enter the organization name.",
+    });
+    expect(upsertIntegrationAccount).not.toHaveBeenCalled();
   });
 
   it("offers the Grafana connection endpoint", async () => {
@@ -4907,6 +5310,251 @@ describe("DevRev connections", () => {
   });
 });
 
+describe("Jira connections", () => {
+  const accountId = "30000000-0000-4000-8000-000000000000";
+
+  function connect(body: Record<string, unknown> = {}) {
+    return app.request("/api/integrations/jira/connect", {
+      body: JSON.stringify({
+        email: "dev@example.com",
+        returnTo: "/signal/setup/notifications",
+        siteUrl: "example.atlassian.net/jira/your-work",
+        token: "jira-token",
+        ...body,
+      }),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    });
+  }
+
+  beforeEach(() => {
+    vi.stubEnv("BETTER_AUTH_URL", "https://responder.example");
+    vi.mocked(getActiveTenant).mockResolvedValue(tenant);
+    vi.mocked(organizationHasCapability).mockResolvedValue(true);
+    vi.mocked(encryptCredentials).mockImplementation((value) => JSON.stringify(value));
+    vi.mocked(getJiraAccount).mockResolvedValue({ accountId: "account-1", displayName: "Dev Example", siteName: "Example" });
+    vi.mocked(upsertIntegrationAccount).mockResolvedValue(accountId);
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it("checks the token against the site and saves one connection per site", async () => {
+    const response = await connect();
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      accountId,
+      redirectUrl: "https://responder.example/signal/setup/notifications?integration=jira&status=connected",
+    });
+    const auth = { siteUrl: "https://example.atlassian.net", email: "dev@example.com", token: "jira-token" };
+    expect(getJiraAccount).toHaveBeenCalledWith(auth);
+    expect(upsertIntegrationAccount).toHaveBeenCalledWith({
+      credentialKeyVersion: 1,
+      displayName: "Example",
+      encryptedCredentials: JSON.stringify({ authType: "api_token", ...auth }),
+      externalAccountId: "example.atlassian.net",
+      metadata: { siteUrl: "https://example.atlassian.net", accountName: "Dev Example", atlassianAccountId: "account-1" },
+      organizationId: tenant.organizationId,
+      provider: "jira",
+    });
+  });
+
+  it("answers with a connection error when the connection cannot be saved", async () => {
+    vi.mocked(upsertIntegrationAccount).mockRejectedValue(new Error("database unavailable"));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const response = await connect();
+
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toEqual({ error: "Unable to save the Jira connection" });
+  });
+
+  it("refuses sites that are not Jira Cloud", async () => {
+    const response = await connect({ siteUrl: "https://jira.internal.example" });
+
+    expect(response.status).toBe(400);
+    expect(getJiraAccount).not.toHaveBeenCalled();
+    expect(upsertIntegrationAccount).not.toHaveBeenCalled();
+  });
+
+  it("rejects an email and token Jira does not accept", async () => {
+    vi.mocked(getJiraAccount).mockRejectedValue(new JiraApiError("account lookup", 401));
+
+    const response = await connect();
+
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toEqual({ error: "Jira rejected the email and API token for this site" });
+    expect(upsertIntegrationAccount).not.toHaveBeenCalled();
+  });
+
+  it("is available only with Signal", async () => {
+    vi.mocked(listOrganizationIntegrationAccounts).mockResolvedValue([]);
+    const listed = await (await app.request("/api/integrations")).json();
+    expect(listed.integrations).toContainEqual(expect.objectContaining({
+      connectUrl: "/api/integrations/jira/connect",
+      id: "jira",
+      oauthConnectUrl: null,
+    }));
+
+    vi.mocked(organizationHasCapability).mockImplementation(async (_organizationId, capability) => capability !== "signal");
+    const hidden = await (await app.request("/api/integrations")).json();
+    expect(hidden.integrations).not.toContainEqual(expect.objectContaining({ id: "jira" }));
+    expect((await connect()).status).toBe(404);
+    expect(getJiraAccount).not.toHaveBeenCalled();
+  });
+
+  describe("with Atlassian OAuth", () => {
+    const tokens = { accessToken: "jira-access", refreshToken: "jira-refresh", expiresAt: 1_900_000_000_000, scope: "read:jira-work write:jira-work offline_access" };
+    const site = { cloudId: "cloud-1", siteUrl: "https://example.atlassian.net", name: "Example" };
+    const otherSite = { cloudId: "cloud-2", siteUrl: "https://example-dev.atlassian.net", name: "Example Dev" };
+
+    beforeEach(() => {
+      vi.stubEnv("JIRA_CLIENT_ID", "jira-client");
+      vi.stubEnv("JIRA_CLIENT_SECRET", "jira-secret");
+      vi.mocked(consumeIntegrationConnectionState).mockResolvedValue({
+        organizationId: tenant.organizationId,
+        userId: tenant.user.id,
+        returnTo: "/signal/setup/notifications",
+        codeVerifier: null,
+        metadata: {},
+      });
+      vi.mocked(exchangeJiraOAuthCode).mockResolvedValue(tokens);
+    });
+
+    it("offers the consent screen instead of the token form", async () => {
+      vi.mocked(listOrganizationIntegrationAccounts).mockResolvedValue([]);
+      const listed = await (await app.request("/api/integrations")).json();
+      expect(listed.integrations).toContainEqual(expect.objectContaining({
+        connectUrl: "/api/integrations/jira/connect",
+        id: "jira",
+        oauthConnectUrl: "/api/integrations/jira/start",
+      }));
+
+      vi.mocked(createIntegrationConnectionState).mockResolvedValue("jira-state");
+      const response = await app.request("/api/integrations/jira/start?returnTo=%2Fsignal%2Fsetup%2Fnotifications", sameOrigin);
+
+      expect(response.status).toBe(302);
+      const location = new URL(response.headers.get("location")!);
+      expect(`${location.origin}${location.pathname}`).toBe("https://auth.atlassian.com/authorize");
+      expect(Object.fromEntries(location.searchParams)).toEqual({
+        audience: "api.atlassian.com",
+        client_id: "jira-client",
+        prompt: "consent",
+        redirect_uri: "https://responder.example/api/integrations/jira/callback",
+        response_type: "code",
+        scope: "read:jira-work write:jira-work offline_access",
+        state: "jira-state",
+      });
+      expect(createIntegrationConnectionState).toHaveBeenCalledWith({
+        organizationId: tenant.organizationId,
+        userId: tenant.user.id,
+        provider: "jira",
+        returnTo: "/signal/setup/notifications",
+        routingUrl: "https://responder.example/api/integrations/jira/callback",
+      });
+    });
+
+    it("saves the one granted site without the Atlassian account", async () => {
+      vi.mocked(listJiraAccessibleSites).mockResolvedValue([site]);
+
+      const response = await app.request("/api/integrations/jira/callback?state=jira-state&code=jira-code");
+
+      expect(response.status).toBe(302);
+      expect(response.headers.get("location")).toBe(
+        `https://responder.example/signal/setup/notifications?integration=jira&status=connected&integration_account_id=${accountId}`,
+      );
+      expect(exchangeJiraOAuthCode).toHaveBeenCalledWith({
+        code: "jira-code",
+        redirectUri: "https://responder.example/api/integrations/jira/callback",
+      });
+      expect(listJiraAccessibleSites).toHaveBeenCalledWith("jira-access");
+      expect(upsertIntegrationAccount).toHaveBeenCalledWith({
+        credentialKeyVersion: 1,
+        displayName: "Example",
+        encryptedCredentials: JSON.stringify({ authType: "jira_oauth", siteUrl: site.siteUrl, cloudId: "cloud-1", ...tokens }),
+        externalAccountId: "example.atlassian.net",
+        metadata: { authType: "jira_oauth", cloudId: "cloud-1", siteUrl: site.siteUrl },
+        organizationId: tenant.organizationId,
+        provider: "jira",
+        status: "connected",
+      });
+    });
+
+    it("lets the member choose when several sites were granted", async () => {
+      vi.mocked(listJiraAccessibleSites).mockResolvedValue([site, otherSite]);
+      vi.mocked(createIntegrationConnectionState).mockResolvedValue("selection-state");
+
+      const callback = await app.request("/api/integrations/jira/callback?state=jira-state&code=jira-code");
+
+      expect(callback.headers.get("location")).toBe(
+        "https://responder.example/signal/setup/context/jira?next=notifications&integration=jira&status=select_site&selection_state=selection-state",
+      );
+      expect(upsertIntegrationAccount).not.toHaveBeenCalled();
+      const selection = { tokens, sites: [site, otherSite] };
+      expect(createIntegrationConnectionState).toHaveBeenCalledWith({
+        organizationId: tenant.organizationId,
+        provider: "jira",
+        userId: tenant.user.id,
+        metadata: { encryptedCredentials: JSON.stringify(selection) },
+        returnTo: "/signal/setup/notifications",
+      });
+
+      const pending = { organizationId: tenant.organizationId, userId: tenant.user.id, returnTo: "/signal/setup/notifications", codeVerifier: null, metadata: { encryptedCredentials: "encrypted-selection" } };
+      vi.mocked(getIntegrationConnectionState).mockResolvedValue(pending);
+      vi.mocked(consumeIntegrationConnectionState).mockResolvedValue(pending);
+      vi.mocked(decryptCredentials).mockReturnValue(selection);
+
+      const sites = await app.request("/api/integrations/jira/sites?state=selection-state");
+      await expect(sites.json()).resolves.toEqual({ sites: [site, otherSite] });
+
+      const choose = (cloudId: string) => app.request("/api/integrations/jira/select-site", {
+        body: JSON.stringify({ cloudId, selectionState: "selection-state" }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      });
+      vi.mocked(consumeIntegrationConnectionState).mockClear();
+      expect((await choose("cloud-3")).status).toBe(403);
+      expect(upsertIntegrationAccount).not.toHaveBeenCalled();
+      // A refused choice leaves the selection for another try.
+      expect(consumeIntegrationConnectionState).not.toHaveBeenCalled();
+
+      const chosen = await choose("cloud-2");
+      expect(chosen.status).toBe(200);
+      await expect(chosen.json()).resolves.toEqual({
+        accountId,
+        redirectUrl: `https://responder.example/signal/setup/notifications?integration=jira&status=connected&integration_account_id=${accountId}`,
+      });
+      expect(upsertIntegrationAccount).toHaveBeenCalledWith(expect.objectContaining({
+        externalAccountId: "example-dev.atlassian.net",
+        metadata: { authType: "jira_oauth", cloudId: "cloud-2", siteUrl: otherSite.siteUrl },
+      }));
+    });
+
+    it("reports a grant with no Jira site", async () => {
+      vi.mocked(listJiraAccessibleSites).mockResolvedValue([]);
+
+      const response = await app.request("/api/integrations/jira/callback?state=jira-state&code=jira-code");
+
+      expect(response.headers.get("location")).toBe(
+        "https://responder.example/signal/setup/notifications?integration=jira&status=error&reason=no_jira_site",
+      );
+      expect(upsertIntegrationAccount).not.toHaveBeenCalled();
+    });
+
+    it("reports a cancelled consent", async () => {
+      const response = await app.request("/api/integrations/jira/callback?state=jira-state&error=access_denied");
+
+      expect(response.headers.get("location")).toBe(
+        "https://responder.example/signal/setup/notifications?integration=jira&status=error&reason=cancelled",
+      );
+      expect(exchangeJiraOAuthCode).not.toHaveBeenCalled();
+    });
+  });
+});
+
 describe("SigNoz connections", () => {
   const accountId = "30000000-0000-4000-8000-000000000000";
 
@@ -5342,5 +5990,102 @@ describe("Better Stack connections", () => {
     expect(hidden.integrations).not.toContainEqual(expect.objectContaining({ id: "betterstack" }));
     expect((await connect()).status).toBe(404);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("connection start links", () => {
+  beforeEach(() => {
+    vi.stubEnv("BETTER_AUTH_URL", "https://responder.example");
+    vi.stubEnv("SLACK_CLIENT_ID", "slack-client");
+    vi.stubEnv("SLACK_CLIENT_SECRET", "slack-secret");
+    vi.stubEnv("SLACK_SIGNING_SECRET", "slack-signing-secret");
+    vi.mocked(getActiveTenant).mockResolvedValue(tenant);
+    vi.mocked(organizationHasCapability).mockResolvedValue(true);
+    vi.mocked(createIntegrationConnectionState).mockResolvedValue("slack-state");
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    ["another site", { "sec-fetch-site": "cross-site" }],
+    ["a sibling address", { "sec-fetch-site": "same-site" }],
+    ["outside a browser page", { "sec-fetch-site": "none" }],
+    ["a browser that does not say", {}],
+  ])("asks before connecting from a link opened from %s", async (_from, headers) => {
+    const response = await app.request(
+      "/api/integrations/slack/start?returnTo=%2Fsettings%3Ftab%3D1",
+      { headers },
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/html");
+    expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    expect(response.headers.get("x-frame-options")).toBe("DENY");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const page = await response.text();
+    expect(page).toContain("Connect Slack?");
+    expect(page).toContain("Acme &lt;Ops&gt;");
+    expect(page).toContain(
+      '<form method="post" action="/api/integrations/slack/start?returnTo=%2Fsettings%3Ftab%3D1">',
+    );
+    expect(createIntegrationConnectionState).not.toHaveBeenCalled();
+  });
+
+  it("starts right away from Superlog's own pages", async () => {
+    const response = await app.request("/api/integrations/slack/start", sameOrigin);
+
+    expect(response.status).toBe(302);
+    expect(new URL(response.headers.get("location")!).origin).toBe("https://slack.com");
+    expect(createIntegrationConnectionState).toHaveBeenCalledOnce();
+  });
+
+  it("starts from the confirmation page's same-origin post", async () => {
+    const response = await app.request("/api/integrations/slack/start?returnTo=%2Fsettings", {
+      headers: { "sec-fetch-site": "same-origin" },
+      method: "POST",
+    });
+
+    expect(response.status).toBe(302);
+    expect(new URL(response.headers.get("location")!).searchParams.get("state")).toBe("slack-state");
+    expect(createIntegrationConnectionState).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "slack", returnTo: "/settings" }),
+    );
+  });
+
+  it("starts from a post that names this application's origin when the browser does not say where it came from", async () => {
+    const response = await app.request("/api/integrations/slack/start", {
+      headers: { origin: "https://responder.example" },
+      method: "POST",
+    });
+
+    expect(response.status).toBe(302);
+  });
+
+  it.each([
+    ["another site", { "sec-fetch-site": "cross-site", origin: "https://attacker.example" }],
+    ["a sibling address", { "sec-fetch-site": "same-site", origin: "https://docs.responder.example" }],
+    ["an unknown origin", { origin: "https://attacker.example" }],
+    ["no origin at all", {}],
+  ])("refuses a post from %s", async (_from, headers) => {
+    const response = await app.request("/api/integrations/slack/start", {
+      headers,
+      method: "POST",
+    });
+
+    expect(response.status).toBe(403);
+    expect(createIntegrationConnectionState).not.toHaveBeenCalled();
+  });
+
+  it("still asks signed-out visitors to sign in first", async () => {
+    vi.mocked(getActiveTenant).mockResolvedValue({ ok: false, error: "Unauthorized", status: 401 });
+
+    const response = await app.request("/api/integrations/slack/start", {
+      headers: { "sec-fetch-site": "cross-site" },
+    });
+
+    expect(response.status).toBe(401);
   });
 });

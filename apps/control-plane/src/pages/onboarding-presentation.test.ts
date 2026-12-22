@@ -33,6 +33,8 @@ describe("onboarding steps", () => {
     expect(onboardingStepAtPath("/onboarding/")).toBe("code");
     expect(onboardingStepAtPath("/onboarding")).toBe("code");
     expect(onboardingStepAtPath("/onboarding-guide")).toBeNull();
+    expect(onboardingStepAtPath("/onboarding/product")).toBeNull();
+    expect(onboardingStepAtPath("/onboarding/telemetry")).toBeNull();
     expect(onboardingStepAtPath("/app")).toBeNull();
   });
 });
@@ -53,6 +55,21 @@ describe("returnedConnectionError", () => {
       .toBe("The connection could not be completed.");
     expect(returnedConnectionError("?integration=posthog&status=error&reason=cancelled", "posthog"))
       .toBe("The connection was cancelled.");
+  });
+
+  it("tells the person who can connect a GitHub installation they cannot fully see", () => {
+    expect(returnedConnectionError("?integration=github&status=error&reason=partial_repository_access", "github"))
+      .toMatch(/organization owner or admin, or someone with access to every repository of that installation/u);
+  });
+
+  it("tells the person who can connect a GitHub installation they can only partly write to", () => {
+    expect(returnedConnectionError("?integration=github&status=error&reason=read_only_repository_access", "github"))
+      .toMatch(/write access to every repository of that installation/u);
+  });
+
+  it("tells the person who can connect a Slack workspace another Superlog workspace holds", () => {
+    expect(returnedConnectionError("?integration=slack&status=error&reason=slack_team_connected_elsewhere", "slack"))
+      .toMatch(/owner or admin of that Superlog workspace/u);
   });
 
   it("ignores other providers, successful connections, and plain visits", () => {

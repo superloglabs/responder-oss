@@ -2,7 +2,8 @@ import { Daytona } from "@daytona/sdk";
 import type { DaytonaSandboxSession } from "@openai/agents-extensions/sandbox/daytona";
 import { daytonaClientOptions, requireDaytonaClientConfig } from "@responder/core/daytona-config";
 import { expect, it } from "vitest";
-import { codexCliVersion, prepareCodexAutomationHarness, subscriptionPermissionConfig } from "./codex-automation-harness.js";
+import { subscriptionCliVersion } from "@responder/core/automations/chatgpt-subscription";
+import { prepareCodexAutomationHarness, subscriptionPermissionConfig } from "./codex-automation-harness.js";
 
 // Opt-in: creates one disposable sandbox, uses synthetic credentials, and makes
 // no inference requests. Run with LIVE_SUBSCRIPTION_SANDBOX_TEST=1 and runtime env.
@@ -21,7 +22,7 @@ it.skipIf(process.env.LIVE_SUBSCRIPTION_SANDBOX_TEST !== "1")("enforces the nati
     } } as unknown as DaytonaSandboxSession;
     await prepareCodexAutomationHarness(session, true);
     const quote = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`;
-    const executable = `/opt/responder/codex/${codexCliVersion}/node_modules/.bin/codex`;
+    const executable = `/opt/responder/codex/${subscriptionCliVersion}/node_modules/.bin/codex`;
     const prefix = `sudo -n --preserve-env=PATH -- ${executable} sandbox --permission-profile subscription ${subscriptionPermissionConfig.flatMap(value => ["--config", quote(value)]).join(" ")} -- /bin/sh -c `;
     for (const [command, succeeds] of [
       ["echo ok > /home/daytona/workspace/result && cat /home/daytona/workspace/result", true],

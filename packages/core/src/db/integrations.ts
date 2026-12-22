@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, count, eq, gt, inArray, isNotNull, isNull, like, lt, lte, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import { member } from "./auth-schema.js";
 import { getDatabase } from "./client.js";
 import {
   agents,
@@ -203,7 +204,7 @@ export async function updateIntegrationConnectionStateMetadata(input: {
   return rows.length > 0;
 }
 
-export async function upsertIntegrationAccount(input: {
+type IntegrationAccountInput = {
   organizationId: string;
   provider: IntegrationProvider;
   externalAccountId: string;
@@ -212,8 +213,16 @@ export async function upsertIntegrationAccount(input: {
   credentialKeyVersion?: number | null;
   metadata?: Record<string, unknown>;
   status?: "connected" | "error" | "pending";
-}): Promise<string> {
-  const db = getDatabase();
+};
+
+export async function upsertIntegrationAccount(input: IntegrationAccountInput): Promise<string> {
+  return upsertIntegrationAccountWith(getDatabase(), input);
+}
+
+async function upsertIntegrationAccountWith(
+  db: ReturnType<typeof getDatabase> | IntegrationTransaction,
+  input: IntegrationAccountInput,
+): Promise<string> {
   const inserted = await db
     .insert(integrationAccounts)
     .values({
@@ -327,12 +336,17 @@ export async function listRunningIntegrationAccountSetups(input: {
 
 export type IntegrationAccountRemoval =
   | { status: "removed" }
+  // A dry run found nothing that blocks the removal.
+  | { status: "removable" }
   | { status: "not_found" }
   | { status: "in_use"; automationNames: string[] }
   // Linear ticket records reference the account, whatever their status.
   | { status: "has_linear_tickets" };
 
+// Removes a connection unless an automation or Linear ticket records use it.
+// With `dryRun`, only checks, so a caller can do its own cleanup first.
 export async function deleteIntegrationAccount(input: {
+  dryRun?: boolean;
   integrationAccountId: string;
   organizationId: string;
   provider: IntegrationProvider;
@@ -376,6 +390,7 @@ export async function deleteIntegrationAccount(input: {
       .from(issueLinearTickets)
       .where(eq(issueLinearTickets.integrationAccountId, account.id));
     if ((linear?.tickets ?? 0) > 0) return { status: "has_linear_tickets" };
+    if (input.dryRun) return { status: "removable" };
 
     // Only superseded automation versions still point at the account. They
     // no longer run, so their references go with it.
@@ -1420,8 +1435,48 @@ export function slackAccountOfApp(appId: string | undefined) {
     : undefined;
 }
 
+// Stores a Slack team's connection for an organization when the user may
+// connect it, and returns null otherwise. A team no organization holds may be
+// connected by anyone Slack lets install the app, and the organization that
+// holds it may connect it again. Connecting a team another organization holds
+// needs an owner or admin of a holding organization, so a member of a
+// company's Slack cannot bring that Slack into a workspace of their own. A
+// held connection counts in any status. The check and the write hold a lock
+// on the team, so two first connections cannot both pass.
+export async function connectSlackTeamAccount(
+  input: Omit<IntegrationAccountInput, "provider"> & { userId: string },
+): Promise<string | null> {
+  const { userId, ...account } = input;
+  return getDatabase().transaction(async (tx) => {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtext(${`slack_team:${account.externalAccountId}`}))`,
+    );
+    const holders = await tx
+      .selectDistinct({ organizationId: integrationAccounts.organizationId })
+      .from(integrationAccounts)
+      .where(
+        and(
+          eq(integrationAccounts.provider, "slack"),
+          eq(integrationAccounts.externalAccountId, account.externalAccountId),
+        ),
+      );
+    const holderIds = holders.map((holder) => holder.organizationId);
+    if (holderIds.length > 0 && !holderIds.includes(account.organizationId)) {
+      const memberships = await tx
+        .select({ role: member.role })
+        .from(member)
+        .where(and(eq(member.userId, userId), inArray(member.organizationId, holderIds)));
+      const allowed = memberships.some(({ role }) =>
+        role.split(",").some((value) => ["owner", "admin"].includes(value.trim())),
+      );
+      if (!allowed) return null;
+    }
+    return upsertIntegrationAccountWith(tx, { ...account, provider: "slack" });
+  });
+}
+
 // Every organization connected to a Slack workspace through the same app can
-// write to a person's messages tab with any of their tokens.
+// write to a person's messages tab with any of their tokens. Oldest first.
 export async function listConnectedSlackAccountsForTeam(teamId: string, appId?: string) {
   return getDatabase()
     .select({
@@ -1440,7 +1495,7 @@ export async function listConnectedSlackAccountsForTeam(teamId: string, appId?: 
         slackAccountOfApp(appId),
       ),
     )
-    .orderBy(integrationAccounts.createdAt);
+    .orderBy(integrationAccounts.createdAt, integrationAccounts.id);
 }
 
 // True for one caller at a time, and never after the welcome was sent. A

@@ -5,19 +5,43 @@ Signal is an optional product area behind the organization capability named
 with Settings in a separate Workspace group; Automations and telemetry are not
 in its navigation. Direct Signal URLs also require the capability.
 
+A Signal workspace receives OpenTelemetry data without the `telemetry`
+capability: it creates ingest keys, lists the services sending data, reads its
+logs, traces, and metrics through the API and MCP, and has its errors grouped
+into issues, which Signal reads. Those issues send no notifications, wake no
+agents, and start no automations. Signal setup reads `GET
+/api/telemetry/services` and adds AWS and Google Cloud telemetry sources
+(`/api/telemetry/sources`). The other `/api/telemetry/*` routes, error issue
+pages, dashboards, alerts, and error notifications still need `telemetry`.
+
 For a newly created local workspace, set
-`RESPONDER_NEW_ORGANIZATION_CAPABILITIES=signal` before creating it.
+`RESPONDER_NEW_ORGANIZATION_CAPABILITIES=signal` before creating it. With
+`telemetry` listed too, the workspace chooses its product first; see
+[Choosing a product](architecture.md#choosing-a-product).
 
 The pages read and write `/api/signal/*`, which a deployment serves through its
 extension service (`RESPONDER_EXTENSION_*`, see `.env.example`). Without one,
 those requests fail and the pages show their errors.
 
+- **Setup** ends once Signal is turned on. After that the same settings are in
+  Settings, under Signal: Investigations, Sources, and Notifications
+  (`/settings/signal/*`). Where the deployment bills, the plan is in Billing.
 - **Setup** shows the workspace's real connections. Providers with their own
   connection dialog open it here; OAuth providers return to the same step.
-  Google Cloud and OpenTelemetry link to their settings pages. Repositories and
+  Google Cloud and OpenTelemetry link to their settings pages. The manage
+  page of a connected AWS account chooses, in its "Telemetry from" row, the
+  regions whose CloudWatch error
+  lines Superlog receives through log subscriptions (the CloudWatch stream
+  stack where a deployment has no log destinations); the Google Cloud page
+  reads the project into Superlog. Signal finds new errors in telemetry
+  Superlog receives, and reads Datadog and Grafana on a schedule only for a
+  workspace whose telemetry does not reach Superlog. Repositories and
   the findings channel come from the workspace's GitHub and Slack connections
   and are saved to Signal's settings. The last step is the plan: Pro ($100 a
-  month, up to 50 findings) or Max ($200 a month, up to 100). A Slack channel
+  month, 50 findings included, one seat) or Team ($200 a month, 100 findings
+  included, unlimited seats). Findings past the included ones cost $2.50 each
+  on both plans. Each card says which plan lets the workspace invite
+  teammates. A Slack channel
   must be chosen first. Choosing a plan opens checkout from
   `/api/signal/billing/checkout`. When checkout returns, the step waits up to
   10 seconds for the plan to be recorded and turns Signal on the first time;

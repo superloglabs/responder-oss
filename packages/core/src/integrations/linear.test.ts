@@ -298,6 +298,44 @@ describe("Linear issue API", () => {
     });
   });
 
+  it("labels the issue with the label name it is given", async () => {
+    const fetchImpl = linearApi({
+      ResponderLinearIssueLabel: { issueLabels: { nodes: [workspaceLabel] } },
+      ResponderCreateLinearIssue: createdIssue,
+    });
+    await createLinearIssue({
+      accessToken: "linear-token",
+      description: "Rendered description",
+      fetchImpl,
+      id: "81e37ee3-e8cf-4806-82f1-ad81fcd24dbd",
+      labelName: "Signal",
+      teamId: "team-id",
+      title: issue.title,
+    });
+
+    const lookup = requestFor(fetchImpl, "ResponderLinearIssueLabel");
+    expect(JSON.parse(lookup.body).variables).toEqual({ name: "Signal" });
+  });
+
+  it("uses the default label when the label name it is given is blank", async () => {
+    const fetchImpl = linearApi({
+      ResponderLinearIssueLabel: { issueLabels: { nodes: [workspaceLabel] } },
+      ResponderCreateLinearIssue: createdIssue,
+    });
+    await createLinearIssue({
+      accessToken: "linear-token",
+      description: "Rendered description",
+      fetchImpl,
+      id: "81e37ee3-e8cf-4806-82f1-ad81fcd24dbd",
+      labelName: "  ",
+      teamId: "team-id",
+      title: issue.title,
+    });
+
+    const lookup = requestFor(fetchImpl, "ResponderLinearIssueLabel");
+    expect(JSON.parse(lookup.body).variables).toEqual({ name: linearIssueLabelName() });
+  });
+
   it("sends the assignee, labels, priority, state, and parent when given", async () => {
     const fetchImpl = linearApi({
       ResponderLinearIssueLabel: { issueLabels: { nodes: [workspaceLabel] } },

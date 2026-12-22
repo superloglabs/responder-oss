@@ -8,11 +8,9 @@ import {
   type SlackThreadModeConfiguration,
 } from "../agents/config.js";
 import { LINEAR_AUTH_VERSION } from "../integrations/linear.js";
-import { member } from "./auth-schema.js";
 import { getDatabase } from "./client.js";
 import { organizationHasCapability } from "./organization-capabilities.js";
 import { slackAccountOfApp } from "./integrations.js";
-import { getOldestOrganizationOwner } from "./organizations.js";
 import {
   agentConfigVersions,
   agentModelUsage,
@@ -46,13 +44,16 @@ export class AgentConfigurationError extends Error {
       | "agent_not_found"
       | "integration_not_found"
       | "resource_not_found"
-      | "repository_not_found",
+      | "repository_not_found"
+      | "slack_post_only",
   ) {
     super(message);
   }
 }
 
-// A direct message reaches tag mode only, as a mention does.
+// A direct message reaches tag mode only, as a mention does. An organization
+// with tag mode on answers mentions with it rather than its mention agents.
+// `channelSelected` says whether the agent chose the event's channel by name.
 export async function findAgentsForSlackEvent(input: {
   // The Slack app the event was sent to.
   appId?: string;
@@ -64,6 +65,7 @@ export async function findAgentsForSlackEvent(input: {
 }): Promise<
   Array<{
     agentId: string;
+    channelSelected: boolean;
     integrationAccountId: string;
     organizationId: string;
     trigger: "slack_channel" | "slack_mention" | "slack_thread";
@@ -104,8 +106,13 @@ export async function findAgentsForSlackEvent(input: {
 
   const tagModeEvent = input.eventType === "app_mention" ||
     input.eventType === "direct_message";
-  const useSlackThreadMode =
-    tagModeEvent && rows.some((row) => row.purpose === "slack_thread");
+  const threadModeOrganizations = new Set(
+    tagModeEvent
+      ? rows
+        .filter((row) => row.purpose === "slack_thread")
+        .map((row) => row.organizationId)
+      : [],
+  );
 
   return rows
     .filter((row) => {
@@ -118,7 +125,10 @@ export async function findAgentsForSlackEvent(input: {
         return false;
       }
       if (row.purpose === "slack_thread") return tagModeEvent;
-      if (useSlackThreadMode || input.eventType === "direct_message") {
+      if (
+        threadModeOrganizations.has(row.organizationId) ||
+        input.eventType === "direct_message"
+      ) {
         return false;
       }
       if (row.triggerConfig.integrationAccountId !== row.integrationAccountId) return false;
@@ -139,6 +149,12 @@ export async function findAgentsForSlackEvent(input: {
     })
     .map((row) => ({
       agentId: row.agentId,
+      channelSelected: row.purpose !== "slack_thread" && (
+        ("channelId" in row.triggerConfig &&
+          row.triggerConfig.channelId === input.channelId) ||
+        ("channelIds" in row.triggerConfig &&
+          row.triggerConfig.channelIds.includes(input.channelId))
+      ),
       integrationAccountId: row.integrationAccountId,
       organizationId: row.organizationId,
       trigger: row.purpose === "slack_thread"
@@ -715,11 +731,32 @@ export async function updateAgent(input: {
   });
 }
 
+function slackPostOnlyTagModeError() {
+  return new AgentConfigurationError(
+    "Slack is connected to post only, so tag mode cannot read mentions",
+    "slack_post_only",
+  );
+}
+
 export async function setAgentEnabled(input: {
   agentId: string;
   organizationId: string;
   enabled: boolean;
 }): Promise<boolean> {
+  if (
+    input.enabled &&
+    await organizationHasCapability(input.organizationId, "slack_post_only")
+  ) {
+    const [agent] = await getDatabase()
+      .select({ purpose: agents.purpose })
+      .from(agents)
+      .where(and(
+        eq(agents.id, input.agentId),
+        eq(agents.organizationId, input.organizationId),
+      ))
+      .limit(1);
+    if (agent?.purpose === "slack_thread") throw slackPostOnlyTagModeError();
+  }
   const updatedAgents = await getDatabase()
     .update(agents)
     .set({ enabled: input.enabled, updatedAt: new Date() })
@@ -1171,36 +1208,6 @@ export async function getSlackThreadModeConfiguration(
   };
 }
 
-// The workspace member a Slack thread acts for when it changes the workspace:
-// whoever last saved tag mode, or else the oldest owner.
-export async function getSlackThreadModeActor(
-  organizationId: string,
-): Promise<string | null> {
-  const db = getDatabase();
-  const versions = await db
-    .select({ createdBy: agentConfigVersions.createdBy })
-    .from(agents)
-    .innerJoin(
-      agentConfigVersions,
-      eq(agentConfigVersions.id, agents.activeVersionId),
-    )
-    .innerJoin(
-      member,
-      and(
-        eq(member.userId, agentConfigVersions.createdBy),
-        eq(member.organizationId, organizationId),
-      ),
-    )
-    .where(
-      and(
-        eq(agents.organizationId, organizationId),
-        eq(agents.purpose, "slack_thread"),
-      ),
-    )
-    .limit(1);
-  return versions[0]?.createdBy ?? getOldestOrganizationOwner(organizationId);
-}
-
 // Drizzle wraps the Postgres error, so the violation is on its cause.
 function isSlackThreadModeConflict(error: unknown): boolean {
   for (let current = error; current; current = (current as { cause?: unknown }).cause) {
@@ -1243,6 +1250,12 @@ export async function saveSlackThreadModeConfiguration(input: {
       "Connect Slack before enabling tag mode",
       "integration_not_found",
     );
+  }
+  if (
+    input.configuration.enabled &&
+    await organizationHasCapability(input.organizationId, "slack_post_only")
+  ) {
+    throw slackPostOnlyTagModeError();
   }
 
   const configuration: AgentConfiguration = {
@@ -1302,11 +1315,25 @@ export async function saveSlackThreadModeConfiguration(input: {
 }
 
 // Connecting Slack turns tag mode on with its starting settings. A workspace
-// that already saved tag mode keeps its settings.
+// that already saved tag mode keeps its settings, unless its Slack is post
+// only, which turns tag mode off.
 export async function startDefaultSlackThreadMode(input: {
   organizationId: string;
   userId: string;
 }): Promise<void> {
+  // A post-only Slack install cannot read mentions, so tag mode saved before
+  // the workspace became post-only is turned off rather than kept.
+  if (await organizationHasCapability(input.organizationId, "slack_post_only")) {
+    await getDatabase()
+      .update(agents)
+      .set({ enabled: false, updatedAt: new Date() })
+      .where(and(
+        eq(agents.organizationId, input.organizationId),
+        eq(agents.purpose, "slack_thread"),
+        eq(agents.enabled, true),
+      ));
+    return;
+  }
   if (await getSlackThreadModeConfiguration(input.organizationId)) return;
   const [options, assistant] = await Promise.all([
     listAgentOptions(input.organizationId),

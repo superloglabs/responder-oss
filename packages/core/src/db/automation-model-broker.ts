@@ -315,6 +315,29 @@ export async function revokeAutomationModelBrokerGrant(input: {
     );
 }
 
+// Moves a subscription run's grant to Responder-funded inference, after the
+// organization's ChatGPT subscription refused the model. Only a live grant
+// that still serves a subscription changes. Returns whether it changed.
+export async function moveAutomationModelBrokerGrantToResponderInference(input: {
+  grantId: string;
+  organizationId: string;
+  runId: string;
+}, now = new Date()): Promise<boolean> {
+  const rows = await getDatabase()
+    .update(automationModelBrokerGrants)
+    .set({ contextOnly: false, encryptedCredentials: null, inferenceSource: "responder" })
+    .where(and(
+      eq(automationModelBrokerGrants.id, input.grantId),
+      eq(automationModelBrokerGrants.organizationId, input.organizationId),
+      eq(automationModelBrokerGrants.runId, input.runId),
+      eq(automationModelBrokerGrants.inferenceSource, "byos"),
+      isNull(automationModelBrokerGrants.revokedAt),
+      gt(automationModelBrokerGrants.expiresAt, now),
+    ))
+    .returning({ id: automationModelBrokerGrants.id });
+  return rows.length > 0;
+}
+
 export async function markAutomationModelBrokerGrantAllowanceExhausted(
   grantId: string,
   now = new Date(),
@@ -341,6 +364,37 @@ export async function automationModelBrokerGrantAllowanceExhausted(input: {
       eq(automationModelBrokerGrants.organizationId, input.organizationId),
       eq(automationModelBrokerGrants.runId, input.runId),
       isNotNull(automationModelBrokerGrants.allowanceExhaustedAt),
+    ))
+    .limit(1);
+  return rows.length > 0;
+}
+
+export async function markAutomationModelBrokerGrantProviderFailed(
+  grantId: string,
+  now = new Date(),
+): Promise<void> {
+  await getDatabase()
+    .update(automationModelBrokerGrants)
+    .set({ providerFailedAt: now })
+    .where(and(
+      eq(automationModelBrokerGrants.id, grantId),
+      isNull(automationModelBrokerGrants.providerFailedAt),
+    ));
+}
+
+export async function automationModelBrokerGrantProviderFailed(input: {
+  grantId: string;
+  organizationId: string;
+  runId: string;
+}): Promise<boolean> {
+  const rows = await getDatabase()
+    .select({ id: automationModelBrokerGrants.id })
+    .from(automationModelBrokerGrants)
+    .where(and(
+      eq(automationModelBrokerGrants.id, input.grantId),
+      eq(automationModelBrokerGrants.organizationId, input.organizationId),
+      eq(automationModelBrokerGrants.runId, input.runId),
+      isNotNull(automationModelBrokerGrants.providerFailedAt),
     ))
     .limit(1);
   return rows.length > 0;

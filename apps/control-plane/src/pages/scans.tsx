@@ -47,7 +47,7 @@ type ScanSource = {
   id: string;
   kind: "account" | "github" | "vercel";
   name: string;
-  provider: Exclude<ProviderGlyphId, "betterstack" | "devrev" | "discord" | "google" | "honeycomb" | "scan" | "signoz">;
+  provider: Exclude<ProviderGlyphId, "betterstack" | "devrev" | "discord" | "google" | "honeycomb" | "jira" | "render" | "scan" | "signoz">;
   resourceLabel: string;
   resources: Array<{
     description: string;
@@ -178,6 +178,17 @@ const initialSources: ScanSource[] = [
     name: "Langfuse",
     provider: "langfuse",
     resourceLabel: "projects",
+    resources: [],
+  },
+  {
+    id: "braintrust",
+    kind: "account",
+    connected: false,
+    description: "LLM logs, traces, scores, and experiments",
+    enabled: false,
+    name: "Braintrust",
+    provider: "braintrust",
+    resourceLabel: "organizations",
     resources: [],
   },
   {
@@ -594,6 +605,7 @@ export function ScansPage() {
       "custom_mcp",
       "upstash",
       "langfuse",
+      "braintrust",
       "supabase",
       "clickstack",
     ]);

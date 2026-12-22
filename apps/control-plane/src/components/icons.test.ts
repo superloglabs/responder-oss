@@ -26,6 +26,7 @@ describe("ProviderGlyph", () => {
     ["linear", "Linear", "LI"],
     ["posthog", "PostHog", "PH"],
     ["railway", "Railway", "RW"],
+    ["render", "Render", "RE"],
     ["sentry", "Sentry", "SE"],
     ["signoz", "SigNoz", "SZ"],
     ["slack", "Slack", "SL"],
@@ -100,6 +101,15 @@ describe("ProviderGlyph", () => {
     expect(markup).toContain("#FF5D5F");
     expect(markup).toContain("#4E9CFF");
     expect(markup).not.toContain(">LF</span>");
+  });
+
+  it("renders the Braintrust mark instead of a text abbreviation", () => {
+    const markup = renderToStaticMarkup(
+      createElement(ProviderGlyph, { provider: "braintrust" }),
+    );
+
+    expect(markup).toContain('aria-label="Braintrust"');
+    expect(markup).toContain("<svg");
   });
 
   it("renders the official Supabase mark instead of a text abbreviation", () => {

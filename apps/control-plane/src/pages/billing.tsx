@@ -1,640 +1,534 @@
-import { useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
-import { AppShell } from "../components/app-shell";
-import { BILLING_PLANS_ID, BillingPlans } from "../components/billing-plans";
-import { BillingSkeleton, ChartSkeleton } from "../components/screen-skeletons";
-import { SettingsHeading } from "../components/settings-heading";
-import { UsageChart } from "../components/usage-chart";
-import { UsageChoiceGroup, UsageRangeControl } from "../components/usage-history-view";
-import "../components/usage-history.css";
-import { planCatalog } from "../plan-catalog";
-import { canUpgrade } from "../plan-comparison";
-import { useDocumentTitle } from "../use-document-title";
-import { useUsageHistory } from "../use-usage-history";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { authClient } from "../auth-client";
+import { type BillingAccount, fetchBillingAccount, openBillingPortal } from "../billing-account-api";
 import {
-  formatUsage,
-  usageChart,
-  usageMetricLabels,
-  type UsageHistory,
-  type UsageHistoryDays,
-  type UsageMetric,
-} from "../usage-history-presentation";
+  billingDate,
+  cardDescription,
+  invoiceAmount,
+  invoiceDate,
+  invoiceStatus,
+  noInvoicesNote,
+  telemetrySent,
+} from "../billing-presentation";
+import { SettingsShell } from "../components/settings-shell";
+import { SpendChart } from "../components/spend-chart";
+import { Button } from "../design-system";
+import { useOrganizationCapabilities } from "../organization-capabilities";
+import { usesAutomations } from "../primary-navigation";
+import { cancelSignalPlan, canStartFreeFindings, onFreeFindings, resumeSignalPlan } from "../signal/model";
+import { PlanCards } from "../signal/plan";
+import { useSignalSetupState } from "../signal/setup-state";
+import { SettingsPage, SettingsRow } from "../signal/shared";
+import { dollars, failureMessage, freeFindingsUsed, useSignalBilling } from "../signal/use-billing";
+import { useDocumentTitle } from "../use-document-title";
+import {
+  cancelTelemetryPlan,
+  fetchTelemetryUsage,
+  resumeTelemetryPlan,
+  saveSpendLimit,
+  startCardCheckout,
+  type TelemetryUsage,
+} from "../workspace-home-api";
+import {
+  formatBytes,
+  formatDollars,
+  freeWeek,
+  freeWeekEnd,
+  monthLabel,
+  planSummary,
+  recentMonths,
+} from "../workspace-home-presentation";
+import { AutomationBillingSection } from "./automation-billing";
+import "../signal/signal.css";
+import "./workspace-home.css";
+import "./billing.css";
 
-type AutomationPlanId = string;
-
-interface UsageBalance {
-  granted: number;
-  nextResetAt: number | null;
-  overageAllowed: boolean;
-  remaining: number;
-  usage: number;
-}
-
-interface AutomationBillingSummary {
-  allowance: number;
-  // Charged this period, in dollars. Null when it could not be loaded.
-  breakdown?: { inference: number; sandbox: number } | null;
-  cancelsAtPeriodEnd: boolean;
-  configured: boolean;
-  creditOverageAllowed: boolean;
-  enabled: boolean;
-  // Null on plans that pay for sandbox time from the usage credit.
-  machineHours: UsageBalance | null;
-  nextResetAt: number | null;
-  paid: boolean;
-  planId: AutomationPlanId;
-  planName: string;
-  planPrice: number;
-  plans: Array<{
-    id: AutomationPlanId;
-    included: number;
-    includesTeammates?: boolean;
-    machineHours: number;
-    name: string;
-    price: number;
-  }>;
-  remaining: number;
-  // Set when the workspace pays per run on one model instead of from the
-  // usage credit.
-  runBilling?: { modelName: string } | null;
-  // The usage credit also pays for sandbox time.
-  sandboxTimeBilled: boolean;
-  scheduledPlanId: AutomationPlanId | null;
-  scheduledPlanName: string | null;
-  usage: number;
-}
-
-interface BillingSummary {
-  automations: AutomationBillingSummary | null;
-  configured: boolean;
-  enabled: boolean;
-  included: number;
-  nextResetAt: number | null;
-  overagePrice: number;
-  payAsYouGo: boolean;
-  remaining: number;
-  usage: number;
-  // The organization pays for all work from the usage allowance instead of
-  // investigation credits.
-  usageBased?: boolean;
-}
-
-function billingNotice(): string | null {
-  const status = new URLSearchParams(window.location.search).get("status");
-  if (status === "success") return "Payment method saved. Pay-as-you-go billing is active.";
-  if (status === "automation-plan") return "Automation plan updated.";
-  return null;
-}
-
-function dollars(value: number): string {
-  return `$${value.toFixed(2)}`;
-}
-
-function hours(value: number): string {
-  return `${value.toFixed(value < 10 ? 1 : 0)} h`;
-}
-
-function UsageMeter({
-  format,
-  label,
-  total,
-  usage,
-}: {
-  format: (value: number) => string;
-  label: string;
-  total: number;
-  usage: number;
-}) {
-  const used = Math.min(usage, total);
-  const percent = total > 0 ? Math.min(100, (used / total) * 100) : 0;
-  return (
-    <>
-      <header>
-        <span>{label}</span>
-        <strong>{format(usage)}</strong>
-      </header>
-      <div
-        aria-label={`${format(used)} of ${format(total)} used`}
-        className="billingProgress"
-        role="progressbar"
-        aria-valuemax={total}
-        aria-valuemin={0}
-        aria-valuenow={used}
-      >
-        <span style={{ width: `${percent}%` }} />
-      </div>
-    </>
-  );
-}
-
-// Usage credit and machine hours, for plans that include machine hours.
-function PlanUsage({
-  machineHours,
-  summary,
-}: {
-  machineHours: UsageBalance;
-  summary: AutomationBillingSummary;
-}) {
-  return (
-    <article className="billingUsageCard">
-      <section className="billingMeter">
-        <UsageMeter
-          format={dollars}
-          label="Usage credit"
-          total={summary.allowance}
-          usage={summary.usage}
-        />
-        <p>
-          {dollars(summary.remaining)} of {dollars(summary.allowance)} remains.{" "}
-          {summary.nextResetAt ? `Resets ${resetLabel(summary.nextResetAt)}. ` : "One-time credit. "}
-          {summary.creditOverageAllowed
-            ? "Usage past the credit is billed at the end of the period."
-            : "Runs that use Superlog models stop when it runs out. Runs with your own API key or ChatGPT subscription keep working."}
-        </p>
-      </section>
-      <section className="billingMeter">
-        <UsageMeter
-          format={hours}
-          label="Machine hours"
-          total={machineHours.granted}
-          usage={machineHours.usage}
-        />
-        <p>
-          {hours(machineHours.remaining)} of {hours(machineHours.granted)} remain.
-          Resets {resetLabel(machineHours.nextResetAt)}.{" "}
-          {machineHours.overageAllowed
-            ? "Extra hours are billed per hour at the end of the period."
-            : "When they run out, runs in progress finish and new runs wait until they reset or the plan is upgraded."}
-        </p>
-      </section>
-    </article>
-  );
-}
-
-function planIncludes(plan: AutomationBillingSummary["plans"][number]): string {
-  const usage = `${dollars(plan.included)} of usage credit and ${plan.machineHours} machine hours each month`;
-  return plan.includesTeammates ? `unlimited seats, ${usage}` : usage;
-}
-
-// Splits the used share of the bar between model usage and sandbox time in
-// proportion to what each was charged.
-function usageSegments(
-  breakdown: { inference: number; sandbox: number },
-  percent: number,
-): { inference: number; sandbox: number } | null {
-  const total = breakdown.inference + breakdown.sandbox;
-  if (total <= 0) return null;
-  const inference = (breakdown.inference / total) * percent;
-  return { inference, sandbox: percent - inference };
-}
-
-function AutomationBilling({
-  onChangePlan,
-  onManageBilling,
-  redirecting,
-  summary,
-  usageBased,
-}: {
-  onChangePlan: (planId: AutomationPlanId | "free" | "resume") => void;
-  // Opens the billing portal; absent when the workspace has not paid yet.
-  onManageBilling?: () => void;
-  redirecting: boolean;
-  summary: AutomationBillingSummary;
-  usageBased: boolean;
-}) {
-  const used = Math.min(summary.usage, summary.allowance);
-  const percent = summary.allowance > 0 ? Math.min(100, (used / summary.allowance) * 100) : 0;
-  const paid = summary.paid;
-  const runBilling = summary.runBilling ?? null;
-  const usageKind = summary.sandboxTimeBilled ? "usage" : "model usage";
-  const breakdown = summary.sandboxTimeBilled ? summary.breakdown ?? null : null;
-  const segments = breakdown ? usageSegments(breakdown, percent) : null;
-  const currentPlan = summary.plans.find((plan) => plan.id === summary.planId);
-  const location = useLocation();
-  const navigate = useNavigate();
-  const plansHash = `#${BILLING_PLANS_ID}`;
-  const [plansOpened, setPlansOpened] = useState(false);
-  // The billing banner links here with the plans open.
-  const plansOpen = plansOpened || location.hash === plansHash;
-  const plansButton = useRef<HTMLButtonElement>(null);
-  const plansWereOpen = useRef(plansOpen);
-
-  // Runs after the dialog returns focus to its opener, which is the page
-  // itself when the banner link opened it.
-  useEffect(() => {
-    if (plansWereOpen.current && !plansOpen) plansButton.current?.focus();
-    plansWereOpen.current = plansOpen;
-  }, [plansOpen]);
-
-  function closePlans() {
-    setPlansOpened(false);
-    if (location.hash === plansHash) {
-      navigate({ pathname: location.pathname, search: location.search }, { replace: true });
-    }
-  }
-
-  return (
-    <>
-      <h2 className="billingSectionTitle">{usageBased ? "Usage" : "Automations"}</h2>
-      <section className="billingGrid">
-        {runBilling ? (
-          <article className="billingUsageCard">
-            <header>
-              <span>Price per run</span>
-            </header>
-            <p>
-              {`Automations run on the ${runBilling.modelName} model. Each successful run is billed at your plan's price per run, with model usage and sandbox time included. To use other models, move to Pro or Team.`}
-            </p>
-          </article>
-        ) : summary.machineHours ? (
-          <PlanUsage machineHours={summary.machineHours} summary={summary} />
-        ) : (
-        <article className="billingUsageCard">
-          <header>
-            <span>{`Included ${usageKind} this month`}</span>
-            <strong>{dollars(summary.usage)}</strong>
-          </header>
-          <div
-            aria-label={`${dollars(used)} of ${dollars(summary.allowance)} included usage used`}
-            className="billingProgress"
-            role="progressbar"
-            aria-valuemax={summary.allowance}
-            aria-valuemin={0}
-            aria-valuenow={used}
-          >
-            {segments ? (
-              <>
-                <span
-                  className="billingProgress__segment billingProgress__segment--inference"
-                  style={{ width: `${segments.inference}%` }}
-                />
-                <span
-                  className="billingProgress__segment billingProgress__segment--sandbox"
-                  style={{ width: `${segments.sandbox}%` }}
-                />
-              </>
-            ) : (
-              <span style={{ width: `${percent}%` }} />
-            )}
-          </div>
-          {breakdown ? (
-            <dl className="billingBreakdown">
-              <div>
-                <dt>
-                  <span aria-hidden="true" className="billingBreakdown__swatch billingBreakdown__swatch--inference" />
-                  AI inference
-                </dt>
-                <dd>{dollars(breakdown.inference)}</dd>
-              </div>
-              <div>
-                <dt>
-                  <span aria-hidden="true" className="billingBreakdown__swatch billingBreakdown__swatch--sandbox" />
-                  Sandbox compute
-                </dt>
-                <dd>{dollars(breakdown.sandbox)}</dd>
-              </div>
-            </dl>
-          ) : null}
-          {summary.sandboxTimeBilled ? (
-            <p>
-              {dollars(summary.remaining)} of {dollars(summary.allowance)} remains.
-              Resets {resetLabel(summary.nextResetAt)}. Covers model usage and
-              sandbox time. When it runs out, runs in progress finish and new
-              runs wait until it resets or the plan is upgraded.
-            </p>
-          ) : (
-            <p>
-              {dollars(summary.remaining)} of {dollars(summary.allowance)} remains.
-              Resets {resetLabel(summary.nextResetAt)}. Runs that use included
-              usage stop when it runs out. Runs with your own API key or ChatGPT
-              subscription keep working.
-            </p>
-          )}
-        </article>
-        )}
-
-        <article className="billingPlanCard">
-          <span className="billingPlanCard__eyebrow">
-            {usageBased ? "Current plan" : "Automation plan"}
-          </span>
-          <h2>{runBilling ? "Pay per run" : summary.planName}</h2>
-          <p>
-            {runBilling
-              ? "Billed for each successful run."
-              : currentPlan
-              ? `Includes ${planIncludes(currentPlan)}.`
-              : summary.machineHours
-                ? `Includes ${dollars(summary.allowance)} of usage credit once and ${summary.machineHours.granted} machine hours each month.`
-                : `Includes ${dollars(summary.allowance)} of ${usageKind} each month.`}
-            {summary.cancelsAtPeriodEnd ? " Returns to the free plan at the end of this billing period." : ""}
-            {summary.scheduledPlanName
-              ? ` Changes to ${summary.scheduledPlanName} at the end of this billing period.`
-              : ""}
-          </p>
-          {!summary.configured ? (
-            <p className="billingConfiguration">
-              Billing needs an Autumn secret key before plans can be changed.
-            </p>
-          ) : null}
-          <div className="billingPlanActions">
-            <button
-              aria-haspopup="dialog"
-              className="button button--primary"
-              onClick={() => setPlansOpened(true)}
-              ref={plansButton}
-              type="button"
-            >
-              {canUpgrade(planCatalog, summary) ? "Upgrade plan" : "Change plan"}
-            </button>
-            {paid && !summary.cancelsAtPeriodEnd ? (
-              <button
-                className="button button--secondary"
-                disabled={redirecting}
-                onClick={() => onChangePlan("free")}
-                type="button"
-              >
-                Switch to free
-              </button>
-            ) : null}
-            {onManageBilling ? (
-              <button
-                className="button button--secondary"
-                disabled={redirecting}
-                onClick={onManageBilling}
-                type="button"
-              >
-                Manage billing
-              </button>
-            ) : null}
-            {paid && summary.cancelsAtPeriodEnd ? (
-              <button
-                className="button button--secondary"
-                disabled={redirecting}
-                onClick={() => onChangePlan("resume")}
-                type="button"
-              >
-                {`Keep ${summary.planName}`}
-              </button>
-            ) : null}
-          </div>
-        </article>
-      </section>
-      {plansOpen ? (
-        <BillingPlans
-          billing={summary}
-          catalog={planCatalog}
-          disabled={redirecting || !summary.configured}
-          onChangePlan={onChangePlan}
-          onClose={closePlans}
-        />
-      ) : null}
-    </>
-  );
-}
-
-async function fetchBillingUsage(days: UsageHistoryDays): Promise<UsageHistory> {
-  const response = await fetch(`/api/billing/usage?days=${days}`);
-  const body = (await response.json().catch(() => null)) as UsageHistory | { error?: string } | null;
-  if (!response.ok) {
-    throw new Error(body && "error" in body && body.error ? body.error : "Unable to load usage");
-  }
-  return body as UsageHistory;
-}
-
-const usageMetricOptions = (["machineHours", "aiCharge"] as const).map((value) => ({
-  label: usageMetricLabels[value],
-  value,
-}));
-
-// Daily usage split by the automation or feature that used it.
-function UsageBySource() {
-  const [days, setDays] = useState<UsageHistoryDays>(30);
-  const [metric, setMetric] = useState<UsageMetric>("machineHours");
-  const { error, history, loadedDays, loading } = useUsageHistory(fetchBillingUsage, days);
-  const chart = history ? usageChart(history, metric) : null;
-  return (
-    <>
-      <h2 className="billingSectionTitle">Usage by source</h2>
-      <article aria-busy={loading} className="billingUsageCard billingUsageHistory">
-        <div className="billingUsageHistory__toolbar">
-          <UsageChoiceGroup label="Metric" onChange={setMetric} options={usageMetricOptions} value={metric} />
-          <UsageRangeControl onChange={setDays} value={days} />
-        </div>
-        {error ? <p className="settingsNotice settingsNotice--error">{error}</p> : null}
-        {chart ? (
-          <>
-            <header>
-              <span>{`${usageMetricLabels[metric]}, last ${loadedDays} days`}</span>
-              <strong>{formatUsage(metric, chart.total)}</strong>
-            </header>
-            <UsageChart
-              chart={chart}
-              label={`${usageMetricLabels[metric]} per day by source`}
-              legend
-              metric={metric}
-            />
-            {chart.total === 0 ? <p>No usage in this period.</p> : null}
-          </>
-        ) : !error ? <ChartSkeleton height={220} label="Loading usage…" /> : null}
-      </article>
-    </>
-  );
-}
-
-function resetLabel(timestamp: number | null): string {
-  if (!timestamp) return "each month";
-  return `on ${new Intl.DateTimeFormat(undefined, {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  }).format(new Date(timestamp))}`;
-}
-
+// Every plan of the workspace, and the card and invoices they share. A
+// workspace sees the products it has.
 export function BillingPage() {
   useDocumentTitle("Billing");
-  const [summary, setSummary] = useState<BillingSummary | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [isRedirecting, setIsRedirecting] = useState(false);
-  const [notice] = useState(billingNotice);
-
+  const capabilities = useOrganizationCapabilities();
+  const signal = capabilities.includes("signal");
+  const telemetry = capabilities.includes("telemetry");
+  const onboarding = capabilities.includes("onboarding");
+  const automations = usesAutomations(capabilities);
+  const [account, setAccount] = useState<BillingAccount | null>(null);
+  const [accountError, setAccountError] = useState<string | null>(null);
   useEffect(() => {
-    let active = true;
-    void fetch("/api/billing")
-      .then(async (response) => {
-        const body = (await response.json()) as BillingSummary | { error?: string };
-        if (!response.ok) {
-          throw new Error("error" in body ? body.error : "Unable to load billing");
-        }
-        return body as BillingSummary;
-      })
-      .then((body) => {
-        if (active) setSummary(body);
-      })
-      .catch((cause: unknown) => {
-        if (active) {
-          setError(cause instanceof Error ? cause.message : "Unable to load billing");
-        }
-      });
-    return () => {
-      active = false;
-    };
+    let current = true;
+    fetchBillingAccount().then(
+      (loaded) => { if (current) setAccount(loaded); },
+      (cause: unknown) => { if (current) setAccountError(failureMessage(cause, "Could not load your card and invoices.")); },
+    );
+    return () => { current = false; };
   }, []);
-
-  async function openBilling(path: "checkout" | "portal") {
-    setError(null);
-    setIsRedirecting(true);
-    try {
-      const response = await fetch(`/api/billing/${path}`, { method: "POST" });
-      const body = (await response.json()) as { error?: string; url?: string };
-      if (!response.ok || !body.url) {
-        throw new Error(body.error ?? "Unable to open billing");
-      }
-      window.location.assign(body.url);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to open billing");
-      setIsRedirecting(false);
-    }
-  }
-
-  async function changeAutomationPlan(planId: AutomationPlanId | "free" | "resume") {
-    const plans = summary?.automations?.plans ?? [];
-    const plan = plans.find((candidate) => candidate.id === planId);
-    const currentPrice = summary?.automations?.planPrice ?? 0;
-    // Upgrades charge a saved payment method without a checkout page, so
-    // confirm first. Downgrades take effect at the end of the period.
-    const confirmation = planId === "resume"
-      ? "Keep the current automation plan after this billing period?"
-      : !plan
-      ? "Switch to the free automation plan at the end of this billing period?"
-      : plan.price > currentPrice
-        ? `Switch to ${plan.name} ($${plan.price} / month) now? A saved payment method is charged immediately, prorated for this period.`
-        : `Switch to ${plan.name} ($${plan.price} / month) at the end of this billing period?`;
-    if (!window.confirm(confirmation)) return;
-    setError(null);
-    setIsRedirecting(true);
-    try {
-      const response = await fetch("/api/billing/automations/plan", {
-        body: JSON.stringify({ planId }),
-        headers: { "content-type": "application/json" },
-        method: "POST",
-      });
-      const body = (await response.json()) as { error?: string; url?: string | null };
-      if (!response.ok) throw new Error(body.error ?? "Unable to change the automation plan");
-      if (body.url) {
-        window.location.assign(body.url);
-        return;
-      }
-      window.location.assign("/settings/billing?status=automation-plan");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to change the automation plan");
-      setIsRedirecting(false);
-    }
-  }
-
-  const usedWithinAllowance = Math.min(summary?.usage ?? 0, summary?.included ?? 50);
-  const overageUsage = summary
-    ? Math.max(0, summary.usage - summary.included)
-    : 0;
-  const allowancePercent = summary
-    ? Math.min(100, (usedWithinAllowance / summary.included) * 100)
-    : 0;
+  // Members see the plans, and nothing can be changed until the answer
+  // arrives. Without one the actions show, and the server refuses members.
+  const checking = !account && accountError === null;
+  const canManage = account?.canManage ?? !checking;
 
   return (
-    <AppShell active="settings" density="settings" redesigned>
-      <SettingsHeading active="billing" />
-
-      {notice ? <p className="settingsNotice settingsNotice--success">{notice}</p> : null}
-      {error ? <p className="settingsNotice settingsNotice--error">{error}</p> : null}
-
-      {!summary && !error ? <BillingSkeleton /> : null}
-
-      {summary && !(summary.enabled && summary.usageBased) ? (
-        !summary.enabled ? (
-          <section className="billingDisabled">
-            <h2>Billing is disabled</h2>
-            <p>This deployment does not meter or limit investigations.</p>
-          </section>
-        ) : (
-          <section className="billingGrid">
-            <article className="billingUsageCard">
-              <header>
-                <span>Monthly investigations</span>
-                <strong>{summary.usage}</strong>
-              </header>
-              <div
-                aria-label={`${usedWithinAllowance} of ${summary.included} included investigations used`}
-                className="billingProgress"
-                role="progressbar"
-                aria-valuemax={summary.included}
-                aria-valuemin={0}
-                aria-valuenow={usedWithinAllowance}
-              >
-                <span style={{ width: `${allowancePercent}%` }} />
-              </div>
-              <p>
-                {summary.remaining} of {summary.included} included investigations
-                remain. Resets {resetLabel(summary.nextResetAt)}.
-              </p>
-              {overageUsage > 0 ? (
-                <p className="billingOverage">
-                  {overageUsage} overage{" "}
-                  {overageUsage === 1 ? "investigation" : "investigations"}
-                  {" · "}${(overageUsage * summary.overagePrice).toFixed(2)}{" "}
-                  estimated
-                </p>
-              ) : null}
-            </article>
-
-            <article className="billingPlanCard">
-              <span className="billingPlanCard__eyebrow">Current plan</span>
-              <h2>{summary.payAsYouGo ? "Pay as you go" : "Free"}</h2>
-              <p>
-                50 investigations included each month, then{" "}
-                <strong>${summary.overagePrice.toFixed(2)}</strong> per
-                investigation.
-              </p>
-              {!summary.configured ? (
-                <p className="billingConfiguration">
-                  Billing needs an Autumn secret key before checkout can be enabled.
-                </p>
-              ) : null}
-              <button
-                className="button button--primary"
-                disabled={isRedirecting || !summary.configured}
-                onClick={() =>
-                  void openBilling(summary.payAsYouGo ? "portal" : "checkout")
-                }
-                type="button"
-              >
-                {isRedirecting
-                  ? "Opening…"
-                  : summary.payAsYouGo
-                    ? "Manage billing"
-                    : "Enable pay as you go"}
-              </button>
-            </article>
-          </section>
-        )
+    <SettingsShell active="billing">
+      <div className="signal billingPage">
+        <SettingsPage description="Your plans, usage, card, and invoices." title="Billing">
+          {signal ? <SignalSection canManage={canManage} checking={checking} /> : null}
+          {telemetry ? <TelemetrySection canManage={canManage} /> : null}
+          {!signal && !telemetry && onboarding ? (
+            <p className="signalNote">Nothing to bill yet. Choose Signal or Telemetry to start.</p>
+          ) : null}
+        </SettingsPage>
+      </div>
+      {automations ? <AutomationBillingSection canManage={canManage} /> : null}
+      {signal || telemetry ? (
+        <div className="signal billingPage">
+          <PaymentSection account={account} error={accountError} signal={signal} telemetry={telemetry} />
+        </div>
       ) : null}
+    </SettingsShell>
+  );
+}
 
-      {summary?.enabled && summary.automations ? (
-        <AutomationBilling
-          onChangePlan={(planId) => void changeAutomationPlan(planId)}
-          // Usage-billed workspaces have no investigation card, so invoices
-          // and payment methods are reached from here.
-          onManageBilling={
-            summary.usageBased &&
-            (summary.payAsYouGo || summary.automations.paid)
-              ? () => void openBilling("portal")
-              : undefined
-          }
-          redirecting={isRedirecting}
-          summary={summary.automations}
-          usageBased={summary.usageBased ?? false}
+function Section({ action, children, description, title }: {
+  action?: ReactNode;
+  children: ReactNode;
+  description?: string;
+  title: string;
+}) {
+  return (
+    <section aria-label={title} className="signalSettingsGroup">
+      <div className="billingSection__head">
+        <div><h3>{title}</h3>{description ? <p>{description}</p> : null}</div>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+// A row that ends or keeps a plan. Ending asks once more in place.
+function CancelRow({ action, canceling, description, keepLabel, label, onCancel, onKeep }: {
+  action: string;
+  // Whether the plan is already set to end.
+  canceling: boolean;
+  description: string;
+  keepLabel: string;
+  label: string;
+  onCancel: () => Promise<unknown>;
+  onKeep: () => Promise<unknown>;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function run(change: () => Promise<unknown>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await change();
+      setConfirming(false);
+    } catch (cause) {
+      setError(failureMessage(cause, "Could not change the plan."));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <SettingsRow
+      description={error ? <span className="signalError" role="alert">{error}</span> : description}
+      label={canceling ? keepLabel : label}
+    >
+      {canceling ? (
+        <Button disabled={busy} onClick={() => void run(onKeep)}>{busy ? "Saving…" : "Keep plan"}</Button>
+      ) : confirming ? (
+        <span className="signalRowActions">
+          <Button disabled={busy} onClick={() => setConfirming(false)}>Keep it</Button>
+          <Button disabled={busy} onClick={() => void run(onCancel)} variant="danger">{busy ? "Canceling…" : "Confirm cancellation"}</Button>
+        </span>
+      ) : (
+        <Button className="billingCancel" onClick={() => setConfirming(true)}>{action}</Button>
+      )}
+    </SettingsRow>
+  );
+}
+
+function Meter({ label, max, value }: { label: string; max: number; value: number }) {
+  return (
+    <div aria-label={label} aria-valuemax={max} aria-valuemin={0} aria-valuenow={Math.min(value, max)} className="signalMeter" role="meter">
+      <span style={{ width: `${max > 0 ? Math.min(100, (value / max) * 100) : 0}%` }} />
+    </div>
+  );
+}
+
+const keepState = () => undefined;
+
+function SignalSection({ canManage, checking }: { canManage: boolean; checking: boolean }) {
+  const { billing, busy, choose, reload, startFree, status } = useSignalBilling(keepState, "/settings/billing");
+  const setup = useSignalSetupState(authClient.useSession().data?.session.activeOrganizationId, true);
+  const title = "Signal";
+  if (!billing) return <Section title={title}>{status}</Section>;
+  if (!billing.enabled) {
+    return <Section title={title}><p className="signalNote">This deployment does not bill for Signal.</p></Section>;
+  }
+  const plan = billing.plan;
+  const ends = billing.resetsAt ? billingDate(billing.resetsAt) : null;
+
+  if (plan) {
+    const overage = billing.plans.find((candidate) => candidate.id === plan.id)?.overagePrice ?? null;
+    const extra = billing.overageAllowed ? Math.max(0, billing.used - billing.included) : 0;
+    const terms = billing.overageAllowed
+      ? `${billing.included} findings included${overage === null ? "" : `, then ${dollars(overage)} each`}`
+      : `up to ${billing.included} findings`;
+    return (
+      <Section description="Only posted findings count." title={title}>
+        {status}
+        <div className="signalSettingsCard billingCard">
+          <div aria-label="Signal plan" className="billingPlan" role="group">
+            <div className="signalCurrentPlan__summary">
+              <div className="billingPlan__facts">
+                <p><strong>{plan.name}</strong>${plan.price} / month · {terms}</p>
+                <p>
+                  <b>{billing.used} of {billing.included}</b> findings used
+                  {extra > 0 ? ` · ${extra} extra` : ""}
+                  {ends ? ` · ${plan.cancelsAtPeriodEnd ? "ends" : "renews"} ${ends}` : ""}
+                </p>
+              </div>
+              {canManage ? billing.plans.filter((other) => other.id !== plan.id).map((other) => (
+                <Button disabled={busy !== null} key={other.id} onClick={() => void choose(other)}>
+                  {busy === other.id ? "Switching…" : `Switch to ${other.name} ($${other.price})`}
+                </Button>
+              )) : null}
+            </div>
+            <Meter label="Findings used this month" max={billing.included} value={billing.used} />
+          </div>
+          {canManage ? (
+            <CancelRow
+              action="Cancel plan"
+              canceling={plan.cancelsAtPeriodEnd}
+              description={plan.cancelsAtPeriodEnd
+                ? `Signal ${plan.name} ends ${ends ?? "at the end of this month"}. Keep it to go on getting full findings.`
+                : `Signal keeps posting full findings until ${ends ?? "the end of this month"}.`}
+              keepLabel={`Keep Signal ${plan.name}`}
+              label="Cancel Signal plan"
+              onCancel={async () => { await cancelSignalPlan(); reload(); }}
+              onKeep={async () => { await resumeSignalPlan(); reload(); }}
+            />
+          ) : null}
+        </div>
+      </Section>
+    );
+  }
+
+  const free = onFreeFindings(billing);
+  const { count, used } = freeFindingsUsed(billing);
+  const startsFree = !free && canStartFreeFindings(billing);
+  const description = free ? "After the free findings, you need a plan to read new ones."
+    : startsFree ? `Your first ${count} findings are free.` : "Only posted findings count.";
+  return (
+    <Section description={description} title={title}>
+      {status}
+      {free ? (
+        <div aria-label="Free findings" className="signalSettingsCard billingCard" role="group">
+          <div className="billingPlan">
+            <div className="billingPlan__facts">
+              <p><strong>Free</strong>{count} findings · no time limit</p>
+              <p><b>{used} of {count}</b> free findings used</p>
+            </div>
+            <Meter label="Free findings used" max={count} value={used} />
+          </div>
+        </div>
+      ) : startsFree ? (
+        <div className="signalSettingsCard signalSettingsCard--rows">
+          <SettingsRow
+            description={setup === "complete" ? "No card needed." : "Finish Signal's setup to get them. No card needed."}
+            label={`${count} free findings`}
+          >
+            {setup !== "complete" ? <Link className="dsButton dsButton--secondary" to="/signal/setup">Continue setup</Link>
+              : canManage ? <Button disabled={busy !== null} onClick={() => void startFree()}>{busy === "free" ? "Adding…" : "Get free findings"}</Button> : null}
+          </SettingsRow>
+        </div>
+      ) : billing.included > 0 ? (
+        <p className="signalNote">{billing.used} of {billing.included} findings used this month{ends ? `. Resets ${ends}` : ""}.</p>
+      ) : null}
+      {canManage || checking
+        ? <PlanCards billing={billing} choose={(chosen) => void choose(chosen)} disabled={checking || busy !== null} />
+        : <p className="signalNote">Ask a workspace admin to choose a plan.</p>}
+    </Section>
+  );
+}
+
+const telemetrySignals = [
+  { key: "logs", label: "Logs", opacity: 1 },
+  { key: "traces", label: "Traces", opacity: 0.55 },
+  { key: "metrics", label: "Metrics", opacity: 0.3 },
+] as const;
+
+function TelemetrySection({ canManage }: { canManage: boolean }) {
+  const [months] = useState(() => recentMonths(new Date()));
+  const [month, setMonth] = useState(months[0]!);
+  const [usage, setUsage] = useState<TelemetryUsage | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    let current = true;
+    fetchTelemetryUsage(month).then(
+      (loaded) => { if (current) { setUsage(loaded); setError(null); } },
+      (cause: unknown) => { if (current) setError(failureMessage(cause, "Could not load usage.")); },
+    );
+    return () => { current = false; };
+  }, [month, reload]);
+
+  const picker = (
+    <select aria-label="Month" className="billingMonth" onChange={(event) => setMonth(event.target.value)} value={month}>
+      {months.map((option) => <option key={option} value={option}>{monthLabel(option)}</option>)}
+    </select>
+  );
+  return (
+    <Section action={picker} description="Billed by the gigabytes you send." title="Telemetry">
+      {error ? <p className="signalError" role="alert">{error}</p> : null}
+      {usage?.summary.month === month ? (
+        <TelemetryPlanCard
+          canManage={canManage}
+          currentMonth={months[0]!}
+          onLimit={(spendLimitCents) => setUsage({ ...usage, spendLimitCents })}
+          onPlanChanged={() => setReload((value) => value + 1)}
+          usage={usage}
+        />
+      ) : error ? null : <p className="signalLoading" role="status">Loading…</p>}
+    </Section>
+  );
+}
+
+function TelemetryPlanCard({ canManage, currentMonth, onLimit, onPlanChanged, usage }: {
+  canManage: boolean;
+  currentMonth: string;
+  onLimit: (cents: number | null) => void;
+  onPlanChanged: () => void;
+  usage: TelemetryUsage;
+}) {
+  const sent = telemetrySent(usage, currentMonth);
+  const largest = Math.max(1, ...telemetrySignals.map((entry) => usage.summary.signals[entry.key].bytes));
+  const plan = usage.account?.plan ?? null;
+  const billed = usage.metered && usage.billingEnabled;
+  const ends = plan?.status === "trialing" ? plan.trialEndsAt : plan?.currentPeriodEnd ?? null;
+  const endsText = ends ? billingDate(ends) : "the end of this period";
+  const cancelDescription = plan?.status === "canceling"
+    ? `Telemetry is accepted until ${endsText}, then refused. Keep it to go on sending.`
+    : plan?.status === "trialing"
+      ? `Telemetry is accepted until the trial ends on ${endsText}, then refused.`
+      : `Telemetry is accepted until ${endsText}, then refused. You pay for what you send until then.`;
+
+  return (
+    <div className="signalSettingsCard billingCard">
+      <div aria-label="Telemetry usage" className="billingPlan" role="group">
+        <div className="signalCurrentPlan__summary">
+          <div className="billingPlan__facts">
+            {billed
+              ? <p><strong>Pay as you go</strong>${usage.pricePerGb} per GB of logs, traces, and metrics</p>
+              : <p><strong>Not billed</strong>{usage.billingEnabled ? "This workspace isn't billed per GB." : "Billing is off in this deployment."}</p>}
+            <p><b>{sent.amount}</b> {sent.detail}</p>
+          </div>
+          <p className="billingPlan__total">{formatDollars(usage.summary.telemetryCost)}</p>
+        </div>
+        {billed ? <TrialStatus canManage={canManage} usage={usage} /> : null}
+        <SpendChart label="Spend" summary={usage.summary} />
+      </div>
+      <ul aria-label="What you sent" className="billingSignals">
+        {telemetrySignals.map(({ key, label, opacity }) => {
+          const entry = usage.summary.signals[key];
+          return (
+            <li key={key}>
+              <strong>{label}</strong>
+              <span className="billingSignals__bar"><span style={{ opacity, width: `${(entry.bytes / largest) * 100}%` }} /></span>
+              <span className="billingSignals__bytes">{formatBytes(entry.bytes)}</span>
+              <span className="billingSignals__cost">{formatDollars(entry.cost)}</span>
+            </li>
+          );
+        })}
+      </ul>
+      <SpendLimitRow canManage={canManage} limitCents={usage.spendLimitCents} onSaved={onLimit} />
+      {canManage && billed && plan && plan.status !== "none" ? (
+        <CancelRow
+          action="Cancel"
+          canceling={plan.status === "canceling"}
+          description={cancelDescription}
+          keepLabel="Keep pay as you go"
+          label="Cancel pay as you go"
+          onCancel={async () => { await cancelTelemetryPlan(); onPlanChanged(); }}
+          onKeep={async () => { await resumeTelemetryPlan(); onPlanChanged(); }}
         />
       ) : null}
+    </div>
+  );
+}
 
-      {summary?.enabled && summary.automations ? <UsageBySource /> : null}
-    </AppShell>
+// The free trial's days left, or how to start it.
+function TrialStatus({ canManage, usage }: { canManage: boolean; usage: TelemetryUsage }) {
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const plan = usage.account?.plan ?? null;
+  if (usage.accountUnavailable) {
+    return <p className="signalError" role="alert">Billing couldn&apos;t be reached. Reload the page to try again.</p>;
+  }
+  if (plan?.status === "trialing" && plan.trialEndsAt) {
+    const trial = planSummary(plan, usage.trialDays);
+    return (
+      <div className="billingTrial">
+        <Meter label="Free trial used" max={100} value={Math.round((trial.progress ?? 0) * 100)} />
+        <p><span><b>{trial.value}</b> in your free trial</span><span>Billing starts {billingDate(plan.trialEndsAt)}</span></p>
+      </div>
+    );
+  }
+  if (plan && plan.status !== "none") return null;
+
+  const week = freeWeek(usage.cardlessEndsAt);
+  const heading = !week ? `Start your ${usage.trialDays}-day free trial`
+    : week.ended ? "Telemetry is paused" : `Free until ${freeWeekEnd(week)}`;
+  const detail = !week ? "Superlog accepts your data as soon as the card is saved. We charge it only after the trial."
+    : week.ended ? "Your free week ended, so data from your services is refused. Add a card to turn it back on."
+      : "Add a card to keep sending after that.";
+  async function addCard() {
+    setOpening(true);
+    setError(null);
+    try {
+      const { url } = await startCardCheckout();
+      if (url) window.location.assign(url);
+      else window.location.reload();
+    } catch (cause) {
+      setError(failureMessage(cause, "Could not open checkout."));
+      setOpening(false);
+    }
+  }
+  return (
+    <div className="billingStart">
+      <div>
+        <strong>{heading}</strong>
+        <p>{detail}</p>
+        {error ? <p className="signalError" role="alert">{error}</p> : null}
+      </div>
+      {canManage ? (
+        <Button disabled={opening} onClick={() => void addCard()} variant="primary">
+          {opening ? "Opening…" : week ? "Add card" : "Add card and start trial"}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function SpendLimitRow({ canManage, limitCents, onSaved }: {
+  canManage: boolean;
+  limitCents: number | null;
+  onSaved: (cents: number | null) => void;
+}) {
+  // The amount being typed, while editing.
+  const [value, setValue] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  async function save(limit: number | null) {
+    setSaving(true);
+    setError(null);
+    try {
+      onSaved((await saveSpendLimit(limit)).spendLimitCents);
+      setValue(null);
+    } catch (cause) {
+      setError(failureMessage(cause, "Could not save the limit."));
+    } finally {
+      setSaving(false);
+    }
+  }
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    const limit = Number(value);
+    if (!Number.isFinite(limit) || limit <= 0) {
+      setError("Enter a monthly limit in dollars.");
+      return;
+    }
+    void save(limit);
+  }
+  const description = limitCents
+    ? `${dollars(limitCents / 100)} a month. Owners and admins get an email at 80% and 100%.`
+    : "None. Owners and admins get an email at 80% and 100% of a limit.";
+  return (
+    <SettingsRow
+      description={error ? <span className="signalError" role="alert">{error}</span> : description}
+      label="Spend limit"
+    >
+      {!canManage ? null : value === null ? (
+        <span className="signalRowActions">
+          {limitCents ? <Button disabled={saving} onClick={() => void save(null)}>Remove</Button> : null}
+          <Button disabled={saving} onClick={() => { setError(null); setValue(limitCents ? String(limitCents / 100) : ""); }}>
+            {limitCents ? "Change limit" : "Add limit"}
+          </Button>
+        </span>
+      ) : (
+        <form className="billingLimit" noValidate onSubmit={submit}>
+          <input aria-label="Monthly limit in dollars" autoFocus inputMode="decimal" onChange={(event) => setValue(event.target.value)} placeholder="50" value={value} />
+          <Button disabled={saving} onClick={() => { setValue(null); setError(null); }}>Cancel</Button>
+          <Button disabled={saving} type="submit" variant="primary">{saving ? "Saving…" : "Save"}</Button>
+        </form>
+      )}
+    </SettingsRow>
+  );
+}
+
+function PaymentSection({ account: loaded, error, signal, telemetry }: {
+  account: BillingAccount | null;
+  error: string | null;
+  signal: boolean;
+  telemetry: boolean;
+}) {
+  const [opening, setOpening] = useState(false);
+  const [portalError, setPortalError] = useState<string | null>(null);
+  // Nothing to pay where the deployment does not bill.
+  if (loaded && !loaded.account) return null;
+  async function manage() {
+    setOpening(true);
+    setPortalError(null);
+    try {
+      window.location.assign((await openBillingPortal()).url);
+    } catch (cause) {
+      setPortalError(failureMessage(cause, "Could not open billing."));
+      setOpening(false);
+    }
+  }
+  const account = loaded?.account;
+  const description = signal && telemetry ? "One card for both. Each is invoiced on its own date." : undefined;
+  if (!loaded || !account) {
+    return (
+      <Section description={description} title="Payment">
+        {error ? <p className="signalError" role="alert">{error}</p> : <p className="signalLoading" role="status">Loading…</p>}
+      </Section>
+    );
+  }
+  return (
+    <Section description={description} title="Payment">
+      <div className="signalSettingsCard signalSettingsCard--rows">
+        <SettingsRow
+          description={portalError ? <span className="signalError" role="alert">{portalError}</span> : cardDescription(account)}
+          label="Card and billing details"
+        >
+          {loaded.canManage ? <Button disabled={opening} onClick={() => void manage()}>{opening ? "Opening…" : "Manage"}</Button> : null}
+        </SettingsRow>
+        {account.invoices.length === 0 ? (
+          <SettingsRow description={noInvoicesNote({ signal, telemetry })} label="Invoices" />
+        ) : (
+          <div className="billingInvoices">
+            <strong id="billing-invoices">Invoices</strong>
+            <ul aria-labelledby="billing-invoices">
+              {account.invoices.map((invoice) => (
+                <li key={invoice.id}>
+                  <span>{invoiceDate(invoice.createdAt)}</span>
+                  <span className="billingInvoices__product">{invoice.product}</span>
+                  <span className="billingInvoices__status">{invoiceStatus(invoice.status)}</span>
+                  <b>{invoiceAmount(invoice)}</b>
+                  {invoice.url ? (
+                    <a aria-label={`View the ${invoice.product} invoice of ${invoiceDate(invoice.createdAt)}`} href={invoice.url} rel="noreferrer" target="_blank">View</a>
+                  ) : <span />}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    </Section>
   );
 }

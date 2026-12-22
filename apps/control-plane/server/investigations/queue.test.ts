@@ -44,9 +44,6 @@ vi.mock("../../../../packages/core/src/billing/notifications.js", () => ({
   notifyBillingLimitReached: mocks.notifyBillingLimitReached,
 }));
 
-vi.mock("../integrations/slack-resources.js", () => ({
-  refreshSlackChannelResources: vi.fn(),
-}));
 vi.mock("../../../../packages/core/src/db/investigations.js", () => ({
   beginInvestigation: mocks.beginInvestigation,
   beginSlackThreadInvestigation: mocks.beginSlackThreadInvestigation,
@@ -288,7 +285,6 @@ describe("investigation queue", () => {
       created.config.organizationId,
       1_800_000_000,
       {
-        refreshSlackChannels: expect.any(Function),
         usage: { balance: "machine_hours", investigations: true, modelRunsOnly: false },
         usageBased: true,
       },
@@ -431,7 +427,7 @@ describe("investigation queue", () => {
     expect(mocks.notifyBillingLimitReached).toHaveBeenCalledWith(
       created.config.organizationId,
       1_800_000_000,
-      { refreshSlackChannels: expect.any(Function), usageBased: false },
+      { usageBased: false },
     );
     expect(mocks.prepareInvestigationRetry).not.toHaveBeenCalled();
     expect(mocks.bossSend).not.toHaveBeenCalled();

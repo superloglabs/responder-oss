@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { AppShell } from "../components/app-shell";
 import { MemberListSkeleton } from "../components/screen-skeletons";
-import { SettingsHeading } from "../components/settings-heading";
+import { SettingsShell } from "../components/settings-shell";
 import {
   fetchIngestKeys,
   ingestKeyUsage,
@@ -53,9 +52,7 @@ export function IngestKeySettingsPage() {
   }
 
   return (
-    <AppShell active="settings" density="settings" redesigned>
-      <SettingsHeading active="ingest-keys" />
-
+    <SettingsShell active="ingest-keys">
       <section className="workspaceSettings">
         <p className="memberAccessNote">
           Ingest keys let your apps send logs, traces and metrics to this workspace with the OpenTelemetry
@@ -99,6 +96,6 @@ export function IngestKeySettingsPage() {
           )}
         </div>
       </section>
-    </AppShell>
+    </SettingsShell>
   );
 }

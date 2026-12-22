@@ -1,6 +1,11 @@
 import { saveSourceMap } from "@responder/core/db/source-maps";
 import { Hono } from "hono";
-import { authenticateManagementRequest, unauthorizedBody } from "../management/execute.js";
+import {
+  ApiKeyScopeError,
+  apiKeyScopeBody,
+  authenticateManagementRequest,
+  unauthorizedBody,
+} from "../management/execute.js";
 
 const debugIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
@@ -11,10 +16,16 @@ function isSourceMap(value: unknown): boolean {
 }
 
 // Source map uploads from @superlog/sourcemaps, authenticated with a
-// workspace API key. A map is stored under the debug ID written into its
+// workspace API key: a full-access key or one scoped to source_maps:write. A map is stored under the debug ID written into its
 // built file; uploading the same ID again replaces it.
 export const sourceMapRoutes = new Hono().put("/:debugId", async (context) => {
-  const caller = await authenticateManagementRequest(context.req.raw.headers, "api");
+  let caller: Awaited<ReturnType<typeof authenticateManagementRequest>>;
+  try {
+    caller = await authenticateManagementRequest(context.req.raw.headers, "api", { allowScope: "source_maps:write" });
+  } catch (error) {
+    if (error instanceof ApiKeyScopeError) return context.json(apiKeyScopeBody(error.scopes), 403);
+    throw error;
+  }
   if (!caller) {
     context.header("WWW-Authenticate", 'Bearer realm="superlog"');
     return context.json(unauthorizedBody, 401);

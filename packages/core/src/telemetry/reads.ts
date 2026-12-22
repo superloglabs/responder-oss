@@ -21,7 +21,7 @@ const maximumWindowMs = 30 * 86_400_000 + 60_000;
 export class TelemetryReadError extends Error {
   constructor(
     message: string,
-    readonly code: "invalid_window" | "telemetry_query_timeout" | "trace_not_found",
+    readonly code: "invalid_window" | "telemetry_query_timeout" | "telemetry_storage_unavailable" | "trace_not_found",
   ) {
     super(message);
     this.name = "TelemetryReadError";
@@ -163,17 +163,34 @@ function isTimeout(error: unknown): boolean {
   );
 }
 
-// A query that runs out of time is answered with how to narrow it, so an
-// agent can retry instead of giving up.
-async function read<T>(query: () => Promise<T>): Promise<T> {
+// ClickHouse could not read a part's data (CANNOT_READ_ALL_DATA). ClickHouse
+// 26.8.21 raised it for every query that filtered a map key on a table while
+// that table held an empty part left by a TTL drop, for a few minutes at a
+// time. The query itself is fine, so the caller is told to retry later.
+function isStorageReadFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const details = error as Error & { code?: number | string; type?: string };
+  return details.type === "CANNOT_READ_ALL_DATA" || String(details.code) === "33";
+}
+
+// Runs a read, turning a ClickHouse timeout or storage read failure into a
+// TelemetryReadError. A timeout is answered with how to narrow the query, so
+// an agent can retry instead of giving up.
+export async function timedRead<T>(
+  query: () => Promise<T>,
+  timeoutMessage = "The query did not finish in time. Retry with a shorter window, more filters, or a lower limit.",
+): Promise<T> {
   try {
     return await query();
   } catch (error) {
-    if (!isTimeout(error)) throw error;
-    throw new TelemetryReadError(
-      "The query did not finish in time. Retry with a shorter window, more filters, or a lower limit.",
-      "telemetry_query_timeout",
-    );
+    if (isTimeout(error)) throw new TelemetryReadError(timeoutMessage, "telemetry_query_timeout");
+    if (isStorageReadFailure(error)) {
+      throw new TelemetryReadError(
+        "Telemetry storage could not be read just now. Retry the same request in a few minutes.",
+        "telemetry_storage_unavailable",
+      );
+    }
+    throw error;
   }
 }
 
@@ -192,7 +209,7 @@ export async function searchTelemetryLogs(
   now: Date,
 ) {
   const range = telemetryWindow(input, now);
-  const rows = await read(() => queryLogs(client, organizationId, {
+  const rows = await timedRead(() => queryLogs(client, organizationId, {
     limit: input.limit,
     range,
     ...(input.attributes ? { logAttrs: input.attributes } : {}),
@@ -220,7 +237,7 @@ export async function searchTelemetrySpans(
   now: Date,
 ) {
   const range = telemetryWindow(input, now);
-  const rows = await read(() => queryTraces(client, organizationId, {
+  const rows = await timedRead(() => queryTraces(client, organizationId, {
     limit: input.limit,
     range,
     ...(input.attributes ? { spanAttrs: input.attributes } : {}),
@@ -234,7 +251,7 @@ export async function searchTelemetrySpans(
 }
 
 export async function readTelemetryTrace(client: ClickHouseClient, organizationId: string, traceId: string) {
-  const trace = await read(() => getTraceDetail(client, organizationId, traceId.toLowerCase()));
+  const trace = await timedRead(() => getTraceDetail(client, organizationId, traceId.toLowerCase()));
   if (trace.spans.length === 0) {
     throw new TelemetryReadError("Trace not found", "trace_not_found");
   }
@@ -256,7 +273,7 @@ export async function readTelemetryMetricPoints(
   now: Date,
 ) {
   const range = telemetryWindow(input, now);
-  const rows = await read(() => queryMetrics(client, organizationId, {
+  const rows = await timedRead(() => queryMetrics(client, organizationId, {
     limit: input.limit,
     range,
     ...(input.name ? { metricName: input.name } : {}),
@@ -273,6 +290,6 @@ export async function listTelemetryServices(
   now: Date,
 ) {
   const range = telemetryWindow(input, now);
-  const services = await read(() => listServices(client, organizationId, range));
+  const services = await timedRead(() => listServices(client, organizationId, range));
   return { services, ...range };
 }

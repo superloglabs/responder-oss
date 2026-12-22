@@ -27,8 +27,8 @@ import {
   AgentContextProviderMark,
   AgentContextRow,
 } from "../components/agent-context-controls";
-import { AppShell } from "../components/app-shell";
 import { IntegrationRowsSkeleton } from "../components/screen-skeletons";
+import { BraintrustConnectionDialog } from "../components/braintrust-connection-dialog";
 import { LangfuseConnectionDialog } from "../components/langfuse-connection-dialog";
 import { SupabaseConnectionDialog } from "../components/supabase-connection-dialog";
 import { RailwayConnectionDialog } from "../components/railway-connection-dialog";
@@ -42,7 +42,7 @@ import {
   contextProviderMetadata,
   providerDisplayName,
 } from "../components/provider-glyphs";
-import { SettingsHeading } from "../components/settings-heading";
+import { SettingsShell } from "../components/settings-shell";
 import { UpstashConnectionDialog } from "../components/upstash-connection-dialog";
 import { Button, Checkbox, IconButton, TextAreaField } from "../design-system";
 import { useDocumentTitle } from "../use-document-title";
@@ -64,6 +64,7 @@ const multiAccountContextProviders = new Set<IntegrationSummary["id"]>([
   "gcp",
   "custom_mcp",
   "langfuse",
+  "braintrust",
   "supabase",
   "dash0",
   "posthog",
@@ -80,6 +81,7 @@ const contextProviderOrder: ContextAccount["provider"][] = [
   "railway",
   "upstash",
   "langfuse",
+  "braintrust",
   "supabase",
   "datadog",
   "dash0",
@@ -116,6 +118,8 @@ function accountDetail(account: ContextAccount): string {
       return `${prefix}Redis, Vector, Search, QStash, and Workflow`;
     case "langfuse":
       return "Traces, observations, scores, metrics, prompts, and alerts";
+    case "braintrust":
+      return `${prefix}LLM logs, traces, scores, and experiments`;
     case "supabase":
       return "Project logs and scoped PostgreSQL access";
     case "datadog":
@@ -166,6 +170,7 @@ export function TagModeSettingsPage() {
   const [configuringCustomMcp, setConfiguringCustomMcp] = useState(false);
   const [connectingUpstash, setConnectingUpstash] = useState(false);
   const [connectingLangfuse, setConnectingLangfuse] = useState(false);
+  const [connectingBraintrust, setConnectingBraintrust] = useState(false);
   const supabaseSelectionState = currentProjectSelectionState("supabase");
   const [connectingSupabase, setConnectingSupabase] = useState(
     Boolean(supabaseSelectionState),
@@ -415,6 +420,10 @@ export function TagModeSettingsPage() {
       setConnectingLangfuse(true);
       return;
     }
+    if (integration.id === "braintrust") {
+      setConnectingBraintrust(true);
+      return;
+    }
     if (integration.id === "supabase") {
       setConnectingSupabase(true);
       return;
@@ -446,7 +455,7 @@ export function TagModeSettingsPage() {
   }
 
   return (
-    <AppShell active="tag-mode" density="settings" redesigned>
+    <SettingsShell active="tag-mode">
       <DatadogConnectionDialog
         connectUrl={integrations.find((item) => item.id === "datadog")?.connectUrl ?? ""}
         onCancel={() => setChoosingDatadogSite(false)}
@@ -469,6 +478,12 @@ export function TagModeSettingsPage() {
         connectUrl={integrations.find((item) => item.id === "langfuse")?.connectUrl ?? ""}
         onCancel={() => setConnectingLangfuse(false)}
         open={connectingLangfuse}
+        returnTo="/settings/tag-mode"
+      />
+      <BraintrustConnectionDialog
+        connectUrl={integrations.find((item) => item.id === "braintrust")?.connectUrl ?? ""}
+        onCancel={() => setConnectingBraintrust(false)}
+        open={connectingBraintrust}
         returnTo="/settings/tag-mode"
       />
       <SupabaseConnectionDialog
@@ -509,8 +524,6 @@ export function TagModeSettingsPage() {
         returnTo="/settings/tag-mode"
         selectionState={gcpSelectionState}
       />
-      <SettingsHeading active="tag-mode" />
-
       <form className="tagModeSettings" onSubmit={(event) => event.preventDefault()}>
         {error ? <p className="settingsNotice settingsNotice--error">{error}</p> : null}
         {saveError ? <p className="settingsNotice settingsNotice--error">{saveError}</p> : null}
@@ -1045,6 +1058,6 @@ export function TagModeSettingsPage() {
           </div>
         ) : null}
       </form>
-    </AppShell>
+    </SettingsShell>
   );
 }

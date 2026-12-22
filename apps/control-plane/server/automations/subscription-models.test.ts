@@ -10,7 +10,7 @@ it("discovers all visible subscription models through managed authentication and
   try {
     await mkdir(join(root, "node_modules/.bin"), { recursive: true });
     await mkdir(join(root, "auth"));
-    expect(subscriptionModelsRunner).toContain("/home/daytona/.responder-model-catalog");
+    expect(subscriptionModelsRunner).not.toContain("/home/");
     await writeFile(join(root, "node_modules/.bin/codex"), `#!/usr/bin/env node
 const rl = require("node:readline").createInterface({ input: process.stdin });
 const send = (id, result) => process.stdout.write(JSON.stringify({ id, result }) + "\\n");
@@ -27,7 +27,7 @@ rl.on("line", line => {
  }
 });
 `, { mode: 0o700 });
-    await writeFile(join(root, "models.mjs"), subscriptionModelsRunner.replaceAll("/home/daytona/.responder-model-catalog", root));
+    await writeFile(join(root, "models.mjs"), subscriptionModelsRunner);
     const child = spawn("node", [join(root, "models.mjs")], { stdio: "ignore" });
     await new Promise<void>((resolve, reject) => { child.on("error", reject); child.on("exit", code => code === 0 ? resolve() : reject(new Error("Model discovery failed"))); });
     expect(JSON.parse(await readFile(join(root, "models.json"), "utf8"))).toEqual([{ id: "gpt-current", name: "Current model" }, { id: "gpt-new", name: "New model" }]);

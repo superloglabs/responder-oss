@@ -1,3 +1,5 @@
+import { pullRequestApprovalRequired } from "@responder/core/db/pull-request-approval";
+import { outsideDataRule } from "@responder/core/untrusted-text";
 import { renderInvestigationPromptPart, type InvestigationPromptParts } from "@responder/core/investigations/prompt-parts";
 import {
   run,
@@ -19,6 +21,7 @@ import {
   getRuntimeRailwayConnections,
   getRuntimeClickStackConnection,
   getRuntimeLinearConnection,
+  getRuntimeBraintrustConnections,
   getRuntimeLangfuseConnections,
   getRuntimeSlackConnection,
   getRuntimeSentryConnection,
@@ -44,10 +47,10 @@ import type {
   SlackThreadInvestigationJob,
 } from "@responder/core/jobs";
 import { investigationPrompt, toInvestigationInput } from "@responder/core/investigations/input";
-import { supabaseMcpUrl } from "@responder/core/integrations/supabase";
+import { supabaseMcpUrl, type SupabaseAccessMode } from "@responder/core/integrations/supabase";
+import { isDeclaredReadOnlyTool, isObservationTool } from "@responder/core/integrations/mcp-observation";
 import { isSlackAssistantRequest } from "@responder/core/integrations/slack-assistant";
 import { customTagModeInstructions } from "@responder/core/agents/config";
-import { getSlackThreadModeActor } from "@responder/core/db/agents";
 import { organizationHasCapability } from "@responder/core/db/organization-capabilities";
 import {
   createAwsMcpServer,
@@ -66,6 +69,7 @@ import { cloudflareAccountList } from "@responder/core/integrations/cloudflare";
 import { createCustomMcpServer, createLinearMcpServer } from "./custom-mcp.js";
 import { RecoverableMcpServer } from "./recoverable-mcp.js";
 import { createClickStackMcpServer } from "./clickstack.js";
+import { createBraintrustMcpServer } from "./braintrust.js";
 import { createLangfuseMcpServer } from "./langfuse.js";
 import { createSearchExistingIssuesTool } from "./issue-search.js";
 import {
@@ -76,7 +80,9 @@ import {
 } from "./repositories.js";
 import {
   discoverRepositoryAgentDocs,
+  clearRepositorySkills,
   loadRepositorySkills,
+  repositorySkillsPath,
 } from "./repository-skills.js";
 import { createRepositoryInspectionTools } from "./repository-inspection.js";
 import {
@@ -127,6 +133,12 @@ import {
 import { createWorkspaceTools } from "./workspace-tools.js";
 import { workspaceSandboxNetwork } from "./sandbox-network.js";
 import { runSandboxStartCommand, workspaceSandbox } from "./sandbox-image.js";
+import {
+  installRepositoryDependencies,
+  repositoryDependencyInstructions,
+  type DependencyInstallResult,
+} from "./repository-dependencies.js";
+import { sandboxHasMise, sandboxRuntimeInstructions } from "./sandbox-snapshot.js";
 import { materializeWorkspaceMemories, workspaceMemoryInstructions } from "./workspace-memories.js";
 import { createIssueRemediationUpdateTool } from "./issue-followup.js";
 import {
@@ -221,6 +233,7 @@ export function contextServerConnectFailureEvent(input: {
   grafanaConnections?: ReadonlyArray<{ accountId: string }>;
   cloudflareConnections?: ReadonlyArray<{ accountId: string }>;
   langfuseConnections?: ReadonlyArray<{ accountId: string }>;
+  braintrustConnections?: ReadonlyArray<{ accountId: string }>;
   supabaseConnections?: ReadonlyArray<{ accountId: string }>;
   /** Already redacted with {@link redactSecrets}. */
   error: string;
@@ -262,6 +275,11 @@ export function contextServerConnectFailureEvent(input: {
             ? input.langfuseConnections?.find(
                 (connection) =>
                   input.serverName === `langfuse-${connection.accountId}`,
+              )?.accountId
+          : input.serverName.startsWith("braintrust-")
+            ? input.braintrustConnections?.find(
+                (connection) =>
+                  input.serverName === `braintrust-${connection.accountId}`,
               )?.accountId
             : input.serverName.startsWith("supabase-")
               ? input.supabaseConnections?.find(
@@ -379,6 +397,25 @@ export function investigationCapabilities(replay: boolean) {
 export const investigationMaxTurns = 400;
 
 // Where a Slack assistant sends people to connect integrations.
+// Supabase projects as an investigation opens them: read-write projects are
+// opened read-only unless a person asked for the investigation.
+export function investigationSupabaseConnections<T extends {
+  accessMode: SupabaseAccessMode;
+  mcpUrl: string;
+  projectRef: string;
+}>(connections: T[], options: { readOnly: boolean }): T[] {
+  if (!options.readOnly) return connections;
+  return connections.map((connection) =>
+    connection.accessMode === "read_write"
+      ? {
+          ...connection,
+          accessMode: "read_only" as const,
+          mcpUrl: supabaseMcpUrl({ accessMode: "read_only", projectRef: connection.projectRef }),
+        }
+      : connection,
+  );
+}
+
 export function responderIntegrationsUrl(
   environment: NodeJS.ProcessEnv = process.env,
 ): string {
@@ -411,6 +448,11 @@ export function investigationInstructions(input: {
   clickStackConnected: boolean;
   repositories: CheckedOutRepository[];
   repositoryInstructions?: string[];
+  // The repository dependencies installed after checkout, when the workspace
+  // asks for them.
+  dependencyInstalls?: DependencyInstallResult[];
+  // Whether the sandbox's image has mise to pick runtime versions.
+  runtimeVersions?: boolean;
   workspaceMemories?: RuntimeWorkspaceMemory[];
   runtimeSystemPrompt?: string | null;
   runtimePromptParts?: InvestigationPromptParts;
@@ -419,6 +461,7 @@ export function investigationInstructions(input: {
   unavailableConnectionMessages?: string[];
   linearConnected?: boolean;
   langfuseProjectNames?: string[];
+  braintrustOrganizationNames?: string[];
   supabaseConnections?: Array<{
     accessMode: "logs" | "read_only" | "read_write";
     displayName: string;
@@ -458,6 +501,7 @@ export function investigationInstructions(input: {
   const railwayWorkspaceNames = input.railwayWorkspaceNames ?? [];
   const gcpProjectNames = input.gcpProjectNames ?? [];
   const langfuseProjectNames = input.langfuseProjectNames ?? [];
+  const braintrustOrganizationNames = input.braintrustOrganizationNames ?? [];
   const supabaseConnections = input.supabaseConnections ?? [];
   const slackChannels = input.slackChannels ?? [];
   const workspaceSecrets = input.workspaceSecrets ?? [];
@@ -479,6 +523,7 @@ export function investigationInstructions(input: {
     input.clickStackConnected ||
     input.upstashConnected ||
     langfuseProjectNames.length > 0 ||
+    braintrustOrganizationNames.length > 0 ||
     supabaseConnections.length > 0 ||
     vercelAccountIds.length > 0 ||
     awsAccountNames.length > 0 ||
@@ -551,6 +596,9 @@ export function investigationInstructions(input: {
     langfuseProjectNames.length > 0
       ? prompt("langfuse", { value1: langfuseProjectNames.join(", ") })
       : null,
+    braintrustOrganizationNames.length > 0
+      ? prompt("braintrust", { value1: braintrustOrganizationNames.join(", ") })
+      : null,
     supabaseConnections.length > 0
       ? [
           prompt("supabase"),
@@ -588,6 +636,7 @@ export function investigationInstructions(input: {
               prompt("repositoryEntry", { value1: repository.repository, value2: repository.path, value3: repository.branch, value4: repository.sha }),
           ),
           ...(assistant ? [] : [prompt("repositoryEvidence")]),
+          ...sandboxRuntimeInstructions(input.runtimeVersions ?? false),
         ].join("\n")
       : assistant
         ? prompt("assistantNoRepositories")
@@ -598,6 +647,7 @@ export function investigationInstructions(input: {
           ...repositoryInstructions.map((path) => `- ${path}`),
         ].join("\n")
       : null,
+    repositoryDependencyInstructions(input.dependencyInstalls ?? [], input.runtimePromptParts),
     workspaceMemoryInstructions(input.workspaceMemories ?? [], input.runtimePromptParts),
     input.threadMode
       ? prompt(assistant ? "assistantSandbox" : "threadSandbox")
@@ -673,6 +723,7 @@ export function investigationInstructions(input: {
       ? null
       : prompt("reportResponse"),
     prompt(assistant ? "assistantUnverified" : "insufficientEvidence"),
+    outsideDataRule,
   ]
     .filter((instruction): instruction is string => Boolean(instruction))
     .join("\n\n");
@@ -682,8 +733,11 @@ export function initialInvestigationMessage(
   input: InvestigationInput,
   at = new Date(),
   threadContext: string | null = null,
+  // Set when the event comes from outside the workspace, such as an alert,
+  // rather than from a person asking in a thread.
+  outsideEvent = false,
 ): { message: string; traceEvent: InvestigationTraceEvent } {
-  const message = [threadContext, investigationPrompt(input)]
+  const message = [threadContext, investigationPrompt(input, { outsideEvent })]
     .filter((part): part is string => Boolean(part))
     .join("\n\n");
   return {
@@ -762,10 +816,16 @@ export async function runInvestigationAgent(
         sessionId: job.slackInvestigationSessionId,
       })
     : null;
+  // A thread turn answers a person in the workspace, unless a pull request
+  // review started it. Alerts, tickets, and error reports come from outside.
+  const outsideEvent = threadMode
+    ? Boolean(investigationInput.attributes?.githubReviewUrl)
+    : !scanMode;
   const initialMessage = initialInvestigationMessage(
     investigationInput,
     new Date(),
     threadContext?.context ?? null,
+    outsideEvent,
   );
   await writeTrace(traceEvent("session.started"));
   await writeTrace(initialMessage.traceEvent);
@@ -796,6 +856,7 @@ export async function runInvestigationAgent(
     slackConnection,
     upstashConnection,
     langfuseConnections,
+    braintrustConnections,
     supabaseConnections,
     workspaceSecrets,
     workspaceMemories,
@@ -826,6 +887,7 @@ export async function runInvestigationAgent(
     getRuntimeSlackConnection(job.config.id),
     getRuntimeUpstashConnection(job.config.id),
     getRuntimeLangfuseConnections(job.config.id),
+    getRuntimeBraintrustConnections(job.config.id),
     getRuntimeSupabaseConnections(job.config.id, contextLoadOptions),
     getRuntimeWorkspaceSecrets(job.config.id),
     getRuntimeWorkspaceMemories(job.config.organizationId),
@@ -836,6 +898,9 @@ export async function runInvestigationAgent(
   const gcpServers = gcpConnections.flatMap((connection) =>
     createGcpMcpServers(connection, environment)
   );
+  // Investigations a person asked for in Slack keep each connection's own
+  // access. The rest, started by alerts or scans, only read.
+  const readOnlyContext = !threadMode;
   const datadogServer = datadogConnection
     ? createDatadogMcpServer(datadogConnection)
     : null;
@@ -856,7 +921,8 @@ export async function runInvestigationAgent(
       })
     : null;
   // Custom MCP contracts cannot guarantee observation-only tools, so scans do
-  // not attach them. Interactive investigations retain the configured server.
+  // not attach them. Alert investigations get only the tools that read, and
+  // Slack threads retain the configured server.
   const customMcpServers = scanMode
     ? []
     : customMcpConnections.map(createCustomMcpServer);
@@ -876,20 +942,10 @@ export async function runInvestigationAgent(
     ? createUpstashCliTools(upstashConnection)
     : [];
   const langfuseServers = langfuseConnections.map(createLangfuseMcpServer);
-  const effectiveSupabaseConnections = scanMode
-    ? supabaseConnections.map((connection) =>
-        connection.accessMode === "read_write"
-          ? {
-              ...connection,
-              accessMode: "read_only" as const,
-              mcpUrl: supabaseMcpUrl({
-                accessMode: "read_only",
-                projectRef: connection.projectRef,
-              }),
-            }
-          : connection,
-      )
-    : supabaseConnections;
+  const braintrustServers = braintrustConnections.map(createBraintrustMcpServer);
+  const effectiveSupabaseConnections = investigationSupabaseConnections(supabaseConnections, {
+    readOnly: readOnlyContext,
+  });
   const supabaseServers = effectiveSupabaseConnections.map(createSupabaseMcpServer);
   const secrets = connectionSecrets([
     ...awsConnections,
@@ -908,6 +964,7 @@ export async function runInvestigationAgent(
     slackConnection,
     upstashConnection,
     ...langfuseConnections,
+    ...braintrustConnections,
     ...supabaseConnections,
   ]);
   // Provider errors reach both the agent and the logs in full, minus the
@@ -926,10 +983,26 @@ export async function runInvestigationAgent(
       error: describeConnectError(error),
       investigationId: job.investigationId,
       langfuseConnections,
+      braintrustConnections,
       serverName,
       supabaseConnections,
       upstashConnection,
     });
+  // Providers whose servers can list tools that write, and that have no
+  // read-only mode of their own, are limited to the tools that read. A
+  // custom server's tools must declare themselves read-only.
+  const observedServers = new Set<object>([
+    datadogServer,
+    sentryServer,
+    clickStackServer,
+  ].filter((server) => server !== null));
+  const customServers = new Set<object>(customMcpServers);
+  const readOnlyRule = (server: object) =>
+    !readOnlyContext
+      ? undefined
+      : customServers.has(server)
+        ? isDeclaredReadOnlyTool
+        : observedServers.has(server) ? isObservationTool : undefined;
   const contextServers = [
     axiomServer,
     datadogServer,
@@ -943,6 +1016,7 @@ export async function runInvestigationAgent(
     ...grafanaServers,
     ...cloudflareServers,
     ...langfuseServers,
+    ...braintrustServers,
     ...supabaseServers,
     ...awsServers,
     ...gcpServers,
@@ -951,7 +1025,11 @@ export async function runInvestigationAgent(
     .filter((server): server is NonNullable<typeof server> => server !== null)
     // A provider outage should not stop the investigation. The agent sees the
     // error and decides whether to reconnect.
-    .map((server) => new RecoverableMcpServer(server, describeConnectError));
+    .map((server) => new RecoverableMcpServer(
+      server,
+      describeConnectError,
+      readOnlyRule(server),
+    ));
 
   const sandboxName = `responder-investigation-${job.investigationId}`;
   const sandbox = await workspaceSandbox(job.config.organizationId, config);
@@ -1092,8 +1170,28 @@ export async function runInvestigationAgent(
         pullRequestReviewCheckoutError = safeInvestigationError(error, environment);
       }
     }
+    // After every checkout above. A resumed thread skips what it already
+    // installed.
+    const dependencyInstalls = sandbox.installDependencies
+      ? await installRepositoryDependencies(session, repositories)
+      : [];
+    // Only the repository part of the prompt mentions mise.
+    const runtimeVersions = repositories.length > 0 && await sandboxHasMise(session);
+    if (dependencyInstalls.length > 0) {
+      console.log(JSON.stringify({
+        event: "repository_dependencies_installed",
+        installs: dependencyInstalls.map(({ detail, directory, repository, status }) => ({
+          detail,
+          directory,
+          repository,
+          status,
+        })),
+        investigationId: job.investigationId,
+      }));
+    }
     const agentDocs = await discoverRepositoryAgentDocs(session, repositories);
     const repositorySkills = await loadRepositorySkills(session, agentDocs.skills);
+    await clearRepositorySkills(session);
     await materializeWorkspaceMemories(session, workspaceMemories);
     const repositoryInstructions = agentDocs.instructions.map(
       (instruction) => `${instruction.repository}: ${instruction.path}`,
@@ -1176,11 +1274,13 @@ export async function runInvestigationAgent(
                 repositories,
                 session,
                 slackInvestigationSessionId: job.slackInvestigationSessionId,
+                awaitingApproval: outsideEvent &&
+                  await pullRequestApprovalRequired(job.config.organizationId),
+                untrustedTrigger: outsideEvent,
               })]
             : []),
           ...(pullRequestFollowUp?.tools ?? []),
           ...createWorkspaceTools({
-            actorUserId: await getSlackThreadModeActor(job.config.organizationId),
             automationsEnabled: await organizationHasCapability(
               job.config.organizationId,
               "automations",
@@ -1237,11 +1337,16 @@ export async function runInvestigationAgent(
       langfuseProjectNames: langfuseConnections.map(
         (connection) => connection.displayName,
       ),
+      braintrustOrganizationNames: braintrustConnections.map(
+        (connection) => connection.orgName,
+      ),
       supabaseConnections: effectiveSupabaseConnections.map((connection) => ({
         accessMode: connection.accessMode,
         displayName: connection.displayName,
       })),
       repositoryInstructions,
+      dependencyInstalls,
+      runtimeVersions,
       workspaceMemories,
       slackChannels: slackConnection?.channels,
       upstashConnected: upstashServer !== null,
@@ -1279,7 +1384,9 @@ export async function runInvestigationAgent(
       instructions,
       capabilities: [
         ...investigationCapabilities(replay),
-        ...(repositorySkills ? [skills({ from: repositorySkills })] : []),
+        ...(repositorySkills
+          ? [skills({ from: repositorySkills, skillsPath: repositorySkillsPath })]
+          : []),
       ],
       // MCP servers are tenant-configurable and may expose the same generic
       // tool names (for example, `search` or `execute`). Prefix each tool

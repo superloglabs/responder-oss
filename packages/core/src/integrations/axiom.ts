@@ -32,6 +32,47 @@ export function isAxiomReadOnlyTool(name: string): boolean {
   return (AXIOM_READ_ONLY_MCP_TOOLS as readonly string[]).includes(name);
 }
 
+// Axiom marks its query tools as able to write, because they can save a
+// result snapshot in Axiom when saveResults is true. Read-only runs call
+// them with saveResults false, which only runs the query.
+export const AXIOM_SAVING_QUERY_MCP_TOOLS = ["queryDataset", "queryMetrics"] as const;
+
+export function isAxiomSavingQueryTool(name: string): boolean {
+  return (AXIOM_SAVING_QUERY_MCP_TOOLS as readonly string[]).includes(name);
+}
+
+// A query tool's schema without saveResults, so the model is not offered it.
+export function axiomToolWithoutSaveResults<T extends { inputSchema?: unknown; name: string }>(
+  tool: T,
+): T {
+  if (!isAxiomSavingQueryTool(tool.name)) return tool;
+  const schema = tool.inputSchema as
+    | { properties?: Record<string, unknown>; required?: string[] }
+    | undefined;
+  if (!schema?.properties || !("saveResults" in schema.properties)) return tool;
+  return {
+    ...tool,
+    inputSchema: {
+      ...schema,
+      properties: Object.fromEntries(
+        Object.entries(schema.properties).filter(([name]) => name !== "saveResults"),
+      ),
+      ...(schema.required
+        ? { required: schema.required.filter((name) => name !== "saveResults") }
+        : {}),
+    },
+  };
+}
+
+// A query tool's arguments with saveResults false, so the query only runs.
+export function axiomReadOnlyArguments<T>(name: string, args: T): T | Record<string, unknown> {
+  if (!isAxiomSavingQueryTool(name)) return args;
+  return {
+    ...(args && typeof args === "object" && !Array.isArray(args) ? args : {}),
+    saveResults: false,
+  };
+}
+
 const axiomCredentialsSchema = z.object({
   authType: z.literal("oauth"),
   mcpUrl: z.literal(AXIOM_MCP_URL),

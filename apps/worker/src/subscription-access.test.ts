@@ -119,8 +119,8 @@ rl.on("line", line => {
   }
 });
 `, { mode: 0o700 });
-    expect(subscriptionRefreshRunner).toContain("/home/daytona/.responder-subscription-refresh");
-    await writeFile(join(root, "refresh.mjs"), subscriptionRefreshRunner.replaceAll("/home/daytona/.responder-subscription-refresh", root));
+    expect(subscriptionRefreshRunner).not.toContain("/home/");
+    await writeFile(join(root, "refresh.mjs"), subscriptionRefreshRunner);
     const child = spawn("node", [join(root, "refresh.mjs"), codex], { stdio: "ignore" });
     return await new Promise<number | null>((resolve, reject) => {
       child.on("error", reject);

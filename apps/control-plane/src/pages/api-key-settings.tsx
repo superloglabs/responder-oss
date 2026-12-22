@@ -1,14 +1,19 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
+  apiKeyExpired,
+  apiKeyExpiry,
+  apiKeyScopeLabel,
+  apiKeyScopeOptions,
   apiKeyUsage,
   createApiKey,
+  type ApiKeyScopeChoice,
   fetchApiKeys,
   revokeApiKey,
   type WorkspaceApiKey,
 } from "../api-keys-api";
-import { AppShell } from "../components/app-shell";
-import { SettingsHeading } from "../components/settings-heading";
+import { SettingsShell } from "../components/settings-shell";
+import { SelectField } from "../design-system";
 import { MemberListSkeleton } from "../components/screen-skeletons";
 import { useDocumentTitle } from "../use-document-title";
 
@@ -18,6 +23,7 @@ export function ApiKeySettingsPage() {
   useDocumentTitle("API keys");
   const [keys, setKeys] = useState<WorkspaceApiKey[] | null>(null);
   const [name, setName] = useState("");
+  const [scope, setScope] = useState<ApiKeyScopeChoice>("full");
   const [created, setCreated] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -55,9 +61,10 @@ export function ApiKeySettingsPage() {
   function addKey(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void run("new", async () => {
-      const result = await createApiKey(name.trim());
+      const result = await createApiKey(name.trim(), scope);
       setCreated(result.token);
       setName("");
+      setScope("full");
       return null;
     });
   }
@@ -80,9 +87,7 @@ export function ApiKeySettingsPage() {
   }
 
   return (
-    <AppShell active="settings" density="settings" redesigned>
-      <SettingsHeading active="api-keys" />
-
+    <SettingsShell active="api-keys">
       <section className="workspaceSettings">
         <p className="memberAccessNote">
           API keys give the <a href={docsUrl} rel="noreferrer" target="_blank">management API</a> and
@@ -98,7 +103,10 @@ export function ApiKeySettingsPage() {
         <form className="inviteForm" onSubmit={addKey}>
           <div>
             <h3>Create an API key</h3>
-            <p>You can see the key only once, right after you create it.</p>
+            <p>
+              You can see the key only once, right after you create it. A source map upload key can
+              only upload source maps, for @superlog/sourcemaps in CI.
+            </p>
           </div>
           <div className="inviteForm__controls">
             <input
@@ -108,6 +116,14 @@ export function ApiKeySettingsPage() {
               placeholder="Name, such as Claude Code or CI"
               required
               value={name}
+            />
+            <SelectField
+              className="settingsRoleSelect settingsRoleSelect--apiKeyScope"
+              label="Access"
+              name="scope"
+              onChange={setScope}
+              options={apiKeyScopeOptions}
+              value={scope}
             />
             <button className="button button--primary" disabled={busyId === "new"} type="submit">
               {busyId === "new" ? "Creating…" : "Create key"}
@@ -132,11 +148,16 @@ export function ApiKeySettingsPage() {
             <p className="settingsEmpty">No API keys yet.</p>
           ) : (
             <div className="memberList">
-              {keys.map((key) => (
-                <div className="memberRow" key={key.id}>
+              {keys.map((key) => {
+                const expiry = apiKeyExpiry(key);
+                return (
+                <div className={apiKeyExpired(key) ? "memberRow memberRow--inactive" : "memberRow"} key={key.id}>
                   <div className="memberIdentity">
                     <strong>{key.name}</strong>
-                    <span><code>{key.prefix}…</code> · {apiKeyUsage(key)}</span>
+                    <span>
+                      <code>{key.prefix}…</code> · {apiKeyScopeLabel(key.scopes)}
+                      {expiry ? <> · {expiry}</> : null} · {apiKeyUsage(key)}
+                    </span>
                   </div>
                   <div className="invitationActions">
                     {key.canRevoke ? (
@@ -151,11 +172,12 @@ export function ApiKeySettingsPage() {
                     ) : null}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
       </section>
-    </AppShell>
+    </SettingsShell>
   );
 }

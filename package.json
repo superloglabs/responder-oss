@@ -14,7 +14,7 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=24"
+    "node": ">=24.7.0"
   },
   "packageManager": "pnpm@11.15.0",
   "scripts": {
@@ -28,6 +28,7 @@
     "consent:generate": "tsx apps/control-plane/scripts/generate-consent-schema.mjs",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
+    "freebuff:test-setup": "node scripts/freebuff-test-setup.mjs",
     "legacy-redirect:import": "tsx scripts/import-legacy-account-redirects.ts",
     "dev": "pnpm --filter @responder/control-plane dev",
     "dev:worker": "bash scripts/local-worker.sh",
@@ -42,6 +43,7 @@
     "local:down": "bash scripts/local-down.sh",
     "local:setup": "bash scripts/local-setup.sh",
     "local:trust": "bash scripts/local-trust.sh",
+    "setup-md:generate": "tsx apps/control-plane/scripts/generate-setup-md.ts",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "tunnel:claim": "bash scripts/local-tunnel.sh claim",
@@ -53,6 +55,7 @@
   },
   "devDependencies": {
     "@eslint/js": "9.39.2",
+    "@opentelemetry/otlp-transformer": "0.221.0",
     "@playwright/test": "^1.62.1",
     "@types/node": "26.0.0",
     "@types/pg": "8.20.0",
@@ -68,7 +71,7 @@
     "tsx": "4.23.12",
     "typescript": "6.0.3",
     "typescript-eslint": "8.65.0",
-    "vite": "8.2.1",
+    "vite": "8.3.8",
     "vitest": "4.1.9"
   }
 }

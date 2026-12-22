@@ -1,9 +1,15 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { IconCheck, IconExclamationMark } from "@tabler/icons-react";
-import { removeIntegrationAccount, type IntegrationAccount, type IntegrationSummary } from "../agents-api";
+import { removeIntegrationAccount, type IntegrationAccount, type SignalIntegrationSummary } from "../agents-api";
+import { AwsLogStreaming } from "../components/aws-log-streaming";
+import { PostHogLogReading } from "../components/posthog-log-reading";
+import { RailwayLogReading } from "../components/railway-log-reading";
+import { RenderLogReading } from "../components/render-log-reading";
+import { VercelDrains } from "../components/vercel-drains";
 import { Button } from "../design-system";
+import { CloudSourceSetup } from "../pages/telemetry-source";
 import { fetchServices } from "../telemetry-api";
-import { Actions, Intro } from "./connect";
+import { Actions, axiomSignalReads, braintrustSignalReads, Intro, jiraSignalUse, langfuseSignalReads, linearSignalUse, postHogSignalReads, railwaySignalReads, renderSignalReads, vercelSignalReads } from "./connect";
 import type { ConnectPage } from "./connect-pages";
 import { manageableAccounts, manageView, type ManageRow } from "./manage-model";
 import { foundLabel } from "./model";
@@ -12,7 +18,7 @@ interface ManageProps {
   page: ConnectPage;
   // The name the setup list uses, e.g. "AWS CloudWatch".
   name: string;
-  integration: IntegrationSummary | undefined;
+  integration: SignalIntegrationSummary | undefined;
   onBack: () => void;
   // Opens the connect form again, to replace keys or sign in again.
   onReconnect: () => void;
@@ -24,11 +30,18 @@ const descriptions: Record<ConnectPage, string> = {
   otel: "Your services send logs, traces, and metrics to Superlog. Signal reads them from there.",
   datadog: "Signal reads your monitors, logs, traces, and metrics. It never changes anything in Datadog.",
   grafana: "Signal reads your dashboards, alerts, and datasources. It never changes anything in Grafana.",
+  axiom: axiomSignalReads,
   sentry: "Signal reads your errors and issues to find what broke and who it affects.",
   aws: "Signal reads CloudWatch logs, metrics, and alarms through a read-only role.",
   gcp: "Signal reads logs and metrics in your project through a read-only service account.",
-  linear: "Signal checks Linear before posting, so it skips problems your team already tracks.",
-  posthog: "Signal uses product usage to tell how many customers a problem affects.",
+  railway: `${railwaySignalReads} Superlog reads the logs of the environments you choose every minute, so Signal sees each new error as it happens.`,
+  render: renderSignalReads,
+  vercel: `${vercelSignalReads} Drains send your deployments' traces and logs to Superlog, so Signal sees each new error as it happens.`,
+  linear: linearSignalUse,
+  jira: jiraSignalUse,
+  langfuse: langfuseSignalReads,
+  braintrust: braintrustSignalReads,
+  posthog: `${postHogSignalReads} Superlog reads the error logs of the projects you choose every minute, so Signal sees each new error as it happens.`,
 };
 
 export function SignalManage(props: ManageProps) {
@@ -44,6 +57,11 @@ export function SignalManage(props: ManageProps) {
         account={account}
         // With several accounts, each Disconnect names its own.
         several={accounts.length > 1}
+        // Each AWS account chooses its regions in its details; without log
+        // streaming here, the CloudWatch stream setup is shown once.
+        awsStreaming={page === "aws" ? { fallback: account === accounts.at(-1) ? <CloudStream provider="aws" /> : null } : undefined}
+        // Sending telemetry covers the workspace, so it is shown once.
+        stream={page === "gcp" && account === accounts.at(-1) ? <CloudStream provider={page} /> : null}
         onReconnect={props.onReconnect}
         onRemoved={props.onRemoved} />)}
     <Actions onBack={onBack}><Button variant="primary" onClick={onBack}>Done</Button></Actions>
@@ -58,8 +76,8 @@ function Status({ failed = false, title, children, action }: { failed?: boolean;
   </div>;
 }
 
-function Rows({ rows }: { rows: Array<ManageRow & { onAction?: () => void }> }) {
-  if (rows.length === 0) return null;
+function Rows({ rows, extra }: { rows: Array<ManageRow & { onAction?: () => void }>; extra?: ReactNode }) {
+  if (rows.length === 0 && !extra) return null;
   return <div className="signalCard signalManageRows">
     {rows.map((row) => <div key={row.label}>
       <span className="signalManageRows__label">{row.label}</span>
@@ -69,6 +87,7 @@ function Rows({ rows }: { rows: Array<ManageRow & { onAction?: () => void }> }) 
       </span>
       {row.action && row.onAction && <Button onClick={row.onAction}>{row.action}</Button>}
     </div>)}
+    {extra}
   </div>;
 }
 
@@ -77,8 +96,9 @@ function updatedLabel(updatedAt: string) {
   return `Last updated ${label === "Just now" || label === "Yesterday" ? label.toLowerCase() : label}.`;
 }
 
-function ManagedAccount({ provider, name, account, several, onReconnect, onRemoved }: {
+function ManagedAccount({ provider, name, account, several, awsStreaming, stream, onReconnect, onRemoved }: {
   provider: ConnectPage; name: string; account: IntegrationAccount; several: boolean;
+  awsStreaming?: { fallback: ReactNode }; stream: ReactNode;
   onReconnect: () => void; onRemoved: () => void;
 }) {
   const view = manageView(provider, name, account);
@@ -107,7 +127,58 @@ function ManagedAccount({ provider, name, account, several, onReconnect, onRemov
         {`Signal can't read ${view.connectedTo.replace(/^the /u, "")} until you reconnect.`}
       </Status>
       : <Status title={`Connected to ${view.connectedTo}`}>{updatedLabel(account.updatedAt)}</Status>}
-    <Rows rows={view.rows.map((row) => ({ ...row, onAction: onReconnect }))} />
+    {/* A Railway connection lists the environments whose logs Superlog
+        reads, a Render connection its services, a PostHog connection its
+        projects, and a Vercel connection its drains. An AWS account that lost
+        access cannot change regions; it keeps the CloudWatch stream
+        fallback. */}
+    {provider === "vercel" && account.status === "connected"
+      ? <VercelDrains integrationAccountId={account.id}>
+        {({ row }) => <Rows rows={view.rows.map((row) => ({ ...row, onAction: onReconnect }))}
+          extra={row && <div className="signalManageRows__regions">
+            <span className="signalManageRows__label">Telemetry from</span>
+            {row}
+          </div>} />}
+      </VercelDrains>
+      : provider === "railway" && account.status === "connected"
+      ? <RailwayLogReading integrationAccountId={account.id}>
+        {({ row }) => <Rows rows={view.rows.map((row) => ({ ...row, onAction: onReconnect }))}
+          extra={row && <div className="signalManageRows__regions">
+            <span className="signalManageRows__label">Telemetry from</span>
+            {row}
+          </div>} />}
+      </RailwayLogReading>
+      : provider === "render" && account.status === "connected"
+      ? <RenderLogReading integrationAccountId={account.id}>
+        {({ row }) => <Rows rows={view.rows.map((row) => ({ ...row, onAction: onReconnect }))}
+          extra={row && <div className="signalManageRows__regions">
+            <span className="signalManageRows__label">Telemetry from</span>
+            {row}
+          </div>} />}
+      </RenderLogReading>
+      : provider === "posthog" && account.status === "connected"
+      ? <PostHogLogReading integrationAccountId={account.id}>
+        {({ row }) => <Rows rows={view.rows.map((row) => ({ ...row, onAction: onReconnect }))}
+          extra={row && <div className="signalManageRows__regions">
+            <span className="signalManageRows__label">Telemetry from</span>
+            {row}
+          </div>} />}
+      </PostHogLogReading>
+      : awsStreaming && account.status !== "connected"
+      ? <><Rows rows={view.rows.map((row) => ({ ...row, onAction: onReconnect }))} />{awsStreaming.fallback}</>
+      : awsStreaming
+      ? <AwsLogStreaming integrationAccountId={account.id} fallback={awsStreaming.fallback}>
+        {({ notice, row }) => <>
+          <Rows rows={view.rows.map((row) => ({ ...row, onAction: onReconnect }))}
+            extra={row && <div className="signalManageRows__regions">
+              <span className="signalManageRows__label">Telemetry from</span>
+              {row}
+            </div>} />
+          {notice}
+        </>}
+      </AwsLogStreaming>
+      : <Rows rows={view.rows.map((row) => ({ ...row, onAction: onReconnect }))} />}
+    {stream}
     <div className={`signalDisconnect${confirming ? " signalDisconnect--confirm" : ""}`}>
       <div>
         <h3>{confirming ? `Disconnect ${subject}?` : `Disconnect ${subject}`}</h3>
@@ -122,6 +193,27 @@ function ManagedAccount({ provider, name, account, several, onReconnect, onRemov
         : <Button className="signalDisconnect__start" onClick={() => setConfirming(true)}>Disconnect</Button>}
     </div>
   </>;
+}
+
+const streamText: Record<"aws" | "gcp", { title: string; body: string }> = {
+  aws: {
+    title: "Send CloudWatch to Signal",
+    body: "With CloudWatch logs and metrics sent to Superlog, Signal sees each new error as it arrives. Without them, Signal only reads CloudWatch while it investigates.",
+  },
+  gcp: {
+    title: "Send Google Cloud to Signal",
+    body: "With the project's logs and metrics read into Superlog, Signal sees each new error as it arrives. Without them, Signal only reads the project while it investigates.",
+  },
+};
+
+// The connection above lets Signal read the provider while it investigates.
+// Sending its telemetry to Superlog is what lets Signal find new problems.
+function CloudStream({ provider }: { provider: "aws" | "gcp" }) {
+  return <section className="signalCloudStream" aria-labelledby={`signal-${provider}-stream`}>
+    <h3 id={`signal-${provider}-stream`}>{streamText[provider].title}</h3>
+    <p>{streamText[provider].body}</p>
+    <div className="telemetrySetup"><CloudSourceSetup provider={provider} /></div>
+  </section>;
 }
 
 // OpenTelemetry has no account: services send data with an ingest key.

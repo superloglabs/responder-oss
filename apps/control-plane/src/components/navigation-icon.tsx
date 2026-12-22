@@ -1,6 +1,7 @@
 import {
   IconAdjustmentsHorizontalFilled,
   IconAdjustmentsHorizontal,
+  IconBan,
   IconChecklist,
   IconFlag,
   IconChartBar,
@@ -13,10 +14,13 @@ import {
   IconCompassFilled,
   IconFileDiffFilled,
   IconFileTextFilled,
+  IconHomeFilled,
   IconLayoutDashboardFilled,
+  IconLayoutGrid,
   IconPuzzleFilled,
   IconSitemapFilled,
   IconTagFilled,
+  IconUsers,
   IconWorldFilled,
 } from "@tabler/icons-react";
 import {
@@ -39,6 +43,7 @@ const navigationIcons: Record<NavigationSection, typeof GearIcon | typeof IconBo
   automations: IconBoltFilled,
   dashboards: IconLayoutDashboardFilled,
   errors: IconBugFilled,
+  home: IconHomeFilled,
   integrations: IconPuzzleFilled,
   issues: ListBulletsIcon,
   logs: IconFileTextFilled,
@@ -47,11 +52,16 @@ const navigationIcons: Record<NavigationSection, typeof GearIcon | typeof IconBo
   "pull-requests": IconFileDiffFilled,
   scans: ScanIcon,
   settings: IconAdjustmentsHorizontalFilled,
+  "shield-overview": IconLayoutGrid,
+  "shield-users": IconUsers,
+  "shield-blocklist": IconBan,
+  "shield-setup": IconChecklist,
   skills: IconBookFilled,
   suggestions: FlagIcon,
   synthetics: IconWorldFilled,
   "tag-mode": IconTagFilled,
   "telemetry-overview": IconCompassFilled,
+  "telemetry-setup": IconChecklist,
   traces: IconSitemapFilled,
 };
 

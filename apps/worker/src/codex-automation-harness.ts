@@ -5,9 +5,11 @@ import {
   subscriptionCliVersion,
 } from "@responder/core/automations/chatgpt-subscription";
 import { sandboxHome } from "@responder/core/sandbox-config";
+import { setTimeout as sleep } from "node:timers/promises";
 import { isVercelSandboxSession, type SandboxSession } from "./sandbox-session.js";
 import {
   AutomationHarnessError,
+  AutomationSubscriptionRefusalError,
   assertAutomationHarnessModelCompatibility,
   assertAutomationWorkspaceHasNoSymlinkRedirects,
   automationHarnessMaxOutputTokens,
@@ -25,7 +27,10 @@ import {
   validateBrokerBaseUrl,
 } from "./automation-harness.js";
 
-export const codexCliVersion = subscriptionCliVersion;
+// Runs on Responder or customer API keys go through the model broker, which
+// has been checked with this release only. Subscription runs use
+// subscriptionCliVersion.
+export const codexCliVersion = "0.161.0";
 const subscriptionHome = `${sandboxHome}/.responder-subscription-auth`;
 // Native authentication stays in the trusted parent; all model tools use this
 // OS-enforced profile. Never fall back to an unsandboxed subscription run.
@@ -38,7 +43,8 @@ export const subscriptionPermissionConfig = [
 
 const codexMinimumNodeMajorVersion = 16;
 const codexInstallRoot = `${automationWorkspaceRoot}/.responder/codex/${codexCliVersion}`;
-const subscriptionInstallRoot = `${prebuiltHarnessRoot}/codex/${codexCliVersion}`;
+const codexPrebuiltExecutable = `${prebuiltHarnessRoot}/codex/${codexCliVersion}/node_modules/.bin/codex`;
+const subscriptionInstallRoot = `${prebuiltHarnessRoot}/codex/${subscriptionCliVersion}`;
 const subscriptionExecutable = `${subscriptionInstallRoot}/node_modules/.bin/codex`;
 const codexExecutable = `${codexInstallRoot}/node_modules/.bin/codex`;
 const codexHome = `${automationWorkspaceRoot}/.responder/codex-home`;
@@ -92,15 +98,100 @@ function harnessFailure(output: string): string {
   return reason ? `Codex automation harness failed: ${reason}` : "Codex automation harness failed";
 }
 
+// Codex checks the ChatGPT workspace of the login before the turn. ChatGPT
+// answers 401 when it has revoked the access token, which happens when the
+// account's plan or workspace changes. The token has not expired, so the
+// stored login is refreshed after the run.
+// Newer clients answer the 401 by refreshing the login, which a run cannot do
+// with its run-only refresh token, and report that instead.
+const loginRejectedFailures = [
+  "workspace routing discovery unauthorized (401)",
+  "Your access token could not be refreshed.",
+];
+const loginRejectedRefusal =
+  "ChatGPT rejected the login of the connected subscription. This happens when the ChatGPT plan or workspace changes. If the next run fails the same way, reconnect ChatGPT in model settings.";
+
 // Names the ChatGPT refusals the organization can fix itself.
 function subscriptionRefusal(output: string, model: string): string | null {
-  const failure = turnFailure(output) ?? "";
+  const failure = turnFailure(output) ?? codexError(output) ?? "";
+  if (loginRejectedFailures.some((text) => failure.includes(text))) return loginRejectedRefusal;
   // A ChatGPT account serves fewer models than the included catalog.
   if (failure.includes("model is not supported when using Codex with a ChatGPT account"))
     return `${model} is not available with the connected ChatGPT subscription. Choose another model for this automation.`;
   if (failure.includes("auth error code: deactivated_workspace"))
     return "The ChatGPT workspace of the connected subscription is deactivated. Reconnect a ChatGPT account with an active plan.";
+  const message = responseErrorMessage(failure);
+  // The ChatGPT plan's Codex usage limit. Codex's message says how to add
+  // credit and when the limit resets.
+  const usageLimit = /hit your usage limit\.\s*(.*)$/su.exec(message);
+  if (usageLimit)
+    return `The connected ChatGPT subscription has reached its usage limit.${usageLimit[1] ? ` ${usageLimit[1].trim()}` : ""}`;
+  // A ChatGPT Business or Enterprise workspace pays for Codex with credits,
+  // and its owner can cap what members spend.
+  if (message.includes("Your workspace is out of credits."))
+    return "The ChatGPT workspace of the connected subscription is out of credits. Add credits in ChatGPT, or ask the workspace owner to add them.";
+  if (/You hit your spend cap set (in your workspace|by the owner of your workspace)\./u.test(message))
+    return "The connected ChatGPT subscription has reached the spend cap of its ChatGPT workspace. Raise the cap in ChatGPT, or ask the workspace owner to raise it.";
   return null;
+}
+
+// ChatGPT answers server_is_overloaded when the model is at capacity, and
+// Codex ends the turn on it without retrying. The thread is resumed after
+// each of these delays.
+export const subscriptionCapacityRetryDelaysMs = [30_000, 60_000];
+const subscriptionCapacityFailure = "Selected model is at capacity. Please try a different model.";
+export const subscriptionCapacityResumePrompt =
+  "Your last model request failed because the model was at capacity. Continue the task from where you stopped. Do not repeat actions that already completed.";
+
+const codexThreadIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+// The thread Codex started, from its thread.started event.
+function codexThreadId(output: string): string | null {
+  for (const line of output.split("\n")) {
+    if (!line.includes("\"thread.started\"")) continue;
+    let event: { thread_id?: unknown; type?: unknown };
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (event.type !== "thread.started") continue;
+    return typeof event.thread_id === "string" && codexThreadIdPattern.test(event.thread_id) ? event.thread_id : null;
+  }
+  return null;
+}
+
+function codexThreadIdValue(threadId: string): string {
+  if (!codexThreadIdPattern.test(threadId)) throw new Error("Invalid Codex thread ID");
+  return threadId;
+}
+
+// Codex may report a failed request as the response body serialized to JSON.
+// Returns the error message inside such a body, or the failure as it is.
+function responseErrorMessage(failure: string): string {
+  try {
+    const body: { error?: { message?: unknown } } = JSON.parse(failure);
+    if (typeof body?.error?.message === "string") return body.error.message;
+  } catch {
+    // Not a serialized response body.
+  }
+  return failure;
+}
+
+// Whether Codex started any item, such as a message or a command, before the
+// turn failed.
+function turnDidWork(output: string): boolean {
+  return output.split("\n").some((line) => {
+    if (!line.includes("\"item.")) return false;
+    try {
+      const event: { item?: { type?: unknown }; type?: unknown } = JSON.parse(line);
+      // Codex reports its own notices, such as a failed WebSocket attempt
+      // before it retries over HTTPS, as error items. They are not work.
+      return typeof event.type === "string" && event.type.startsWith("item.") && event.item?.type !== "error";
+    } catch {
+      return false;
+    }
+  });
 }
 
 function shellQuote(value: string): string {
@@ -118,6 +209,7 @@ function tomlString(value: string): string {
 export function buildCodexAutomationCommand(
   input: AutomationHarnessInput,
   executable = input.model.subscription ? subscriptionExecutable : codexExecutable,
+  resumeThreadId?: string,
 ): string {
   assertAutomationHarnessModelCompatibility("codex", input.model);
   const workspacePath = resolveAutomationWorkspacePath(input.workspacePath);
@@ -127,7 +219,9 @@ export function buildCodexAutomationCommand(
   const args = [
     "exec",
     "--json",
-    "--ephemeral",
+    // A subscription run keeps its thread in the private Codex home so it
+    // can resume after a capacity failure. The home is removed afterwards.
+    ...(input.model.subscription ? [] : ["--ephemeral"]),
     "--ignore-user-config",
     "--ignore-rules",
     "--strict-config",
@@ -196,7 +290,7 @@ export function buildCodexAutomationCommand(
           `mcp_servers.${toolServer.name}.tool_timeout_sec=${Math.ceil(automationToolCallTimeoutMs / 1_000)}`,
         ]
       : []),
-    "-",
+    ...(resumeThreadId ? ["resume", codexThreadIdValue(resumeThreadId), subscriptionCapacityResumePrompt] : ["-"]),
   ];
 
   return [
@@ -208,8 +302,9 @@ export function buildCodexAutomationCommand(
       : []),
     `trap ${shellQuote(`rm -f ${shellQuote(promptPath)}`)} EXIT`,
     harnessInvocation(
-      `CODEX_HOME=${shellQuote(input.model.subscription ? subscriptionHome : codexHome)} ${shellQuote(executable)} ${args.map(shellQuote).join(" ")} < ${shellQuote(promptPath)}`,
+      `CODEX_HOME=${shellQuote(input.model.subscription ? subscriptionHome : codexHome)} ${shellQuote(executable)} ${args.map(shellQuote).join(" ")} < ${shellQuote(resumeThreadId ? "/dev/null" : promptPath)}`,
       input.eventsPath,
+      !!resumeThreadId,
     ),
   ].join("\n");
 }
@@ -220,17 +315,19 @@ export async function prepareCodexAutomationHarness(
   session: SandboxSession,
   subscription = false,
 ): Promise<string> {
+  const version = subscription ? subscriptionCliVersion : codexCliVersion;
   const installRoot = subscription ? subscriptionInstallRoot : codexInstallRoot;
   const executable = subscription ? subscriptionExecutable : codexExecutable;
-  const expectedVersion = `codex-cli ${codexCliVersion}`;
+  const prebuiltExecutable = subscription ? subscriptionExecutable : codexPrebuiltExecutable;
+  const expectedVersion = `codex-cli ${version}`;
   const command = [
     "set -eu",
     `unset ${modelBrokerTokenEnvironmentVariable}`,
-    `if [ -x ${shellQuote(subscriptionExecutable)} ] && [ "$(${shellQuote(subscriptionExecutable)} --version)" = ${shellQuote(expectedVersion)} ]; then echo ${shellQuote(prebuiltHarnessMarker)}; exit 0; fi`,
+    `if [ -x ${shellQuote(prebuiltExecutable)} ] && [ "$(${shellQuote(prebuiltExecutable)} --version)" = ${shellQuote(expectedVersion)} ]; then echo ${shellQuote(prebuiltHarnessMarker)}; exit 0; fi`,
     `mkdir -p ${shellQuote(installRoot)}`,
     `if [ -x ${shellQuote(executable)} ] && [ "$(${shellQuote(executable)} --version)" = ${shellQuote(expectedVersion)} ]; then exit 0; fi`,
     `node -e ${shellQuote(`if (Number(process.versions.node.split(".")[0]) < ${codexMinimumNodeMajorVersion}) process.exit(1)`)}`,
-    `npm install --prefix ${shellQuote(installRoot)} --ignore-scripts --no-audit --no-fund --no-package-lock --no-save ${shellQuote(`@openai/codex@${codexCliVersion}`)}`,
+    `npm install --prefix ${shellQuote(installRoot)} --ignore-scripts --no-audit --no-fund --no-package-lock --no-save ${shellQuote(`@openai/codex@${version}`)}`,
     `[ "$(${shellQuote(executable)} --version)" = ${shellQuote(expectedVersion)} ]`,
   ].join("\n");
   const output = await session.execCommand({
@@ -241,12 +338,13 @@ export async function prepareCodexAutomationHarness(
   if (!commandSucceeded(output)) {
     throw new Error("Unable to prepare the pinned Codex automation harness");
   }
-  return output.includes(prebuiltHarnessMarker) ? subscriptionExecutable : executable;
+  return output.includes(prebuiltHarnessMarker) ? prebuiltExecutable : executable;
 }
 
 export async function runCodexAutomation(
   session: SandboxSession,
   input: AutomationHarnessInput,
+  { capacityRetryDelaysMs = subscriptionCapacityRetryDelaysMs }: { capacityRetryDelaysMs?: readonly number[] } = {},
 ): Promise<AutomationHarnessResult> {
   await assertAutomationWorkspaceHasNoSymlinkRedirects(
     session,
@@ -258,6 +356,7 @@ export async function runCodexAutomation(
     path: promptPath,
   });
   let output = "";
+  let attempt = "";
   try {
     if (input.model.subscription) {
       const { tokens } = parseSubscriptionAuth(input.model.subscription.authJson);
@@ -305,13 +404,24 @@ export async function runCodexAutomation(
       if (!commandSucceeded(moved))
         throw new Error("Unable to prepare subscription credentials");
     }
-    output = await session.execCommand({
-      cmd: input.model.subscription
-        ? subscriptionRootCommand(buildCodexAutomationCommand(input, executable))
-        : buildCodexAutomationCommand(input, executable),
-      maxOutputTokens: automationHarnessMaxOutputTokens,
-      workdir: automationWorkspaceRoot,
-    });
+    const runCodex = (resumeThreadId?: string) =>
+      session.execCommand({
+        cmd: input.model.subscription
+          ? subscriptionRootCommand(buildCodexAutomationCommand(input, executable, resumeThreadId))
+          : buildCodexAutomationCommand(input, executable, resumeThreadId),
+        maxOutputTokens: automationHarnessMaxOutputTokens,
+        workdir: automationWorkspaceRoot,
+      });
+    attempt = output = await runCodex();
+    for (const delayMs of input.model.subscription ? capacityRetryDelaysMs : []) {
+      if (commandSucceeded(attempt) || turnFailure(attempt) !== subscriptionCapacityFailure) break;
+      const threadId = codexThreadId(attempt);
+      if (!threadId) break;
+      await sleep(delayMs, undefined, input.signal ? { signal: input.signal } : {});
+      // A resumed attempt prints only its own events.
+      attempt = await runCodex(threadId);
+      output += attempt;
+    }
   } finally {
     if (input.model.subscription) {
       await session.execCommand({
@@ -323,14 +433,22 @@ export async function runCodexAutomation(
   }
   if (input.model.subscription) {
     const tokens = parseSubscriptionAuth(input.model.subscription.authJson).tokens;
-    for (const secret of [tokens.access_token, tokens.id_token])
+    for (const secret of [tokens.access_token, tokens.id_token]) {
       output = output.replaceAll(secret, "[redacted]");
+      attempt = attempt.replaceAll(secret, "[redacted]");
+    }
   }
-  // Checked after redaction so a failed run can keep its transcript.
-  if (!commandSucceeded(output)) {
-    const refusal = input.model.subscription ? subscriptionRefusal(output, input.model.model) : null;
-    if (refusal) throw new AutomationHarnessError(refusal, output, true);
-    throw new AutomationHarnessError(harnessFailure(output), output);
+  // Checked after redaction so a failed run can keep its transcript. The
+  // last attempt names the failure.
+  if (!commandSucceeded(attempt)) {
+    const refusal = input.model.subscription ? subscriptionRefusal(attempt, input.model.model) : null;
+    if (refusal) {
+      throw new AutomationSubscriptionRefusalError(refusal, output, {
+        loginRejected: refusal === loginRejectedRefusal,
+        workStarted: turnDidWork(output),
+      });
+    }
+    throw new AutomationHarnessError(harnessFailure(attempt), output);
   }
   return { eventStream: output };
 }

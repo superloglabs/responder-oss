@@ -1,5 +1,6 @@
 import * as Sentry from "@sentry/hono/node";
-import { authenticateApiKey } from "../../../../packages/core/src/db/api-keys.js";
+import { createConcurrencyLimiter, WorkspaceBusyError, workspaceOperations } from "../workspace-limits.js";
+import { authenticateApiKey, type ApiKeyScope } from "../../../../packages/core/src/db/api-keys.js";
 import { authenticateOAuthAccessToken } from "../../../../packages/core/src/db/oauth-access-tokens.js";
 import { organizationHasCapability } from "../../../../packages/core/src/db/organization-capabilities.js";
 import { mcpAccessTokenPrefix, mcpOAuthScope } from "../mcp-oauth.js";
@@ -11,15 +12,42 @@ import {
 
 export type ManagementResult = {
   body: Record<string, unknown>;
+  headers?: Record<string, string>;
   status: number;
 };
+
+// A scoped API key used where its scopes don't reach. Routes turn it into
+// 403 with apiKeyScopeBody.
+export class ApiKeyScopeError extends Error {
+  constructor(readonly scopes: readonly ApiKeyScope[]) {
+    super("The API key's scopes do not cover this request");
+    this.name = "ApiKeyScopeError";
+  }
+}
+
+const scopeNames: Record<ApiKeyScope, string> = {
+  "source_maps:write": "uploading source maps",
+};
+
+export function apiKeyScopeBody(scopes: readonly ApiKeyScope[]): Record<string, unknown> {
+  const allowed = scopes.map((scope) => scopeNames[scope] ?? scope).join(" and ") || "nothing";
+  return {
+    code: "api_key_scope",
+    error: `This API key is limited to ${allowed}. Use a full-access key for this request.`,
+  };
+}
 
 // Accepts `Authorization: Bearer <key>` only. Session cookies never
 // authenticate management requests. The MCP server also accepts OAuth access
 // tokens; the REST API takes API keys only.
+//
+// A scoped API key is refused with ApiKeyScopeError unless the route names
+// one of its scopes in `allowScope`, so routes that don't opt in never see
+// one.
 export async function authenticateManagementRequest(
   headers: Headers,
   source: ManagementContext["source"],
+  options: { allowScope?: ApiKeyScope } = {},
 ): Promise<ManagementContext | null> {
   const match = /^Bearer\s+(\S+)\s*$/iu.exec(headers.get("authorization") ?? "");
   const token = match?.[1];
@@ -36,9 +64,12 @@ export async function authenticateManagementRequest(
     }
   } else {
     const principal = await authenticateApiKey(token);
+    if (principal?.scopes && !(options.allowScope && principal.scopes.includes(options.allowScope))) {
+      throw new ApiKeyScopeError(principal.scopes);
+    }
     if (principal) {
-      const { apiKeyName, ...rest } = principal;
-      context = { ...rest, clientName: apiKeyName, oauthClientId: null, source };
+      const { apiKeyId, organizationId, role, user } = principal;
+      context = { apiKeyId, clientName: principal.apiKeyName, oauthClientId: null, organizationId, role, source, user };
     }
   }
   if (!context) return null;
@@ -75,26 +106,31 @@ export async function executeOperation(
   operation: ManagementOperation,
   context: ManagementContext,
   rawInput: unknown,
+  limiter: Pick<ReturnType<typeof createConcurrencyLimiter>, "run"> = workspaceOperations,
 ): Promise<ManagementResult> {
   const started = Date.now();
   let result: ManagementResult;
   try {
-    if (
-      operation.requiresAutomations &&
-      !(await organizationHasCapability(context.organizationId, "automations"))
-    ) {
-      throw new ManagementError(
-        404,
-        "Automations are not available in this workspace.",
-        "automations_unavailable",
-      );
-    }
     const input = operation.input.safeParse(rawInput);
     if (!input.success) {
       throw new ManagementError(400, "Invalid request", "invalid_request", input.error.issues);
     }
+    // One workspace runs a bounded number of operations at once, so a burst
+    // of calls cannot take the process's shared capacity from the others.
     const value: unknown = JSON.parse(
-      JSON.stringify(await operation.run(context, input.data)),
+      JSON.stringify(await limiter.run(context.organizationId, async () => {
+        if (
+          operation.requiresAutomations &&
+          !(await organizationHasCapability(context.organizationId, "automations"))
+        ) {
+          throw new ManagementError(
+            404,
+            "Automations are not available in this workspace.",
+            "automations_unavailable",
+          );
+        }
+        return operation.run(context, input.data);
+      })),
     );
     const output = operation.output.safeParse(value);
     if (!output.success) {
@@ -115,6 +151,12 @@ export async function executeOperation(
   } catch (error) {
     if (error instanceof ManagementError) {
       result = { body: errorBody(error), status: error.status };
+    } else if (error instanceof WorkspaceBusyError) {
+      result = {
+        body: { code: "workspace_busy", error: error.message, retryAfterSeconds: error.retryAfterSeconds },
+        headers: { "retry-after": String(error.retryAfterSeconds) },
+        status: 429,
+      };
     } else {
       Sentry.captureException(error);
       console.error(JSON.stringify({

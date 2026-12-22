@@ -15,6 +15,7 @@ export interface IntegrationAccountDetails {
   serviceAccountEmail?: string;
   roles?: string[];
   accessLevel?: string;
+  scope?: string;
 }
 
 const text = (value: unknown) => typeof value === "string" && value.trim() ? value : undefined;
@@ -49,6 +50,8 @@ export function integrationAccountDetails(account: {
     }
     case "sentry":
       return withoutEmpty({ organizationSlug: text(metadata.organizationSlug) });
+    case "jira":
+      return withoutEmpty({ url: text(metadata.siteUrl), userHandle: text(metadata.accountName) });
     case "aws":
       return withoutEmpty({
         // A one-click setup holds a placeholder ID until AWS reports the account.
@@ -69,7 +72,21 @@ export function integrationAccountDetails(account: {
       });
     }
     case "posthog":
+    case "railway":
       return withoutEmpty({ accessLevel: text(metadata.accessLevel) });
+    case "vercel":
+      return withoutEmpty({ scope: text(metadata.scope) });
+    case "langfuse":
+      return withoutEmpty({
+        url: text(metadata.baseUrl),
+        organizationName: text(metadata.organizationName),
+        projectName: text(metadata.projectName),
+      });
+    case "braintrust":
+      return withoutEmpty({
+        url: text(metadata.apiUrl),
+        organizationName: text(metadata.organizationName),
+      });
     default:
       return undefined;
   }

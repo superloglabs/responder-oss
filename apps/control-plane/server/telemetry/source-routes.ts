@@ -1,8 +1,8 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { decryptCredentials } from "../../../../packages/core/src/credentials/encryption.js";
 import { getOrganizationIntegrationAccount } from "../../../../packages/core/src/db/integrations.js";
-import { organizationHasCapability } from "../../../../packages/core/src/db/organization-capabilities.js";
+import { organizationReceivesTelemetry } from "../../../../packages/core/src/db/organization-capabilities.js";
 import { createTelemetryIngestKey } from "../../../../packages/core/src/db/telemetry-ingest-keys.js";
 import {
   deleteTelemetrySource,
@@ -13,10 +13,30 @@ import {
   revokeTelemetrySourceIngestKey,
   saveTelemetrySource,
 } from "../../../../packages/core/src/db/telemetry-sources.js";
+import { postHogAccessToken } from "../../../../packages/core/src/db/posthog-access.js";
+import { railwayAccessToken } from "../../../../packages/core/src/db/railway-access.js";
 import { isAwsCommercialRegion } from "../../../../packages/core/src/integrations/aws.js";
+import { McpOAuthRefreshError } from "../../../../packages/core/src/integrations/custom-mcp.js";
+import {
+  PostHogApiError,
+  type PostHogApiHost,
+  type PostHogProject,
+  postHogProjects,
+} from "../../../../packages/core/src/integrations/posthog-api.js";
+import {
+  railwayEnvironments,
+  railwayWorkspacesSchema,
+  type RailwayEnvironment,
+} from "../../../../packages/core/src/integrations/railway.js";
 import { gcpConnectionCredentialsSchema } from "../../../../packages/core/src/integrations/gcp.js";
-import { vercelCredentialsSchema } from "../../../../packages/core/src/integrations/vercel.js";
+import {
+  RenderApiError,
+  renderCredentialsSchema,
+  type RenderReadable,
+  renderReadables,
+} from "../../../../packages/core/src/integrations/render.js";
 import { telemetryCollectorUrl } from "../../../../packages/core/src/telemetry/client.js";
+import { telemetryUnavailableCode } from "../../../../packages/core/src/telemetry/sources/availability.js";
 import {
   awsTelemetryCloudFormationTemplate,
   awsTelemetryDeployCommand,
@@ -29,15 +49,18 @@ import {
 import {
   createVercelDrains,
   deleteVercelDrain,
-  VercelDrainError,
 } from "../../../../packages/core/src/telemetry/sources/vercel-drains.js";
 import { getIntegrationDefinition, integrationIsConfigured } from "../integrations/catalog.js";
 import { cellOrigin } from "../integrations/urls.js";
+import { createVercelSource, deleteDrains, vercelDrainIds, vercelTarget } from "./vercel-sources.js";
 import { getActiveTenant } from "../tenant.js";
 
 // Cloud providers that send telemetry to the workspace: Vercel drains, an AWS
-// stack that streams CloudWatch through Firehose, and Google Cloud projects
-// the worker reads. Available where applications can send telemetry.
+// stack that streams CloudWatch through Firehose, and Google Cloud projects,
+// Railway environments, PostHog projects, and Render services the worker
+// reads. Available
+// where applications can send telemetry, to workspaces with telemetry or
+// Signal: Signal finds problems in the data these sources send.
 export type SourceRouteDependencies = {
   accounts: typeof listTelemetrySourceAccounts;
   awsTemplateUrl: () => Promise<string | null>;
@@ -49,10 +72,19 @@ export type SourceRouteDependencies = {
   deleteVercelDrain: typeof deleteVercelDrain;
   getAccount: typeof getOrganizationIntegrationAccount;
   getSource: typeof getTelemetrySource;
-  hasTelemetry: (organizationId: string) => Promise<boolean>;
+  receivesTelemetry: (organizationId: string) => Promise<boolean>;
   ingestOrigin: () => string;
   listSources: typeof listTelemetrySources;
-  providerConfigured: (provider: "gcp" | "vercel") => boolean;
+  // The PostHog projects a connection reads and the region that serves them;
+  // null when the connection is gone or not connected.
+  postHogProjects: (input: { integrationAccountId: string; organizationId: string }) => Promise<{ host: PostHogApiHost; projects: PostHogProject[] } | null>;
+  providerConfigured: (provider: "gcp" | "posthog" | "railway" | "vercel") => boolean;
+  // The Railway environments a connection shares; null when the connection
+  // is gone or not connected.
+  railwayEnvironments: (input: { integrationAccountId: string; organizationId: string }) => Promise<RailwayEnvironment[] | null>;
+  // The Render workspaces and services a connection's key reads; null when
+  // the connection is gone or not connected.
+  renderReadables: (input: { integrationAccountId: string; organizationId: string }) => Promise<RenderReadable[] | null>;
   revokeKey: typeof revokeTelemetrySourceIngestKey;
   saveSource: typeof saveTelemetrySource;
   tenant: (
@@ -75,12 +107,30 @@ const defaultDependencies: SourceRouteDependencies = {
   deleteVercelDrain,
   getAccount: getOrganizationIntegrationAccount,
   getSource: getTelemetrySource,
-  hasTelemetry: (organizationId) => organizationHasCapability(organizationId, "telemetry"),
+  receivesTelemetry: organizationReceivesTelemetry,
   ingestOrigin: cellOrigin,
   listSources: listTelemetrySources,
+  postHogProjects: async (input) => {
+    const accessToken = await postHogAccessToken(input);
+    return accessToken ? postHogProjects({ accessToken }) : null;
+  },
   providerConfigured: (provider) => {
     const definition = getIntegrationDefinition(provider);
     return Boolean(definition && integrationIsConfigured(definition));
+  },
+  railwayEnvironments: async (input) => {
+    const account = await getOrganizationIntegrationAccount({ ...input, provider: "railway" });
+    if (!account || account.status !== "connected") return null;
+    const accessToken = await railwayAccessToken(input);
+    if (!accessToken) return null;
+    const workspaces = railwayWorkspacesSchema.safeParse(account.metadata.workspaces);
+    return railwayEnvironments({ accessToken, workspaces: workspaces.success ? workspaces.data : [] });
+  },
+  renderReadables: async (input) => {
+    const account = await getOrganizationIntegrationAccount({ ...input, provider: "render" });
+    if (!account?.encryptedCredentials || account.status !== "connected") return null;
+    const credentials = renderCredentialsSchema.safeParse(decryptCredentials(account.encryptedCredentials));
+    return credentials.success ? renderReadables({ apiKey: credentials.data.apiKey }) : null;
   },
   revokeKey: revokeTelemetrySourceIngestKey,
   saveSource: saveTelemetrySource,
@@ -89,84 +139,111 @@ const defaultDependencies: SourceRouteDependencies = {
 };
 
 const accountSchema = z.object({ integrationAccountId: z.uuid() });
+const railwaySchema = z.object({ environmentId: z.string().trim().min(1).max(100), integrationAccountId: z.uuid() });
+const renderSchema = z.object({ integrationAccountId: z.uuid(), resourceId: z.string().trim().min(1).max(100) });
+const postHogSchema = z.object({ integrationAccountId: z.uuid(), projectId: z.string().trim().regex(/^\d{1,20}$/u) });
 const awsSchema = z.object({ region: z.string().refine(isAwsCommercialRegion) });
-// Stale drains are earlier drains that Vercel did not delete; removing the
-// source or reconnecting tries them again.
-const vercelStateSchema = z.object({
-  drains: z.record(z.string(), z.string()).default({}),
-  staleDrains: z.array(z.string()).default([]),
-});
-
-function vercelDrainIds(state: unknown): string[] {
-  const parsed = vercelStateSchema.safeParse(state ?? {});
-  return parsed.success ? [...Object.values(parsed.data.drains), ...parsed.data.staleDrains] : [];
+function deniedBody(denied: { code?: string; error: string }) {
+  return denied.code ? { code: denied.code, error: denied.error } : { error: denied.error };
 }
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function createSourceRoutes(dependencies: SourceRouteDependencies = defaultDependencies) {
-  async function access(headers: Headers): Promise<
-    | { ok: true; organizationId: string; role: string; userId: string }
-    | { error: string; ok: false; status: 401 | 403 | 404 | 409 }
-  > {
-    const tenant = await dependencies.tenant(headers);
-    if (tenant.ok === false) return { error: tenant.error, ok: false, status: tenant.status };
-    if (!dependencies.collectorUrl() || !(await dependencies.hasTelemetry(tenant.organizationId))) {
-      return { error: "Sending telemetry is not available", ok: false, status: 404 };
-    }
-    return { ok: true, organizationId: tenant.organizationId, role: tenant.role, userId: tenant.user.id };
+export type SourceCaller = { organizationId: string; role: string; userId: string };
+export type SourceResult = { body: Record<string, unknown>; status: 200 | 201 | 204 | 400 | 403 | 404 | 409 | 429 | 502 };
+
+// What each route does once the caller is known, so the management API and
+// MCP server can add sources too. Each takes the request body as sent.
+export function createSourceActions(dependencies: SourceRouteDependencies = defaultDependencies) {
+  // Whether the workspace can receive telemetry at all.
+  async function available(organizationId: string): Promise<boolean> {
+    return Boolean(dependencies.collectorUrl()) && (await dependencies.receivesTelemetry(organizationId));
   }
 
   async function sourceKey(input: { name: string; organizationId: string; userId: string }) {
     return dependencies.createKey({ createdBy: input.userId, name: input.name, organizationId: input.organizationId });
   }
 
-  // Deletes drains and returns the IDs Vercel did not delete.
-  async function deleteDrains(target: { accessToken: string; teamId: string | null }, ids: string[]) {
-    const results = await Promise.allSettled(ids.map((id) => dependencies.deleteVercelDrain(target, id)));
-    return {
-      failed: ids.filter((_id, index) => results[index]?.status === "rejected"),
-      reason: results.find((result) => result.status === "rejected")?.reason as unknown,
-    };
+  // The connection's environments, or a response that says why they could
+  // not be read.
+  async function railwayEnvironmentsFor(organizationId: string, integrationAccountId: string): Promise<
+    | { environments: RailwayEnvironment[]; ok: true }
+    | { error: string; ok: false; status: 404 | 409 | 502 }
+  > {
+    try {
+      const environments = await dependencies.railwayEnvironments({ integrationAccountId, organizationId });
+      return environments ? { environments, ok: true } : { error: "Connect Railway first", ok: false, status: 404 };
+    } catch (error) {
+      if (error instanceof McpOAuthRefreshError && error.reconnectRequired) {
+        return { error: "Railway refused the connection's access. Reconnect Railway.", ok: false, status: 409 };
+      }
+      return { error: `Railway could not list the environments: ${errorMessage(error)}`, ok: false, status: 502 };
+    }
   }
 
-  async function vercelTarget(organizationId: string, integrationAccountId: string) {
-    const account = await dependencies.getAccount({ integrationAccountId, organizationId, provider: "vercel" });
-    if (!account?.encryptedCredentials || account.status !== "connected") return null;
-    const credentials = vercelCredentialsSchema.parse(dependencies.decrypt(account.encryptedCredentials));
-    return { account, credentials };
+  // What the connection's key reads, or a response that says why it could
+  // not be listed.
+  async function renderReadablesFor(organizationId: string, integrationAccountId: string): Promise<
+    | { ok: true; readables: RenderReadable[] }
+    | { error: string; ok: false; status: 404 | 409 | 429 | 502 }
+  > {
+    try {
+      const readables = await dependencies.renderReadables({ integrationAccountId, organizationId });
+      return readables ? { ok: true, readables } : { error: "Connect Render first", ok: false, status: 404 };
+    } catch (error) {
+      if (error instanceof RenderApiError && error.kind === "unauthorized") {
+        return { error: "Render refused the API key. Connect Render again with a new key.", ok: false, status: 409 };
+      }
+      if (error instanceof RenderApiError && error.kind === "retry_later") {
+        return { error: "Render is limiting requests from this key. Try again in a minute.", ok: false, status: 429 };
+      }
+      return { error: `Render could not list the services: ${errorMessage(error)}`, ok: false, status: 502 };
+    }
   }
 
-  return new Hono()
-    .get("/", async (context) => {
-      const granted = await access(context.req.raw.headers);
-      if (!granted.ok) return context.json({ error: granted.error }, granted.status);
+  // The connection's projects, or a response that says why they could not be
+  // read.
+  async function postHogProjectsFor(organizationId: string, integrationAccountId: string): Promise<
+    | { host: PostHogApiHost; ok: true; projects: PostHogProject[] }
+    | { error: string; ok: false; status: 404 | 409 | 502 }
+  > {
+    try {
+      const listed = await dependencies.postHogProjects({ integrationAccountId, organizationId });
+      return listed ? { ...listed, ok: true } : { error: "Connect PostHog first", ok: false, status: 404 };
+    } catch (error) {
+      if (
+        (error instanceof McpOAuthRefreshError && error.reconnectRequired) ||
+        (error instanceof PostHogApiError && (error.status === 401 || error.status === 403))
+      ) {
+        return { error: "PostHog refused the connection's access. Reconnect PostHog.", ok: false, status: 409 };
+      }
+      return { error: `PostHog could not list the projects: ${errorMessage(error)}`, ok: false, status: 502 };
+    }
+  }
+
+  return {
+    available,
+    async list(granted: SourceCaller): Promise<SourceResult> {
       const [sources, accounts] = await Promise.all([
         dependencies.listSources(granted.organizationId),
         dependencies.accounts(granted.organizationId),
       ]);
-      return context.json({
+      return { status: 200, body: {
         accounts,
         providers: {
           gcp: dependencies.providerConfigured("gcp"),
+          posthog: dependencies.providerConfigured("posthog"),
+          railway: dependencies.providerConfigured("railway"),
           vercel: dependencies.providerConfigured("vercel"),
         },
         sources,
-      });
-    })
-    .get("/aws/template", (context) =>
-      context.body(awsTelemetryCloudFormationTemplate(), 200, {
-        "content-disposition": 'attachment; filename="superlog-aws-telemetry.yaml"',
-        "content-type": "application/yaml; charset=utf-8",
-      }),
-    )
-    .post("/aws", async (context) => {
-      const granted = await access(context.req.raw.headers);
-      if (!granted.ok) return context.json({ error: granted.error }, granted.status);
-      const body = awsSchema.safeParse(await context.req.json().catch(() => null));
-      if (!body.success) return context.json({ error: "Choose a commercial AWS region" }, 400);
+      } };
+    },
+    async addAws(granted: SourceCaller, input: unknown): Promise<SourceResult> {
+      const body = awsSchema.safeParse(input);
+      if (!body.success) return { status: 400, body: { error: "Choose a commercial AWS region" } };
       const resourcePrefix = createAwsTelemetryResourcePrefix();
       const created = await sourceKey({ ...granted, name: `AWS ${body.data.region} (${resourcePrefix})` });
       const stackName = awsTelemetryStackName(resourcePrefix);
@@ -186,23 +263,18 @@ export function createSourceRoutes(dependencies: SourceRouteDependencies = defau
         status: "pending",
       });
       const templateUrl = await dependencies.awsTemplateUrl().catch(() => null);
-      return context.json(
-        {
-          deployCommand: awsTelemetryDeployCommand({ parameters, region: body.data.region, stackName }),
-          launchUrl: templateUrl
-            ? awsTelemetryQuickCreateUrl({ parameters, region: body.data.region, stackName, templateUrl })
-            : null,
-          sourceId: saved.id,
-          stackName,
-        },
-        201,
-      );
-    })
-    .post("/gcp", async (context) => {
-      const granted = await access(context.req.raw.headers);
-      if (!granted.ok) return context.json({ error: granted.error }, granted.status);
-      const body = accountSchema.safeParse(await context.req.json().catch(() => null));
-      if (!body.success) return context.json({ error: "Choose a Google Cloud connection" }, 400);
+      return { status: 201, body: {
+        deployCommand: awsTelemetryDeployCommand({ parameters, region: body.data.region, stackName }),
+        launchUrl: templateUrl
+          ? awsTelemetryQuickCreateUrl({ parameters, region: body.data.region, stackName, templateUrl })
+          : null,
+        sourceId: saved.id,
+        stackName,
+      } };
+    },
+    async addGcp(granted: SourceCaller, input: unknown): Promise<SourceResult> {
+      const body = accountSchema.safeParse(input);
+      if (!body.success) return { status: 400, body: { error: "Choose a Google Cloud connection" } };
       const account = await dependencies.getAccount({
         integrationAccountId: body.data.integrationAccountId,
         organizationId: granted.organizationId,
@@ -211,7 +283,7 @@ export function createSourceRoutes(dependencies: SourceRouteDependencies = defau
       const credentials = account?.encryptedCredentials && account.status === "connected"
         ? gcpConnectionCredentialsSchema.safeParse(dependencies.decrypt(account.encryptedCredentials))
         : null;
-      if (!credentials?.success) return context.json({ error: "Connect Google Cloud first" }, 404);
+      if (!credentials?.success) return { status: 404, body: { error: "Connect Google Cloud first" } };
       // The worker reads with the connection's identity, so no key is made.
       const saved = await dependencies.saveSource({
         createdBy: granted.userId,
@@ -222,96 +294,247 @@ export function createSourceRoutes(dependencies: SourceRouteDependencies = defau
         provider: "gcp",
         status: "pending",
       });
-      return context.json({ sourceId: saved.id }, 201);
-    })
-    .post("/vercel", async (context) => {
-      const granted = await access(context.req.raw.headers);
-      if (!granted.ok) return context.json({ error: granted.error }, granted.status);
-      const body = accountSchema.safeParse(await context.req.json().catch(() => null));
-      if (!body.success) return context.json({ error: "Choose a Vercel connection" }, 400);
-      const target = await vercelTarget(granted.organizationId, body.data.integrationAccountId);
-      if (!target) return context.json({ error: "Connect Vercel first" }, 404);
-      const created = await sourceKey({ ...granted, name: `Vercel ${target.credentials.configurationId}` });
-      const projectIds = target.account.metadata.projectSelection === "selected"
-        ? await dependencies.vercelProjectIds(body.data.integrationAccountId)
-        : null;
-      const drainTarget = { accessToken: target.credentials.accessToken, teamId: target.credentials.teamId };
-      let drains: Record<string, string>;
-      try {
-        drains = await dependencies.createVercelDrains({
-          ...drainTarget,
-          ingestKey: created.token,
-          ingestOrigin: dependencies.ingestOrigin(),
-          name: `superlog-${granted.organizationId.slice(0, 8)}`,
-          projectIds,
-        });
-      } catch (error) {
-        await dependencies.revokeKey(created.key.id);
-        const status = error instanceof VercelDrainError ? error.status : 502;
-        const message = status === 403
-          ? "Vercel did not allow Superlog to create drains. Drains need a Pro or Enterprise team, and the Superlog integration needs the Drains permission. Reconnect Vercel to grant it."
-          : `Vercel could not create the drains: ${errorMessage(error)}`;
-        return context.json({ error: message }, 502);
-      }
-      // Reconnecting replaces the earlier drains and key. Drains Vercel does
-      // not delete now are kept and tried again later.
-      const previous = (await dependencies.listSources(granted.organizationId)).find(
-        (source) => source.provider === "vercel" && source.externalId === target.credentials.configurationId,
+      return { status: 201, body: { sourceId: saved.id } };
+    },
+    // Railway environments one connection shares, and those already read.
+    async railwayChoices(granted: SourceCaller, accountId: string): Promise<SourceResult> {
+      const integrationAccountId = z.uuid().safeParse(accountId);
+      if (!integrationAccountId.success) return { status: 404, body: { error: "Connect Railway first" } };
+      const [listed, sources] = await Promise.all([
+        railwayEnvironmentsFor(granted.organizationId, integrationAccountId.data),
+        dependencies.listSources(granted.organizationId),
+      ]);
+      if (!listed.ok) return { status: listed.status, body: { error: listed.error } };
+      return { status: 200, body: {
+        environments: listed.environments,
+        sources: sources.filter(
+          (source) => source.provider === "railway" && source.integrationAccountId === integrationAccountId.data,
+        ),
+      } };
+    },
+    async addRailway(granted: SourceCaller, input: unknown): Promise<SourceResult> {
+      const body = railwaySchema.safeParse(input);
+      if (!body.success) return { status: 400, body: { error: "Choose a Railway environment" } };
+      const listed = await railwayEnvironmentsFor(granted.organizationId, body.data.integrationAccountId);
+      if (!listed.ok) return { status: listed.status, body: { error: listed.error } };
+      const environment = listed.environments.find((item) => item.environmentId === body.data.environmentId);
+      if (!environment) return { status: 404, body: { error: "Choose an environment this Railway connection shares" } };
+      // An environment already read keeps its cursor, so no logs are sent
+      // twice. Added from another connection, it moves to this one.
+      const existing = (await dependencies.listSources(granted.organizationId)).find(
+        (source) => source.provider === "railway" && source.externalId === environment.environmentId,
       );
-      const { failed } = await deleteDrains(
-        drainTarget,
-        vercelDrainIds(previous?.state).filter((id) => !Object.values(drains).includes(id)),
-      );
-      let saved: Awaited<ReturnType<typeof dependencies.saveSource>>;
-      try {
-        saved = await dependencies.saveSource({
-          createdBy: granted.userId,
-          displayName: target.credentials.teamId ? `Vercel team ${target.credentials.teamId}` : "Vercel",
-          externalId: target.credentials.configurationId,
-          ingestKeyId: created.key.id,
-          integrationAccountId: body.data.integrationAccountId,
-          organizationId: granted.organizationId,
-          provider: "vercel",
-          state: { drains, staleDrains: failed },
-          status: "active",
-        });
-      } catch (error) {
-        // Unsaved drains could not be removed later, so remove them now.
-        await deleteDrains(drainTarget, Object.values(drains));
-        await dependencies.revokeKey(created.key.id).catch(() => undefined);
-        throw error;
+      if (existing?.integrationAccountId === body.data.integrationAccountId) {
+        return { status: 200, body: { sourceId: existing.id } };
       }
-      if (saved.previousIngestKeyId) await dependencies.revokeKey(saved.previousIngestKeyId);
-      return context.json({ sourceId: saved.id }, 201);
-    })
-    .delete("/:sourceId", async (context) => {
-      const granted = await access(context.req.raw.headers);
-      if (!granted.ok) return context.json({ error: granted.error }, granted.status);
-      const sourceId = z.uuid().safeParse(context.req.param("sourceId"));
+      // The worker reads with the connection's token, so no key is made.
+      const saved = await dependencies.saveSource({
+        createdBy: granted.userId,
+        displayName: `${environment.projectName} · ${environment.environmentName}`,
+        externalId: environment.environmentId,
+        integrationAccountId: body.data.integrationAccountId,
+        organizationId: granted.organizationId,
+        provider: "railway",
+        state: {
+          services: {},
+          ...existing?.state,
+          environmentName: environment.environmentName,
+          projectId: environment.projectId,
+          projectName: environment.projectName,
+          workspaceId: environment.workspaceId,
+        },
+        status: existing?.status ?? "pending",
+      });
+      return { status: existing ? 200 : 201, body: { sourceId: saved.id } };
+    },
+    // Render workspaces and services one connection's key reads, and those
+    // whose logs Superlog reads.
+    async renderChoices(granted: SourceCaller, accountId: string): Promise<SourceResult> {
+      const integrationAccountId = z.uuid().safeParse(accountId);
+      if (!integrationAccountId.success) return { status: 404, body: { error: "Connect Render first" } };
+      const [listed, sources] = await Promise.all([
+        renderReadablesFor(granted.organizationId, integrationAccountId.data),
+        dependencies.listSources(granted.organizationId),
+      ]);
+      if (!listed.ok) return { status: listed.status, body: { error: listed.error } };
+      return { status: 200, body: {
+        readables: listed.readables,
+        sources: sources.filter(
+          (source) => source.provider === "render" && source.integrationAccountId === integrationAccountId.data,
+        ),
+      } };
+    },
+    async addRender(granted: SourceCaller, input: unknown): Promise<SourceResult> {
+      const body = renderSchema.safeParse(input);
+      if (!body.success) return { status: 400, body: { error: "Choose a Render service or workspace" } };
+      const listed = await renderReadablesFor(granted.organizationId, body.data.integrationAccountId);
+      if (!listed.ok) return { status: listed.status, body: { error: listed.error } };
+      const readable = listed.readables.find((item) => item.id === body.data.resourceId);
+      if (!readable) return { status: 404, body: { error: "Choose a service or workspace this Render key reads" } };
+      // A service or workspace already read keeps its cursors, so no line is
+      // sent twice. Added from another connection, it moves to this one.
+      const existing = (await dependencies.listSources(granted.organizationId)).find(
+        (source) => source.provider === "render" && source.externalId === readable.id,
+      );
+      if (existing?.integrationAccountId === body.data.integrationAccountId) {
+        return { status: 200, body: { sourceId: existing.id } };
+      }
+      // The worker reads with the connection's key, so no ingest key is made.
+      const saved = await dependencies.saveSource({
+        createdBy: granted.userId,
+        displayName: readable.kind === "workspace"
+          ? `${readable.workspaceName} · All services`
+          : `${readable.workspaceName} · ${readable.serviceName ?? readable.id}`,
+        externalId: readable.id,
+        integrationAccountId: body.data.integrationAccountId,
+        organizationId: granted.organizationId,
+        provider: "render",
+        state: {
+          cursors: {},
+          services: {},
+          ...existing?.state,
+          kind: readable.kind,
+          ownerId: readable.ownerId,
+          workspaceName: readable.workspaceName,
+          ...(readable.kind === "service"
+            ? { region: readable.region ?? null, serviceName: readable.serviceName, serviceType: readable.serviceType }
+            : {}),
+        },
+        status: existing?.status ?? "pending",
+      });
+      return { status: existing ? 200 : 201, body: { sourceId: saved.id } };
+    },
+    // PostHog projects one connection reads, and those whose logs Superlog
+    // reads.
+    async postHogChoices(granted: SourceCaller, accountId: string): Promise<SourceResult> {
+      const integrationAccountId = z.uuid().safeParse(accountId);
+      if (!integrationAccountId.success) return { status: 404, body: { error: "Connect PostHog first" } };
+      const [listed, sources] = await Promise.all([
+        postHogProjectsFor(granted.organizationId, integrationAccountId.data),
+        dependencies.listSources(granted.organizationId),
+      ]);
+      if (!listed.ok) return { status: listed.status, body: { error: listed.error } };
+      return { status: 200, body: {
+        projects: listed.projects,
+        sources: sources.filter(
+          (source) => source.provider === "posthog" && source.integrationAccountId === integrationAccountId.data,
+        ),
+      } };
+    },
+    async addPostHog(granted: SourceCaller, input: unknown): Promise<SourceResult> {
+      const body = postHogSchema.safeParse(input);
+      if (!body.success) return { status: 400, body: { error: "Choose a PostHog project" } };
+      const listed = await postHogProjectsFor(granted.organizationId, body.data.integrationAccountId);
+      if (!listed.ok) return { status: listed.status, body: { error: listed.error } };
+      const project = listed.projects.find((item) => item.id === body.data.projectId);
+      if (!project) return { status: 404, body: { error: "Choose a project this PostHog connection reads" } };
+      // A project already read keeps its cursor, so no line is sent twice.
+      // Added from another connection, it moves to this one.
+      const existing = (await dependencies.listSources(granted.organizationId)).find(
+        (source) => source.provider === "posthog" && source.externalId === project.id,
+      );
+      if (existing?.integrationAccountId === body.data.integrationAccountId) {
+        return { status: 200, body: { sourceId: existing.id } };
+      }
+      // The worker reads with the connection's token, so no key is made.
+      const saved = await dependencies.saveSource({
+        createdBy: granted.userId,
+        displayName: project.organizationName ? `${project.organizationName} · ${project.name}` : project.name,
+        externalId: project.id,
+        integrationAccountId: body.data.integrationAccountId,
+        organizationId: granted.organizationId,
+        provider: "posthog",
+        state: {
+          ...existing?.state,
+          host: listed.host,
+          organizationName: project.organizationName,
+          projectName: project.name,
+        },
+        status: existing?.status ?? "pending",
+      });
+      return { status: existing ? 200 : 201, body: { sourceId: saved.id } };
+    },
+    async addVercel(granted: SourceCaller, input: unknown): Promise<SourceResult> {
+      const body = accountSchema.safeParse(input);
+      if (!body.success) return { status: 400, body: { error: "Choose a Vercel connection" } };
+      const created = await createVercelSource({ ...body.data, organizationId: granted.organizationId, userId: granted.userId }, dependencies);
+      if (!created.ok) return { status: created.status, body: { error: created.error } };
+      return { status: 201, body: { sourceId: created.sourceId } };
+    },
+    async remove(granted: SourceCaller, id: string): Promise<SourceResult> {
+      const sourceId = z.uuid().safeParse(id);
       const source = sourceId.success
         ? await dependencies.getSource({ id: sourceId.data, organizationId: granted.organizationId })
         : null;
-      if (!source) return context.json({ error: "Source not found" }, 404);
+      if (!source) return { status: 404, body: { error: "Source not found" } };
       // As with ingest keys, members remove their own sources; owners and
       // admins remove any.
       const canRemoveAny = granted.role.split(",").some((role) => role === "admin" || role === "owner");
       if (!canRemoveAny && source.createdBy !== granted.userId) {
-        return context.json({ error: "Only the source's creator, a workspace owner, or an admin can remove it" }, 403);
+        return { status: 403, body: { error: "Only the source's creator, a workspace owner, or an admin can remove it" } };
       }
       if (source.provider === "vercel" && source.integrationAccountId) {
-        const target = await vercelTarget(granted.organizationId, source.integrationAccountId).catch(() => null);
+        const target = await vercelTarget(dependencies, granted.organizationId, source.integrationAccountId).catch(() => null);
         if (target) {
           const { failed, reason } = await deleteDrains(
+            dependencies,
             { accessToken: target.credentials.accessToken, teamId: target.credentials.teamId },
             vercelDrainIds(source.state),
           );
           if (failed.length > 0) {
-            return context.json({ error: `Vercel could not remove the drains: ${errorMessage(reason)}` }, 502);
+            return { status: 502, body: { error: `Vercel could not remove the drains: ${errorMessage(reason)}` } };
           }
         }
       }
       if (source.ingestKeyId) await dependencies.revokeKey(source.ingestKeyId);
       await dependencies.deleteSource({ id: source.id, organizationId: granted.organizationId });
-      return context.body(null, 204);
-    });
+      return { status: 204, body: {} };
+    },
+  };
+}
+
+export function createSourceRoutes(dependencies: SourceRouteDependencies = defaultDependencies) {
+  const actions = createSourceActions(dependencies);
+
+  async function access(headers: Headers): Promise<
+    | { ok: true; organizationId: string; role: string; userId: string }
+    | { code?: typeof telemetryUnavailableCode; error: string; ok: false; status: 401 | 403 | 404 | 409 }
+  > {
+    const tenant = await dependencies.tenant(headers);
+    if (tenant.ok === false) return { error: tenant.error, ok: false, status: tenant.status };
+    if (!(await actions.available(tenant.organizationId))) {
+      return { code: telemetryUnavailableCode, error: "Sending telemetry is not available", ok: false, status: 404 };
+    }
+    return { ok: true, organizationId: tenant.organizationId, role: tenant.role, userId: tenant.user.id };
+  }
+
+  // Runs an action for the signed-in caller.
+  function handle(run: (granted: SourceCaller, context: Context) => Promise<SourceResult>) {
+    return async (context: Context) => {
+      const granted = await access(context.req.raw.headers);
+      if (!granted.ok) return context.json(deniedBody(granted), granted.status);
+      const result = await run(granted, context);
+      return result.status === 204 ? context.body(null, 204) : context.json(result.body, result.status);
+    };
+  }
+  const json = (context: Context) => context.req.json().catch(() => null);
+
+  return new Hono()
+    .get("/", handle((granted) => actions.list(granted)))
+    .get("/aws/template", (context) =>
+      context.body(awsTelemetryCloudFormationTemplate(), 200, {
+        "content-disposition": 'attachment; filename="superlog-aws-telemetry.yaml"',
+        "content-type": "application/yaml; charset=utf-8",
+      }),
+    )
+    .post("/aws", handle(async (granted, context) => actions.addAws(granted, await json(context))))
+    .post("/gcp", handle(async (granted, context) => actions.addGcp(granted, await json(context))))
+    .get("/railway/:integrationAccountId", handle((granted, context) => actions.railwayChoices(granted, context.req.param("integrationAccountId") ?? "")))
+    .post("/railway", handle(async (granted, context) => actions.addRailway(granted, await json(context))))
+    .get("/render/:integrationAccountId", handle((granted, context) => actions.renderChoices(granted, context.req.param("integrationAccountId") ?? "")))
+    .post("/render", handle(async (granted, context) => actions.addRender(granted, await json(context))))
+    .get("/posthog/:integrationAccountId", handle((granted, context) => actions.postHogChoices(granted, context.req.param("integrationAccountId") ?? "")))
+    .post("/posthog", handle(async (granted, context) => actions.addPostHog(granted, await json(context))))
+    .post("/vercel", handle(async (granted, context) => actions.addVercel(granted, await json(context))))
+    .delete("/:sourceId", handle((granted, context) => actions.remove(granted, context.req.param("sourceId") ?? "")));
 }

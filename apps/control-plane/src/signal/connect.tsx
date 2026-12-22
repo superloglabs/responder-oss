@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   IconAlertCircle,
   IconArrowUpRight,
@@ -8,14 +9,19 @@ import {
   IconCopy,
   IconEye,
   IconEyeOff,
+  IconSearch,
   IconX,
 } from "@tabler/icons-react";
-import type { IntegrationSummary } from "../agents-api";
+import type { SignalIntegrationSummary } from "../agents-api";
+import { langfuseCloudDeployments } from "@responder/core/integrations/langfuse-deployments";
 import { DATADOG_SITES, type DatadogSiteId } from "../components/datadog-sites";
+import { AwsLogStreaming } from "../components/aws-log-streaming";
+import { ScrollArea } from "../components/ui/scroll-area";
 import { Button } from "../design-system";
-import { GCP_SETUP_STEPS, useGcpSetupStatus, type GcpSetupStatus } from "../gcp-setup-status";
+import { gcpSetupProgressLabel, useGcpSetupStatuses, type GcpAccountSetup } from "../gcp-setup-status";
 import { createIngestKey, existingOpenTelemetryPrompt, openTelemetryPrompt } from "../ingest-keys-api";
 import { currentProjectSelectionState } from "../project-selection";
+import { signalSettingsPath } from "../settings-menu";
 import { fetchServices } from "../telemetry-api";
 import type { ConnectPage } from "./connect-pages";
 import { connectionStartUrl } from "./model";
@@ -23,9 +29,9 @@ import { SignalLogo } from "./shared";
 
 
 interface PageProps {
-  integration: IntegrationSummary | undefined;
+  integration: SignalIntegrationSummary | undefined;
   organizationId: string | undefined;
-  // The setup list this page belongs to, e.g. "/signal/setup/telemetry".
+  // The list this page belongs to, e.g. "/signal/setup/telemetry".
   listPath: string;
   onBack: () => void;
   onDone: () => void;
@@ -36,8 +42,12 @@ export function SignalConnect({ page, ...props }: PageProps & { page: ConnectPag
     case "otel": return <OpenTelemetryConnect {...props} />;
     case "grafana": return <GrafanaConnect {...props} />;
     case "datadog": return <DatadogConnect {...props} />;
+    case "jira": return <JiraConnect {...props} />;
+    case "langfuse": return <LangfuseConnect {...props} />;
+    case "braintrust": return <BraintrustConnect {...props} />;
     case "aws": return <AwsConnect {...props} />;
     case "gcp": return <GcpConnect {...props} />;
+    case "render": return <RenderConnect {...props} />;
     default: return <OAuthApproval page={page} {...props} />;
   }
 }
@@ -341,9 +351,369 @@ function DatadogConnect({ integration, listPath, onBack }: PageProps) {
   </form>;
 }
 
+// --- Jira ------------------------------------------------------------------
+
+// What Signal does with Linear, shared by its connect and manage pages.
+export const linearSignalUse = "Signal checks Linear before posting, so it skips problems your team already tracks. When you turn it on in Notifications, it also files findings as Linear issues and resolves a finding when its issue is done.";
+
+// What Signal does with Jira, shared by its connect and manage pages.
+export const jiraSignalUse = "Signal files findings as Jira issues, from a button or for every finding, and skips problems already filed.";
+
+// The page to return to after connecting: the notifications settings when
+// they sent the member here to set up filing in Jira or Linear.
+function notificationsReturnTo(listPath: string) {
+  return new URLSearchParams(window.location.search).get("next") === "notifications" ? `${signalSettingsPath}/notifications` : listPath;
+}
+
+function JiraConnect(props: PageProps) {
+  const selectionState = new URLSearchParams(window.location.search).get("status") === "select_site"
+    ? new URLSearchParams(window.location.search).get("selection_state")
+    : null;
+  return selectionState ? <JiraSiteChoice {...props} selectionState={selectionState} /> : <JiraConnectForm {...props} />;
+}
+
+function JiraConnectForm({ integration, listPath, onBack }: PageProps) {
+  const navigate = useNavigate();
+  // Atlassian sign-in when its OAuth app is configured; an API token always.
+  const oauthConnectUrl = integration?.oauthConnectUrl ?? null;
+  const oauthAvailable = Boolean(oauthConnectUrl);
+  const [method, setMethod] = useState<"oauth" | "api_token">("oauth");
+  const useOAuth = oauthAvailable && method === "oauth";
+  const [siteUrl, setSiteUrl] = useState("");
+  const [email, setEmail] = useState("");
+  const [token, setToken] = useState("");
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  async function connect(event: FormEvent) {
+    event.preventDefault();
+    if (submitting) return;
+    if (useOAuth && oauthConnectUrl) {
+      setSubmitting(true);
+      window.location.assign(connectionStartUrl(oauthConnectUrl, notificationsReturnTo(listPath)));
+      return;
+    }
+    if (!integration?.connectUrl) return;
+    setError("");
+    setSubmitting(true);
+    try {
+      const body = await postJson(integration.connectUrl, { siteUrl, email, token, returnTo: notificationsReturnTo(listPath) }, "Unable to connect Jira");
+      if (typeof body.redirectUrl !== "string") throw new Error("Unable to connect Jira");
+      window.location.assign(body.redirectUrl);
+    } catch (failure) {
+      setError(errorMessage(failure, "Unable to connect Jira"));
+      setSubmitting(false);
+    }
+  }
+  // Back returns where the member came from, like a successful connection.
+  const back = notificationsReturnTo(listPath) === listPath ? onBack : () => navigate(notificationsReturnTo(listPath));
+
+  return <form className="signalConnectForm" onSubmit={(event) => void connect(event)}>
+    <Intro provider="jira" title="Connect Jira">{jiraSignalUse}</Intro>
+    {oauthAvailable && <fieldset className="signalFieldset">
+      <legend>Connect with</legend>
+      <div className="signalOptions">
+        <label className="signalOption">
+          <input type="radio" name="jira-method" checked={method === "oauth"} onChange={() => { setMethod("oauth"); setError(""); }} />
+          <span><strong>Atlassian sign-in</strong><small>Approve access and pick your site. Issues are created as you.</small></span>
+        </label>
+        <label className="signalOption">
+          <input type="radio" name="jira-method" checked={method === "api_token"} onChange={() => { setMethod("api_token"); setError(""); }} />
+          <span><strong>API token</strong><small>Use a site, email, and token, such as a service account's.</small></span>
+        </label>
+      </div>
+    </fieldset>}
+    {useOAuth ? <>
+      <AccessList
+        title="What Signal does"
+        allowed={["Search issues, so it skips problems already filed", "Create issues for findings, from a button or for every finding"]}
+        denied="Never edits, moves, or deletes issues"
+      />
+      <Actions onBack={back}>
+        <Button type="submit" variant="primary" loading={submitting}><External>Continue to Atlassian</External></Button>
+      </Actions>
+    </> : <>
+      <div className="signalInput">
+        <label htmlFor="signal-jira-site">Jira site</label>
+        <input id="signal-jira-site" autoComplete="off" spellCheck={false} placeholder="your-team.atlassian.net" required value={siteUrl} onChange={(e) => setSiteUrl(e.target.value)} />
+        <p>Jira Cloud only. Issues are created as the account that owns the API token.</p>
+      </div>
+      <div className="signalInput">
+        <label htmlFor="signal-jira-email">Atlassian account email</label>
+        <input id="signal-jira-email" type="email" autoComplete="off" spellCheck={false} placeholder="you@company.com" required value={email} onChange={(e) => setEmail(e.target.value)} />
+      </div>
+      <div className={`signalInput${error ? " signalInput--error" : ""}`}>
+        <label htmlFor="signal-jira-token">API token</label>
+        <ol className="signalInstructions">
+          <li><span>Open <a href="https://id.atlassian.com/manage-profile/security/api-tokens" target="_blank" rel="noreferrer">API tokens</a> in your Atlassian account and create a token. A service account that can create issues in the project works best.</span></li>
+          <li>Paste the token below.</li>
+        </ol>
+        <input id="signal-jira-token" type="password" autoComplete="off" spellCheck={false} placeholder="Paste your Atlassian API token" required value={token} onChange={(e) => setToken(e.target.value)} />
+        {error ? <p className="signalFieldError" role="alert"><IconAlertCircle size={14} />{error}</p>
+          : <p>Stored encrypted. Signal uses it only to file findings and search issues.</p>}
+      </div>
+      <Actions onBack={back}>
+        <Button type="submit" variant="primary" loading={submitting} disabled={!integration?.connectUrl || !siteUrl.trim() || !email.trim() || !token.trim()}>Connect Jira</Button>
+      </Actions>
+    </>}
+  </form>;
+}
+
+interface JiraSiteOption { cloudId: string; siteUrl: string; name: string }
+
+// After Atlassian sign-in, when the account has granted Superlog more than one
+// site: Atlassian does not say which one was just picked, so the member does.
+function JiraSiteChoice({ listPath, onBack, selectionState }: PageProps & { selectionState: string }) {
+  const navigate = useNavigate();
+  const [sites, setSites] = useState<JiraSiteOption[] | null>(null);
+  const [cloudId, setCloudId] = useState("");
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch(`/api/integrations/jira/sites?state=${encodeURIComponent(selectionState)}`);
+        const body = (await response.json().catch(() => null)) as { sites?: JiraSiteOption[]; error?: string } | null;
+        if (cancelled) return;
+        if (!response.ok || !body?.sites) throw new Error(body?.error ?? "Unable to load Jira sites");
+        setSites(body.sites);
+        setCloudId(body.sites[0]?.cloudId ?? "");
+      } catch (failure) {
+        if (!cancelled) setError(errorMessage(failure, "Unable to load Jira sites"));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [selectionState]);
+
+  async function choose(event: FormEvent) {
+    event.preventDefault();
+    if (!cloudId || submitting) return;
+    setError("");
+    setSubmitting(true);
+    try {
+      const body = await postJson("/api/integrations/jira/select-site", { cloudId, selectionState }, "Unable to connect Jira");
+      if (typeof body.redirectUrl !== "string") throw new Error("Unable to connect Jira");
+      window.location.assign(body.redirectUrl);
+    } catch (failure) {
+      setError(errorMessage(failure, "Unable to connect Jira"));
+      setSubmitting(false);
+    }
+  }
+  const fromNotifications = notificationsReturnTo(listPath) !== listPath;
+  // Starting over drops the selection from the address.
+  const startOver = () => navigate(`${window.location.pathname}${fromNotifications ? "?next=notifications" : ""}`, { replace: true });
+  // Back returns where the member came from, like the connect form.
+  const back = fromNotifications ? () => navigate(notificationsReturnTo(listPath)) : onBack;
+
+  return <form className="signalConnectForm" onSubmit={(event) => void choose(event)}>
+    <Intro provider="jira" title="Choose a Jira site">Your Atlassian account has granted Superlog more than one site. Choose the one Signal files findings in.</Intro>
+    {sites && <fieldset className="signalFieldset">
+      <legend>Jira site</legend>
+      <div className="signalChoice">
+        {sites.map((site) => <label key={site.cloudId} className="signalOption">
+          <input type="radio" name="jira-site" checked={cloudId === site.cloudId} onChange={() => setCloudId(site.cloudId)} />
+          <span><strong>{site.name}</strong><small>{new URL(site.siteUrl).hostname}</small></span>
+        </label>)}
+      </div>
+    </fieldset>}
+    {error && <p className="signalFieldError" role="alert"><IconAlertCircle size={14} />{error}</p>}
+    <Actions onBack={error && !sites ? startOver : back}>
+      <Button type="submit" variant="primary" loading={submitting} disabled={!cloudId}>Connect Jira</Button>
+    </Actions>
+  </form>;
+}
+
+// --- Langfuse --------------------------------------------------------------
+
+// What Signal does with Langfuse, shared by its connect and manage pages.
+export const langfuseSignalReads = "Signal reads your LLM traces, observations, scores, and metrics. It never changes anything in Langfuse.";
+
+const langfuseDeployments = [...langfuseCloudDeployments, { id: "self_hosted", name: "Self-hosted", baseUrl: "" }] as const;
+type LangfuseDeploymentId = (typeof langfuseDeployments)[number]["id"];
+
+function LangfuseConnect({ integration, listPath, onBack }: PageProps) {
+  const [deployment, setDeployment] = useState<LangfuseDeploymentId>("cloud_eu");
+  const [selfHostedUrl, setSelfHostedUrl] = useState("");
+  const [publicKey, setPublicKey] = useState("");
+  const [secretKey, setSecretKey] = useState("");
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const selected = langfuseDeployments.find((candidate) => candidate.id === deployment)!;
+  const selfHosted = deployment === "self_hosted";
+  const baseUrl = selfHosted ? selfHostedUrl.trim() : selected.baseUrl;
+
+  async function connect(event: FormEvent) {
+    event.preventDefault();
+    if (!integration?.connectUrl || submitting) return;
+    setError("");
+    setSubmitting(true);
+    try {
+      const body = await postJson(integration.connectUrl, { baseUrl, publicKey, returnTo: listPath, secretKey }, "Unable to connect Langfuse");
+      if (typeof body.redirectUrl !== "string") throw new Error("Unable to connect Langfuse");
+      window.location.assign(body.redirectUrl);
+    } catch (failure) {
+      setError(errorMessage(failure, "Unable to connect Langfuse"));
+      setSubmitting(false);
+    }
+  }
+
+  return <form className="signalConnectForm" onSubmit={(event) => void connect(event)}>
+    <Intro provider="langfuse" title="Connect Langfuse">{langfuseSignalReads}</Intro>
+    <div className="signalInput">
+      <label htmlFor="signal-langfuse-deployment">Deployment</label>
+      <select id="signal-langfuse-deployment" value={deployment} onChange={(e) => { setDeployment(e.target.value as LangfuseDeploymentId); setError(""); }}>
+        {langfuseDeployments.map((candidate) => <option key={candidate.id} value={candidate.id}>
+          {candidate.baseUrl ? `${candidate.name} · ${candidate.baseUrl.replace("https://", "")}` : candidate.name}
+        </option>)}
+      </select>
+      <ol className="signalInstructions">
+        <li>In Langfuse, open the project Signal should read, then <strong>Settings → API Keys</strong>.</li>
+        <li>Create a key pair for Signal and paste both keys below. Langfuse shows the secret key only once.</li>
+      </ol>
+    </div>
+    {selfHosted && <div className="signalInput">
+      <label htmlFor="signal-langfuse-url">Langfuse URL</label>
+      <input id="signal-langfuse-url" type="url" spellCheck={false} placeholder="https://langfuse.example.com" required value={selfHostedUrl} onChange={(e) => setSelfHostedUrl(e.target.value)} />
+    </div>}
+    <div className="signalInput">
+      <label htmlFor="signal-langfuse-public-key">Public key</label>
+      <input id="signal-langfuse-public-key" autoComplete="off" spellCheck={false} placeholder="pk-lf-…" required value={publicKey} onChange={(e) => setPublicKey(e.target.value)} />
+    </div>
+    <div className={`signalInput${error ? " signalInput--error" : ""}`}>
+      <label htmlFor="signal-langfuse-secret-key">Secret key</label>
+      <input id="signal-langfuse-secret-key" type="password" autoComplete="off" spellCheck={false} placeholder="sk-lf-…" required value={secretKey} onChange={(e) => setSecretKey(e.target.value)} />
+      {error ? <p className="signalFieldError" role="alert"><IconAlertCircle size={14} />{error}</p>
+        : <p>Stored encrypted. Signal uses the keys only to read.</p>}
+    </div>
+    <Actions onBack={onBack}>
+      <Button type="submit" variant="primary" loading={submitting} disabled={!integration?.connectUrl || !baseUrl || !publicKey.trim() || !secretKey.trim()}>Connect Langfuse</Button>
+    </Actions>
+  </form>;
+}
+
+// --- Braintrust ------------------------------------------------------------
+
+// What Signal does with Braintrust, shared by its connect and manage pages.
+export const braintrustSignalReads = "Signal reads your LLM logs, traces, scores, and experiments. It never changes anything in Braintrust.";
+
+function BraintrustConnect({ integration, listPath, onBack }: PageProps) {
+  const [apiKey, setApiKey] = useState("");
+  const [orgName, setOrgName] = useState("");
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  async function connect(event: FormEvent) {
+    event.preventDefault();
+    if (!integration?.connectUrl || submitting) return;
+    setError("");
+    setSubmitting(true);
+    try {
+      const body = await postJson(integration.connectUrl, {
+        apiKey,
+        ...(orgName.trim() ? { orgName: orgName.trim() } : {}),
+        returnTo: listPath,
+      }, "Unable to connect Braintrust");
+      if (typeof body.redirectUrl !== "string") throw new Error("Unable to connect Braintrust");
+      window.location.assign(body.redirectUrl);
+    } catch (failure) {
+      setError(errorMessage(failure, "Unable to connect Braintrust"));
+      setSubmitting(false);
+    }
+  }
+
+  return <form className="signalConnectForm" onSubmit={(event) => void connect(event)}>
+    <Intro provider="braintrust" title="Connect Braintrust">{braintrustSignalReads}</Intro>
+    <div className={`signalInput${error ? " signalInput--error" : ""}`}>
+      <label htmlFor="signal-braintrust-api-key">API key</label>
+      <ol className="signalInstructions">
+        <li>In Braintrust, open <strong>Settings → API keys</strong>.</li>
+        <li>Create a key for Signal, scoped to the organization it should read, and paste it below. Braintrust shows the key only once.</li>
+      </ol>
+      <input id="signal-braintrust-api-key" type="password" autoComplete="off" spellCheck={false} placeholder="sk-…" required value={apiKey} onChange={(e) => { setApiKey(e.target.value); setError(""); }} />
+      {error ? <p className="signalFieldError" role="alert"><IconAlertCircle size={14} />{error}</p>
+        : <p>Stored encrypted. Signal uses the key only to read.</p>}
+    </div>
+    <div className="signalInput">
+      <label htmlFor="signal-braintrust-org">Organization name</label>
+      <input id="signal-braintrust-org" autoComplete="off" spellCheck={false} value={orgName} onChange={(e) => { setOrgName(e.target.value); setError(""); }} />
+      <p>Only needed when the key reaches several organizations.</p>
+    </div>
+    <Actions onBack={onBack}>
+      <Button type="submit" variant="primary" loading={submitting} disabled={!integration?.connectUrl || !apiKey.trim()}>Connect Braintrust</Button>
+    </Actions>
+  </form>;
+}
+
+// --- Render ------------------------------------------------------------------
+
+// What Signal does with Render, shared by its connect and manage pages.
+export const renderSignalReads = "Superlog reads the logs of the Render services you choose every minute, so Signal sees each new error as it happens.";
+
+function RenderConnect({ integration, listPath, onBack }: PageProps) {
+  const [apiKey, setApiKey] = useState("");
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  async function connect(event: FormEvent) {
+    event.preventDefault();
+    if (!integration?.connectUrl || submitting) return;
+    setError("");
+    setSubmitting(true);
+    try {
+      // Back to this page, which then lists the services to read.
+      const body = await postJson(integration.connectUrl, { apiKey, returnTo: `${listPath}/render` }, "Unable to connect Render");
+      if (typeof body.redirectUrl !== "string") throw new Error("Unable to connect Render");
+      window.location.assign(body.redirectUrl);
+    } catch (failure) {
+      setError(errorMessage(failure, "Unable to connect Render"));
+      setSubmitting(false);
+    }
+  }
+
+  return <form className="signalConnectForm" onSubmit={(event) => void connect(event)}>
+    <Intro provider="render" title="Connect Render">{renderSignalReads} After you connect, choose the services or workspaces to read.</Intro>
+    <div className={`signalInput${error ? " signalInput--error" : ""}`}>
+      <label htmlFor="signal-render-key">API key</label>
+      <ol className="signalInstructions">
+        <li>In Render, open Account Settings → API Keys and create a key.</li>
+        <li>Paste it below. A Render key reaches every workspace you belong to; Superlog only reads services and logs with it.</li>
+      </ol>
+      <input id="signal-render-key" type="password" autoComplete="off" spellCheck={false} placeholder="rnd_…" required value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+      {error ? <p className="signalFieldError" role="alert"><IconAlertCircle size={14} />{error}</p>
+        : <p>Stored encrypted. Signal never changes anything in Render.</p>}
+    </div>
+    <Actions onBack={onBack}>
+      <Button type="submit" variant="primary" loading={submitting} disabled={!integration?.connectUrl || !apiKey.trim()}>Connect Render</Button>
+    </Actions>
+  </form>;
+}
+
 // --- Providers approved on their own site -----------------------------------
 
-const approvals: Record<"sentry" | "linear" | "posthog", { name: string; description: string; allowed: string[]; denied: string }> = {
+// What Signal does with Railway, shared by its connect and manage pages.
+export const railwaySignalReads = "Signal reads your Railway logs, deployments, and metrics.";
+// What Signal does with Vercel, shared by its connect and manage pages.
+export const vercelSignalReads = "Signal reads your Vercel projects, deployments, and logs.";
+// What Signal does with PostHog, shared by its connect and manage pages.
+export const postHogSignalReads = "Signal reads your PostHog logs and errors, and uses product usage to tell how many customers a problem affects.";
+// What Signal does with Axiom, shared by its connect and manage pages.
+export const axiomSignalReads = "Signal queries your datasets, metrics, and monitors. It never changes anything in Axiom.";
+
+const approvals: Record<"axiom" | "sentry" | "linear" | "posthog" | "railway" | "vercel", {
+  name: string; description: string; allowed: string[]; denied: string;
+  // Come back to this page rather than the list, to finish setup here.
+  returnHere?: boolean;
+  // Sent as the start URL's `mode`.
+  mode?: string;
+}> = {
+  axiom: {
+    name: "Axiom",
+    description: axiomSignalReads,
+    allowed: ["Query logs and traces in your datasets", "Read metrics, monitors, monitor history, and dashboards"],
+    denied: "Never changes datasets, monitors, dashboards, or notifiers",
+  },
   sentry: {
     name: "Sentry",
     description: "Signal reads your errors and issues to find what broke and who it affects.",
@@ -352,15 +722,36 @@ const approvals: Record<"sentry" | "linear" | "posthog", { name: string; descrip
   },
   linear: {
     name: "Linear",
-    description: "Signal checks Linear before posting, so it skips problems your team already tracks.",
-    allowed: ["Read issues, projects, and cycles", "Read teams, labels, and priorities"],
-    denied: "Never creates or changes issues",
+    description: linearSignalUse,
+    allowed: [
+      "Read issues, projects, and cycles",
+      "Read teams, labels, and priorities",
+      "Create issues for findings, when you turn it on in Notifications",
+    ],
+    denied: "Never changes or closes your issues",
   },
   posthog: {
     name: "PostHog",
-    description: "Signal uses product usage to tell how many customers a problem affects.",
-    allowed: ["Read insights, dashboards, and events", "Read logs, errors, and session replays"],
+    description: `${postHogSignalReads} After you connect, choose the projects whose error logs Superlog reads, so Signal sees new errors as they happen.`,
+    allowed: ["Read logs, errors, and session replays", "Read insights, dashboards, and events"],
     denied: "Read-only access. Nothing in PostHog can be changed",
+    returnHere: true,
+    mode: "signal",
+  },
+  railway: {
+    name: "Railway",
+    description: `${railwaySignalReads} After you connect, choose the environments whose logs Superlog reads, so Signal sees new errors as they happen.`,
+    allowed: ["Read projects, deployments, and runtime, build, and HTTP logs", "Read resource and HTTP metrics"],
+    denied: "Read-only access. Never redeploys, restarts, or reads environment variables",
+    returnHere: true,
+  },
+  vercel: {
+    name: "Vercel",
+    description: `${vercelSignalReads} When you connect, Superlog creates drains that send your deployments' traces and logs to it, so Signal sees new errors as they happen.`,
+    allowed: ["Read projects, deployments, domains, and logs", "Create drains that send traces and logs to Superlog"],
+    denied: "Never changes deployments or reads environment variables",
+    returnHere: true,
+    mode: "drains",
   },
 };
 
@@ -372,10 +763,16 @@ function OAuthApproval({ page, integration, listPath, onBack }: PageProps & { pa
     <Intro provider={page} title={`Connect ${approval.name}`}>{approval.description}</Intro>
     <AccessList title="What Signal does" allowed={approval.allowed} denied={approval.denied} />
     <Actions onBack={onBack}>
-      {/* PostHog starts read-only when no access mode is given. */}
+      {/* Railway starts read-only when no access mode is given. */}
       <Button variant="primary" loading={leaving} disabled={!integration?.connectUrl} onClick={() => {
         setLeaving(true);
-        window.location.assign(connectionStartUrl(integration!.connectUrl!, listPath));
+        const start = new URL(integration!.connectUrl!, window.location.origin);
+        if (approval.mode) start.searchParams.set("mode", approval.mode);
+        const returnTo = notificationsReturnTo(listPath);
+        window.location.assign(connectionStartUrl(
+          `${start.pathname}${start.search}`,
+          returnTo !== listPath ? returnTo : approval.returnHere ? `${listPath}/${page}` : listPath,
+        ));
       }}><External>Continue to {approval.name}</External></Button>
     </Actions>
   </>;
@@ -383,7 +780,7 @@ function OAuthApproval({ page, integration, listPath, onBack }: PageProps & { pa
 
 // --- AWS -------------------------------------------------------------------
 
-interface AwsSetupState { status: "waiting" | "verifying" | "connected"; awsAccountId?: string; roleArn?: string }
+interface AwsSetupState { status: "waiting" | "verifying" | "connected"; awsAccountId?: string; integrationAccountId?: string; roleArn?: string }
 
 function awsEndpoint(connectUrl: string, path: string) {
   return connectUrl.replace(/\/connect(?:\?.*)?$/u, path);
@@ -454,7 +851,7 @@ function AwsConnect({ integration, organizationId, listPath, onBack, onDone }: P
   const connected = state.status === "connected";
   if (!setupId) {
     return <>
-      <Intro provider="aws" title="Connect AWS CloudWatch">Launch one CloudFormation stack. It creates a read-only role, and Signal connects when it finishes.</Intro>
+      <Intro provider="aws" title="Connect AWS CloudWatch">Launch one CloudFormation stack, once. It creates a read-only role and, where Superlog can receive CloudWatch logs, a role that only manages log subscriptions. Signal connects when it finishes.</Intro>
       {error && <p className="signalError" role="alert">{error}</p>}
       <section className="signalAccess">
         <h3>How it works</h3>
@@ -465,9 +862,12 @@ function AwsConnect({ integration, organizationId, listPath, onBack, onDone }: P
         </ol>
         <p>Want to review it first? <a href={awsEndpoint(connectUrl ?? "/api/integrations/aws/connect", "/cloudformation-template")} target="_blank" rel="noreferrer">Download the template</a></p>
       </section>
-      <AccessList title="The stack creates one read-only role"
-        allowed={["Uses the AWS-managed AIOpsAssistantPolicy", "Reads CloudWatch logs, metrics, alarms, and resources in all regions"]}
-        denied="Cannot change resources" />
+      <AccessList title="The stack creates IAM roles and nothing else"
+        allowed={[
+          "Read-only role: the AWS-managed AIOpsAssistantPolicy, to read CloudWatch logs, metrics, alarms, and resources",
+          "Subscription role, where Superlog can receive logs: creates and removes account-level CloudWatch Logs subscriptions that send error lines to Superlog",
+        ]}
+        denied="Cannot change resources, data protection, or retention, and costs nothing beyond CloudWatch ingestion" />
       <Actions onBack={onBack}>
         <Button variant="primary" loading={launching} disabled={!connectUrl} onClick={() => void launch()}><External>Launch stack in AWS</External></Button>
       </Actions>
@@ -480,16 +880,22 @@ function AwsConnect({ integration, organizationId, listPath, onBack, onDone }: P
       : "Finish creating the stack in AWS. This page updates on its own."}</Intro>
     {pollFailed && !connected && <p className="signalError" role="alert">Could not check the stack. Retrying…</p>}
     {connected
-      ? <section className="signalCard">
-        <header className="signalCard__header signalCard__header--success">
-          <span className="signalStepMarker signalStepMarker--success"><IconCheck size={13} stroke={3} /></span>
-          <div><h3>AWS account {state.awsAccountId} connected</h3><p>The stack finished and Signal assumed the role.</p></div>
-        </header>
-        <dl className="signalDetails">
-          <div><dt>Account</dt><dd>{state.awsAccountId}</dd></div>
-          <div><dt>Role</dt><dd><code>{state.roleArn}</code></dd></div>
-        </dl>
-      </section>
+      ? <AwsLogStreaming integrationAccountId={state.integrationAccountId ?? setupId ?? ""}>
+        {({ notice, row }) => <>
+          <section className="signalCard">
+            <header className="signalCard__header signalCard__header--success">
+              <span className="signalStepMarker signalStepMarker--success"><IconCheck size={13} stroke={3} /></span>
+              <div><h3>AWS account {state.awsAccountId} connected</h3><p>The stack finished and Signal assumed the role.</p></div>
+            </header>
+            <dl className="signalDetails">
+              <div><dt>Account</dt><dd>{state.awsAccountId}</dd></div>
+              <div><dt>Role</dt><dd><code>{state.roleArn}</code></dd></div>
+              {row && <div className="signalDetails__regions"><dt>Telemetry from</dt><dd>{row}</dd></div>}
+            </dl>
+          </section>
+          {notice}
+        </>}
+      </AwsLogStreaming>
       : <ol className="signalCard signalStepCard">
         <li>
           <StepMarker state="done" number={1} />
@@ -528,9 +934,9 @@ function gcpEndpoint(connectUrl: string, endpoint: string) {
 function GcpConnect({ integration, listPath, onBack, onDone }: PageProps) {
   const [selectionState] = useState(() => currentProjectSelectionState("gcp"));
   const [projects, setProjects] = useState<GcpProject[] | null>(null);
-  const [projectId, setProjectId] = useState("");
-  const [started, setStarted] = useState<{ accountId: string; setup: GcpSetupStatus } | null>(null);
-  const setup = useGcpSetupStatus(started?.accountId ?? null, started?.setup ?? null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [started, setStarted] = useState<GcpAccountSetup[] | null>(null);
+  const accounts = useGcpSetupStatuses(started);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const connectUrl = integration?.connectUrl;
@@ -549,7 +955,7 @@ function GcpConnect({ integration, listPath, onBack, onDone }: PageProps) {
         if (!response.ok || !body?.projects) throw new Error(body?.error ?? "Unable to load Google Cloud projects");
         if (ignore) return;
         setProjects(body.projects);
-        setProjectId(body.projects[0]?.projectId ?? "");
+        if (body.projects.length === 1) setSelected([body.projects[0]!.projectId]);
       })
       .catch((failure: unknown) => { if (!ignore) setError(errorMessage(failure, "Unable to load Google Cloud projects")); });
     return () => { ignore = true; };
@@ -557,13 +963,13 @@ function GcpConnect({ integration, listPath, onBack, onDone }: PageProps) {
 
   async function start(event: FormEvent) {
     event.preventDefault();
-    if (!connectUrl || !projectId || submitting) return;
+    if (!connectUrl || selected.length === 0 || submitting) return;
     setError("");
     setSubmitting(true);
     try {
-      const body = await postJson(gcpEndpoint(connectUrl, "select-project"), { projectId, selectionState }, "Unable to start Google Cloud setup");
-      if (typeof body.accountId !== "string" || !body.setup) throw new Error("Unable to start Google Cloud setup");
-      setStarted({ accountId: body.accountId, setup: body.setup as GcpSetupStatus });
+      const body = await postJson(gcpEndpoint(connectUrl, "select-project"), { projectIds: selected, selectionState }, "Unable to start Google Cloud setup");
+      if (!Array.isArray(body.accounts) || body.accounts.length === 0) throw new Error("Unable to start Google Cloud setup");
+      setStarted(body.accounts as GcpAccountSetup[]);
     } catch (failure) {
       setError(errorMessage(failure, "Unable to start Google Cloud setup"));
     } finally {
@@ -571,20 +977,25 @@ function GcpConnect({ integration, listPath, onBack, onDone }: PageProps) {
     }
   }
 
-  if (started && setup) {
-    const current = GCP_SETUP_STEPS.findIndex((step) => step.id === setup.step);
-    const done = setup.status === "succeeded";
+  if (accounts) {
+    const running = accounts.some((account) => account.setup.status === "running");
+    const succeeded = accounts.filter((account) => account.setup.status === "succeeded");
+    const done = !running && succeeded.length > 0;
     return <>
-      <Intro provider="gcp" title="Connect Google Cloud">{done
-        ? `Signal can now read logs and metrics in ${projectId}.`
-        : `Setting up ${projectId}. You can leave this page; setup continues and Settings shows its progress.`}</Intro>
-      {setup.status === "failed" && <p className="signalError" role="alert">{setup.message ?? "Setup failed."}</p>}
+      <Intro provider="gcp" title="Connect Google Cloud">{running
+        ? "Setting up your projects. You can leave this page; setup continues and Settings shows its progress."
+        : succeeded.length === accounts.length
+          ? "Signal can now read logs and metrics in these projects."
+          : "Some projects could not be set up. Signal reads the ones that connected."}</Intro>
       <ol className="signalCard signalStepCard">
-        {GCP_SETUP_STEPS.map((step, index) => {
-          const state = done || index < current ? "done" : index === current ? (setup.status === "failed" ? "failed" : "current") : "pending";
-          return <li key={step.id} className={state === "pending" ? "isPending" : undefined}>
+        {accounts.map((account, index) => {
+          const state = account.setup.status === "succeeded" ? "done" : account.setup.status === "failed" ? "failed" : "current";
+          return <li key={account.accountId}>
             <StepMarker state={state} number={index + 1} />
-            <div><h3>{state === "current" ? step.progress : step.label}</h3></div>
+            <div>
+              <h3>{account.projectId}</h3>
+              <p role={state === "failed" ? "alert" : undefined}>{gcpSetupProgressLabel(account.setup)}</p>
+            </div>
           </li>;
         })}
       </ol>
@@ -594,18 +1005,15 @@ function GcpConnect({ integration, listPath, onBack, onDone }: PageProps) {
 
   if (selectionState) {
     return <form className="signalConnectForm" onSubmit={(event) => void start(event)}>
-      <Intro provider="gcp" title="Connect Google Cloud">Choose the project Signal should read.</Intro>
-      <div className={`signalInput${error ? " signalInput--error" : ""}`}>
-        <label htmlFor="signal-gcp-project">Google Cloud project</label>
-        <select id="signal-gcp-project" disabled={!projects?.length} value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-          {!projects && <option value="">Loading projects…</option>}
-          {projects?.length === 0 && <option value="">No projects found</option>}
-          {projects?.map((project) => <option key={project.projectId} value={project.projectId}>{project.projectId}{project.name && project.name !== project.projectId ? ` · ${project.name}` : ""}</option>)}
-        </select>
-        {error ? <p className="signalFieldError" role="alert"><IconAlertCircle size={14} />{error}</p>
-          : <p>Signal creates a read-only service account in {projectId || "the project"} with Logs Viewer, Monitoring Viewer, and Cloud Asset Viewer roles. Your Google sign-in is revoked when setup finishes.</p>}
-      </div>
-      <Actions onBack={onBack}><Button type="submit" variant="primary" loading={submitting} disabled={!projectId}>Set up project</Button></Actions>
+      <Intro provider="gcp" title="Connect Google Cloud">Choose the projects Signal should read.</Intro>
+      <GcpProjectPicker projects={projects} selected={selected} onChange={setSelected} />
+      {error ? <p className="signalFieldError" role="alert"><IconAlertCircle size={14} />{error}</p>
+        : <p className="signalGcpNote">Signal creates a read-only service account in each project with Logs Viewer, Monitoring Viewer, and Cloud Asset Viewer roles. Your Google sign-in is revoked when setup finishes.</p>}
+      <Actions onBack={onBack}>
+        <Button type="submit" variant="primary" loading={submitting} disabled={selected.length === 0}>
+          {selected.length > 1 ? `Set up ${selected.length} projects` : "Set up project"}
+        </Button>
+      </Actions>
     </form>;
   }
 
@@ -618,4 +1026,44 @@ function GcpConnect({ integration, listPath, onBack, onDone }: PageProps) {
       <Button variant="primary" disabled={!connectUrl} onClick={() => window.location.assign(connectionStartUrl(connectUrl!, returnTo))}><External>Continue with Google</External></Button>
     </Actions>
   </>;
+}
+
+function GcpProjectPicker({ projects, selected, onChange }: {
+  projects: GcpProject[] | null;
+  selected: string[];
+  onChange: (selected: string[]) => void;
+}) {
+  const [search, setSearch] = useState("");
+  // True while rows are hidden below the visible part of the list.
+  const [more, setMore] = useState(false);
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const query = search.trim().toLowerCase();
+  const matches = (projects ?? []).filter((project) =>
+    project.projectId.toLowerCase().includes(query) || project.name.toLowerCase().includes(query));
+  const updateMore = useCallback(() => {
+    const viewport = pickerRef.current?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
+    setMore(Boolean(viewport && viewport.scrollTop + viewport.clientHeight < viewport.scrollHeight - 1));
+  }, []);
+  useEffect(updateMore, [updateMore, matches.length]);
+  return <div className="signalRepositories" ref={pickerRef}>
+    <div className="signalRepoSearch">
+      <label className="signalSearch"><IconSearch size={14} /><input aria-label="Search projects" placeholder="Search projects…" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
+      {projects && <span>{selected.length} of {projects.length} selected</span>}
+    </div>
+    <ScrollArea type="auto" className={`signalRepoList${more ? " signalRepoList--more" : ""}`} aria-label="Google Cloud projects" onScrollCapture={updateMore}>
+      {matches.map((project) => <label className="signalRepoRow" key={project.projectId}>
+        <span className="signalRepoCheckbox">
+          <input type="checkbox" checked={selected.includes(project.projectId)} onChange={(e) => onChange(e.target.checked
+            ? [...selected, project.projectId]
+            : selected.filter((id) => id !== project.projectId))} />
+          <IconCheck aria-hidden="true" size={12} />
+        </span>
+        <span>{project.projectId}</span>
+        {project.name && project.name !== project.projectId && <span className="signalGcpProjectName">{project.name}</span>}
+      </label>)}
+      {!projects && <p className="signalEmpty">Loading projects…</p>}
+      {projects?.length === 0 && <p className="signalEmpty">No projects found.</p>}
+      {projects && projects.length > 0 && matches.length === 0 && <p className="signalEmpty">No projects match “{search}”.</p>}
+    </ScrollArea>
+  </div>;
 }

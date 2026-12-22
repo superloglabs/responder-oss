@@ -1,5 +1,7 @@
 import { Hono, type Context } from "hono";
 import {
+  ApiKeyScopeError,
+  apiKeyScopeBody,
   authenticateManagementRequest,
   executeOperation,
   isPlainObject,
@@ -52,8 +54,15 @@ const routes = new Hono()
   );
 
 for (const operation of managementOperations) {
+  if (operation.mcpOnly) continue;
   routes.on(operation.method, honoPath(operation.path), async (context) => {
-    const caller = await authenticateManagementRequest(context.req.raw.headers, "api");
+    let caller: Awaited<ReturnType<typeof authenticateManagementRequest>>;
+    try {
+      caller = await authenticateManagementRequest(context.req.raw.headers, "api");
+    } catch (error) {
+      if (error instanceof ApiKeyScopeError) return context.json(apiKeyScopeBody(error.scopes), 403);
+      throw error;
+    }
     if (!caller) {
       context.header("WWW-Authenticate", 'Bearer realm="superlog"');
       return context.json(unauthorizedBody, 401);
@@ -66,7 +75,7 @@ for (const operation of managementOperations) {
       );
     }
     const result = await executeOperation(operation, caller, input.input);
-    return context.json(result.body, result.status as 200);
+    return context.json(result.body, result.status as 200, result.headers);
   });
 }
 

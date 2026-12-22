@@ -31,6 +31,33 @@ describe("integrationAccountDetails", () => {
     })).toEqual({ deployment: "self_hosted", organizationName: "Main Org.", url: "https://grafana.acme.dev" });
   });
 
+  it("shows the Langfuse deployment and project but no keys", () => {
+    expect(integrationAccountDetails({
+      provider: "langfuse",
+      externalAccountId: "https://cloud.langfuse.com:project-1",
+      metadata: {
+        baseUrl: "https://cloud.langfuse.com",
+        organizationId: "org-1",
+        organizationName: "Acme",
+        projectId: "project-1",
+        projectName: "Voice agent",
+      },
+    })).toEqual({ organizationName: "Acme", projectName: "Voice agent", url: "https://cloud.langfuse.com" });
+  });
+
+  it("shows the Braintrust organization and data plane but no key", () => {
+    expect(integrationAccountDetails({
+      provider: "braintrust",
+      externalAccountId: "org-1",
+      metadata: {
+        apiKey: "sk-should-not-appear",
+        apiUrl: "https://api.braintrust.dev",
+        organizationId: "org-1",
+        organizationName: "Acme",
+      },
+    })).toEqual({ organizationName: "Acme", url: "https://api.braintrust.dev" });
+  });
+
   it("shows the AWS account only once AWS has reported it", () => {
     expect(integrationAccountDetails({
       provider: "aws",
@@ -60,11 +87,32 @@ describe("integrationAccountDetails", () => {
     });
   });
 
-  it("shows the Sentry organization and PostHog access level", () => {
+  it("shows the Jira site and the account its token belongs to, never the token", () => {
+    expect(integrationAccountDetails({
+      provider: "jira",
+      externalAccountId: "example.atlassian.net",
+      metadata: {
+        siteUrl: "https://example.atlassian.net", accountName: "Dev Example", atlassianAccountId: "account-1",
+        token: "token-that-must-not-show",
+      },
+    })).toEqual({ url: "https://example.atlassian.net", userHandle: "Dev Example" });
+  });
+
+  it("shows the Sentry organization and the PostHog and Railway access levels", () => {
     expect(integrationAccountDetails({ provider: "sentry", externalAccountId: "install-1", metadata: { organizationSlug: "acme" } }))
       .toEqual({ organizationSlug: "acme" });
     expect(integrationAccountDetails({ provider: "posthog", externalAccountId: "uuid", metadata: { accessLevel: "read_only" } }))
       .toEqual({ accessLevel: "read_only" });
+    expect(integrationAccountDetails({
+      provider: "railway",
+      externalAccountId: "user-1:redeploy",
+      metadata: { accessLevel: "redeploy", workspaces: [{ id: "w", name: "Acme" }] },
+    })).toEqual({ accessLevel: "redeploy" });
+    expect(integrationAccountDetails({
+      provider: "vercel",
+      externalAccountId: "icfg_1",
+      metadata: { scope: "team", teamId: "team_1", configurationId: "icfg_1" },
+    })).toEqual({ scope: "team" });
   });
 
   it("adds nothing for providers without details", () => {

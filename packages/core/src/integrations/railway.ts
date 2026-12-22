@@ -9,28 +9,32 @@ import type { StoredCustomMcpOAuthState } from "./custom-mcp.js";
 export const RAILWAY_API_ORIGIN = "https://backboard.railway.com";
 export const RAILWAY_GRAPHQL_URL = `${RAILWAY_API_ORIGIN}/graphql/v2`;
 
+// Railway's token endpoint answers invalid_target when the request names a
+// resource, even the one its protected resource metadata advertises. Its own
+// CLI sends none, so Railway OAuth requests leave the resource out.
+export const RAILWAY_RESOURCE_INDICATOR = false;
+
 export const railwayAccessLevels = ["read_only", "redeploy"] as const;
 export const railwayAccessLevelSchema = z.enum(railwayAccessLevels);
 export type RailwayAccessLevel = z.infer<typeof railwayAccessLevelSchema>;
 
-// Railway's consent screen asks the person which workspaces to share. Viewer
-// access reads projects, deployments, logs, and metrics; member access can
-// also redeploy and restart services.
-const workspaceScope: Record<RailwayAccessLevel, string> = {
-  read_only: "workspace:viewer",
-  redeploy: "workspace:member",
-};
+// Railway's consent screen asks the person which workspaces to share. Every
+// connection asks for member access: Railway lets only workspace members read
+// logs, and viewer access reads projects, deployments, and metrics but no
+// logs. Whether a run may redeploy or restart is Superlog's choice, made by
+// the connection's access level when tools are offered (railwayToolNames).
+const workspaceScope = "workspace:member";
 const identityScopes = ["openid", "email", "profile", "offline_access"];
 
-export function railwayOAuthScope(accessLevel: RailwayAccessLevel): string {
-  return [...identityScopes, workspaceScope[accessLevel]].join(" ");
+export function railwayOAuthScope(): string {
+  return [...identityScopes, workspaceScope].join(" ");
 }
 
 export class RailwayScopeError extends Error {
   constructor(readonly scopes: string[]) {
     super(
       scopes.length > 0
-        ? `Railway granted scopes beyond the chosen access: ${scopes.join(", ")}`
+        ? `Railway granted scopes beyond member access: ${scopes.join(", ")}`
         : "Railway did not report the granted scopes",
     );
     this.name = "RailwayScopeError";
@@ -38,19 +42,16 @@ export class RailwayScopeError extends Error {
 }
 
 /**
- * Throws unless the grant stays within the chosen access level. A read-only
- * connection must not hold a scope that can change resources.
+ * Throws unless the grant stays within member access, such as one that could
+ * manage the workspace. Viewer grants made before connections asked for
+ * member access still pass; they read everything except logs.
  */
-export function assertRailwayGrant(
-  tokens: StoredCustomMcpOAuthState["tokens"],
-  accessLevel: RailwayAccessLevel,
-): void {
+export function assertRailwayGrant(tokens: StoredCustomMcpOAuthState["tokens"]): void {
   const scopes = typeof tokens?.scope === "string"
     ? tokens.scope.split(/\s+/u).filter(Boolean)
     : [];
   if (scopes.length === 0) throw new RailwayScopeError([]);
-  const allowed = new Set([...identityScopes, "workspace:viewer", "project:viewer"]);
-  if (accessLevel === "redeploy") allowed.add(workspaceScope.redeploy);
+  const allowed = new Set([...identityScopes, "workspace:viewer", workspaceScope, "project:viewer", "project:member"]);
   const extra = scopes.filter((scope) => !allowed.has(scope));
   if (extra.length > 0) throw new RailwayScopeError(extra);
 }
@@ -152,7 +153,10 @@ const graphqlResponseSchema = z.object({
   errors: z.array(z.object({ message: z.string() })).optional(),
 });
 
-async function boundedResponseText(response: Response): Promise<string> {
+async function boundedResponseText(
+  response: Response,
+  maxBytes: number = MAX_RESPONSE_BYTES,
+): Promise<string> {
   if (!response.body) return "";
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -161,9 +165,9 @@ async function boundedResponseText(response: Response): Promise<string> {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > MAX_RESPONSE_BYTES) {
+    if (size > maxBytes) {
       await reader.cancel();
-      throw new Error("Railway response exceeded the 500 KB safety limit; narrow the query");
+      throw new Error(`Railway response exceeded the ${Math.round(maxBytes / 1000)} KB safety limit; narrow the query`);
     }
     chunks.push(value);
   }
@@ -180,6 +184,8 @@ async function boundedResponseText(response: Response): Promise<string> {
 export async function railwayGraphql<T>(input: {
   accessToken: string;
   fetch?: RailwayFetch;
+  // Tool results stay under 500 KB; reading logs into Superlog allows more.
+  maxResponseBytes?: number;
   query: string;
   signal?: AbortSignal;
   variables?: Record<string, unknown>;
@@ -196,7 +202,7 @@ export async function railwayGraphql<T>(input: {
     redirect: "error",
     signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
   });
-  const text = await boundedResponseText(response);
+  const text = await boundedResponseText(response, input.maxResponseBytes);
   let payload: z.infer<typeof graphqlResponseSchema>;
   try {
     payload = graphqlResponseSchema.parse(JSON.parse(text) as unknown);
@@ -261,7 +267,9 @@ export async function railwaySharedWorkspaces(input: {
     try {
       await railwayGraphql({
         ...input,
-        query: "query ($workspaceId: String!) { workspace(workspaceId: $workspaceId) { id } }",
+        // OAuth tokens cannot read `workspace(workspaceId)`, even for a
+        // workspace the person shared; they read its projects.
+        query: "query ($workspaceId: String!) { projects(workspaceId: $workspaceId, first: 1) { edges { node { id } } } }",
         variables: { workspaceId: workspace.id },
       });
       return workspace;
@@ -554,24 +562,24 @@ type ProjectNode = {
   services: Connection<{ id: string; name: string }>;
 };
 
+// A workspace's projects are read with `projects(workspaceId)`: OAuth tokens
+// cannot read `workspace(workspaceId)`.
 const listProjectsQuery = `query ($workspaceId: String!) {
-  workspace(workspaceId: $workspaceId) {
-    projects(first: 50) {
-      edges { node {
+  projects(workspaceId: $workspaceId, first: 50) {
+    edges { node {
+      id
+      name
+      services(first: 100) { edges { node { id name } } }
+      environments(first: 20) { edges { node {
         id
         name
-        services(first: 100) { edges { node { id name } } }
-        environments(first: 20) { edges { node {
-          id
-          name
-          serviceInstances(first: 100) { edges { node {
-            serviceId
-            serviceName
-            latestDeployment { id status createdAt }
-          } } }
+        serviceInstances(first: 100) { edges { node {
+          serviceId
+          serviceName
+          latestDeployment { id status createdAt }
         } } }
-      } }
-    }
+      } } }
+    } }
   }
 }`;
 
@@ -582,7 +590,7 @@ async function listProjects(
 ) {
   const workspaces = await workspacesFor(connection, options, args.workspaceId);
   return Promise.all(workspaces.map(async (workspace) => {
-    const data = await railwayGraphql<{ workspace: { projects: Connection<ProjectNode> } }>({
+    const data = await railwayGraphql<{ projects: Connection<ProjectNode> }>({
       ...options,
       accessToken: connection.accessToken,
       query: listProjectsQuery,
@@ -591,7 +599,7 @@ async function listProjects(
     return {
       id: workspace.id,
       name: workspace.name,
-      projects: nodes(data.workspace.projects).map((project) => ({
+      projects: nodes(data.projects).map((project) => ({
         environments: nodes(project.environments).map((environment) => ({
           id: environment.id,
           name: environment.name,
@@ -613,6 +621,119 @@ async function listProjects(
       })),
     };
   }));
+}
+
+/** A Railway environment whose logs Superlog can read. */
+export interface RailwayEnvironment {
+  environmentId: string;
+  environmentName: string;
+  projectId: string;
+  projectName: string;
+  workspaceId: string;
+  workspaceName: string;
+}
+
+type Page<T> = Connection<T> & { pageInfo?: { endCursor?: string | null; hasNextPage: boolean } | null };
+
+const environmentFields = "edges { node { id name } } pageInfo { hasNextPage endCursor }";
+
+// Pages stay well under the 500 KB response limit: a project page holds at
+// most 50 projects with their first 20 environments, and a project with more
+// reads the rest in its own pages.
+const projectPageQuery = `query ($workspaceId: String!, $after: String) {
+  projects(workspaceId: $workspaceId, first: 50, after: $after) {
+    edges { node { id name environments(first: 20, isEphemeral: false) { ${environmentFields} } } }
+    pageInfo { hasNextPage endCursor }
+  }
+}`;
+
+const environmentPageQuery = `query ($projectId: String!, $after: String) {
+  project(id: $projectId) { environments(first: 100, after: $after, isEphemeral: false) { ${environmentFields} } }
+}`;
+
+// Bounds the pages read for one workspace or project.
+const MAX_LIST_PAGES = 20;
+
+// Every node of a paged connection, reading pages until the last one.
+async function allPages<T>(read: (after: string | null) => Promise<Page<T>>, first?: Page<T>): Promise<T[]> {
+  const items: T[] = [];
+  let page = first ?? await read(null);
+  for (let count = 1; ; count += 1) {
+    items.push(...nodes(page));
+    const next = page.pageInfo?.hasNextPage ? page.pageInfo.endCursor : null;
+    if (!next || count >= MAX_LIST_PAGES) return items;
+    page = await read(next);
+  }
+}
+
+async function workspaceEnvironments(
+  accessToken: string,
+  workspace: RailwayWorkspace,
+  options: RailwayCallOptions,
+): Promise<RailwayEnvironment[]> {
+  type Project = { environments: Page<{ id: string; name: string }>; id: string; name: string };
+  const projects = await allPages<Project>(async (after) => (await railwayGraphql<{ projects: Page<Project> }>({
+    ...options,
+    accessToken,
+    query: projectPageQuery,
+    variables: { after, workspaceId: workspace.id },
+  })).projects);
+  const listed = await Promise.all(projects.map(async (project) => {
+    const environments = await allPages<{ id: string; name: string }>(
+      async (after) => (await railwayGraphql<{ project: { environments: Page<{ id: string; name: string }> } }>({
+        ...options,
+        accessToken,
+        query: environmentPageQuery,
+        variables: { after, projectId: project.id },
+      })).project.environments,
+      project.environments,
+    );
+    return environments.map((environment) => ({
+      environmentId: environment.id,
+      environmentName: environment.name,
+      projectId: project.id,
+      projectName: project.name,
+      workspaceId: workspace.id,
+      workspaceName: workspace.name,
+    }));
+  }));
+  return listed.flat();
+}
+
+/**
+ * The persistent environments of every project the connection shares, by
+ * workspace and project. Pull request environments are left out: they come
+ * and go with each pull request. A workspace that cannot be read is left out
+ * so the others still list; when none can be read, the first error is thrown.
+ */
+export async function railwayEnvironments(
+  connection: Pick<RailwayToolConnection, "accessToken" | "workspaces">,
+  options: RailwayCallOptions = {},
+): Promise<RailwayEnvironment[]> {
+  const workspaces = connection.workspaces.length > 0
+    ? connection.workspaces
+    : await railwaySharedWorkspaces({ ...options, accessToken: connection.accessToken });
+  const results = await Promise.allSettled(
+    workspaces.map((workspace) => workspaceEnvironments(connection.accessToken, workspace, options)),
+  );
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure && results.every((result) => result.status === "rejected")) throw failure.reason;
+  return results.flatMap((result) => (result.status === "fulfilled" ? result.value : []));
+}
+
+/** The names of a project's services, by service ID. */
+export async function railwayProjectServiceNames(input: {
+  accessToken: string;
+  fetch?: RailwayFetch;
+  projectId: string;
+  signal?: AbortSignal;
+}): Promise<Record<string, string>> {
+  const data = await railwayGraphql<{ project: { services: Connection<{ id: string; name: string }> } }>({
+    ...input,
+    query: "query ($projectId: String!) { project(id: $projectId) { services(first: 200) { edges { node { id name } } } } }",
+    variables: { projectId: input.projectId },
+  });
+  return Object.fromEntries(nodes(data.project.services).map((service) => [service.id, service.name]));
 }
 
 export interface RailwayCallOptions {

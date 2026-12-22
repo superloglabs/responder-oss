@@ -32,6 +32,7 @@ import {
   assertRailwayGrant,
   parseRailwayCredentials,
   RAILWAY_API_ORIGIN,
+  RAILWAY_RESOURCE_INDICATOR,
   railwayWorkspacesSchema,
   withRailwayGrantScope,
   type RailwayAccessLevel,
@@ -54,6 +55,8 @@ import {
   refreshLinearOAuthCredentials,
 } from "../integrations/linear.js";
 import { parseUpstashCredentials } from "../integrations/upstash.js";
+import { parseHoneycombCredentials } from "../integrations/honeycomb.js";
+import { parseBraintrustCredentials } from "../integrations/braintrust.js";
 import { parseLangfuseCredentials } from "../integrations/langfuse.js";
 import { requestSentryTokenRefresh } from "../integrations/sentry-authorization.js";
 import { vercelCredentialsSchema } from "../integrations/vercel.js";
@@ -1413,6 +1416,14 @@ export interface RuntimeUpstashConnection {
   email: string;
 }
 
+export interface RuntimeHoneycombConnection {
+  accountId: string;
+  displayName: string;
+  keyId: string;
+  keySecret: string;
+  mcpUrl: string;
+}
+
 export interface RuntimeLangfuseConnection {
   accountId: string;
   baseUrl: string;
@@ -1420,6 +1431,15 @@ export interface RuntimeLangfuseConnection {
   projectId: string;
   publicKey: string;
   secretKey: string;
+}
+
+export interface RuntimeBraintrustConnection {
+  accountId: string;
+  apiKey: string;
+  apiUrl: string;
+  displayName: string;
+  orgId: string;
+  orgName: string;
 }
 
 export interface RuntimeSupabaseConnection {
@@ -1440,19 +1460,9 @@ export interface RuntimeVercelConnection {
 }
 
 export async function getRuntimeVercelConnections(
-  versionId: string,
+  scope: ContextScope,
 ): Promise<RuntimeVercelConnection[]> {
-  const configRows = await getDatabase()
-    .select({
-      contextAccountIds: agentConfigVersions.contextAccountIds,
-      contextResourceIds: agentConfigVersions.contextResourceIds,
-      organizationId: agents.organizationId,
-    })
-    .from(agentConfigVersions)
-    .innerJoin(agents, eq(agents.id, agentConfigVersions.agentId))
-    .where(eq(agentConfigVersions.id, versionId))
-    .limit(1);
-  const config = configRows[0];
+  const config = await contextConfig(scope);
   if (!config?.contextAccountIds.length || !config.contextResourceIds.length) {
     return [];
   }
@@ -1658,6 +1668,88 @@ export class ContextConnectionUnavailableError extends Error {
   }
 }
 
+
+// Whose connections a loader reads: an automation's configured context, by
+// its config version ID, or every connected account and available resource
+// in a workspace, for a reader that is not an automation.
+export type ContextScope = string | { organizationId: string };
+
+type ContextConfig = {
+  organizationId: string;
+  contextAccountIds: string[];
+  contextResourceIds: string[];
+} & (
+  | {
+      trigger: (typeof agentConfigVersions.$inferSelect)["trigger"];
+      triggerConfig: (typeof agentConfigVersions.$inferSelect)["triggerConfig"];
+    }
+  | { trigger: null; triggerConfig: null }
+);
+
+// Names the scope in logs and errors.
+export function contextScopeId(scope: ContextScope): string {
+  return typeof scope === "string" ? scope : `workspace:${scope.organizationId}`;
+}
+
+// A workspace's accounts and resources are read once per scope object, so
+// loading every provider for one reader does not repeat the same queries.
+const workspaceConfigs = new WeakMap<object, Promise<ContextConfig>>();
+
+async function contextConfig(scope: ContextScope): Promise<ContextConfig | undefined> {
+  if (typeof scope !== "string") {
+    let config = workspaceConfigs.get(scope);
+    if (!config) {
+      config = workspaceConfig(scope.organizationId);
+      workspaceConfigs.set(scope, config);
+      // A failed read is not kept, so the next load tries again.
+      config.catch(() => workspaceConfigs.delete(scope));
+    }
+    return config;
+  }
+  const [config] = await getDatabase()
+    .select({
+      contextAccountIds: agentConfigVersions.contextAccountIds,
+      contextResourceIds: agentConfigVersions.contextResourceIds,
+      organizationId: agents.organizationId,
+      trigger: agentConfigVersions.trigger,
+      triggerConfig: agentConfigVersions.triggerConfig,
+    })
+    .from(agentConfigVersions)
+    .innerJoin(agents, eq(agents.id, agentConfigVersions.agentId))
+    .where(eq(agentConfigVersions.id, scope))
+    .limit(1);
+  return config;
+}
+
+async function workspaceConfig(organizationId: string): Promise<ContextConfig> {
+  const database = getDatabase();
+  const [accounts, resources] = await Promise.all([
+    database
+      .select({ id: integrationAccounts.id })
+      .from(integrationAccounts)
+      .where(and(
+        eq(integrationAccounts.organizationId, organizationId),
+        eq(integrationAccounts.status, "connected"),
+      )),
+    database
+      .select({ id: integrationResources.id })
+      .from(integrationResources)
+      .innerJoin(integrationAccounts, eq(integrationAccounts.id, integrationResources.integrationAccountId))
+      .where(and(
+        eq(integrationAccounts.organizationId, organizationId),
+        eq(integrationAccounts.status, "connected"),
+        eq(integrationResources.available, true),
+      )),
+  ]);
+  return {
+    organizationId,
+    contextAccountIds: accounts.map((account) => account.id),
+    contextResourceIds: resources.map((resource) => resource.id),
+    trigger: null,
+    triggerConfig: null,
+  };
+}
+
 export interface ContextConnectionLoadOptions {
   onUnavailable?: (error: ContextConnectionUnavailableError) => void;
 }
@@ -1731,18 +1823,9 @@ export interface RuntimeAwsConnection {
 }
 
 export async function getRuntimeAwsConnections(
-  versionId: string,
+  scope: ContextScope,
 ): Promise<RuntimeAwsConnection[]> {
-  const configRows = await getDatabase()
-    .select({
-      contextAccountIds: agentConfigVersions.contextAccountIds,
-      organizationId: agents.organizationId,
-    })
-    .from(agentConfigVersions)
-    .innerJoin(agents, eq(agents.id, agentConfigVersions.agentId))
-    .where(eq(agentConfigVersions.id, versionId))
-    .limit(1);
-  const config = configRows[0];
+  const config = await contextConfig(scope);
   if (!config?.contextAccountIds.length) return [];
 
   const accountRows = await getDatabase()
@@ -1788,18 +1871,9 @@ export interface RuntimeGcpConnection {
 }
 
 export async function getRuntimeGcpConnections(
-  versionId: string,
+  scope: ContextScope,
 ): Promise<RuntimeGcpConnection[]> {
-  const configRows = await getDatabase()
-    .select({
-      contextAccountIds: agentConfigVersions.contextAccountIds,
-      organizationId: agents.organizationId,
-    })
-    .from(agentConfigVersions)
-    .innerJoin(agents, eq(agents.id, agentConfigVersions.agentId))
-    .where(eq(agentConfigVersions.id, versionId))
-    .limit(1);
-  const config = configRows[0];
+  const config = await contextConfig(scope);
   if (!config?.contextAccountIds.length) return [];
 
   const accountRows = await getDatabase()
@@ -1835,7 +1909,7 @@ export async function getRuntimeGcpConnections(
   return connections;
 }
 
-function mcpOAuthRedirectUrl(
+export function mcpOAuthRedirectUrl(
   provider:
     | "axiom"
     | "cloudflare"
@@ -1858,20 +1932,12 @@ function mcpOAuthRedirectUrl(
 }
 
 async function getRuntimeMcpConnections(
-  versionId: string,
+  scope: ContextScope,
   provider: "axiom" | "custom_mcp" | "linear",
   options: ContextConnectionLoadOptions & { selectedAccountId?: string } = {},
 ): Promise<RuntimeCustomMcpConnection[]> {
-  const configRows = await getDatabase()
-    .select({
-      contextAccountIds: agentConfigVersions.contextAccountIds,
-      organizationId: agents.organizationId,
-    })
-    .from(agentConfigVersions)
-    .innerJoin(agents, eq(agents.id, agentConfigVersions.agentId))
-    .where(eq(agentConfigVersions.id, versionId))
-    .limit(1);
-  const config = configRows[0];
+  const versionId = contextScopeId(scope);
+  const config = await contextConfig(scope);
   if (!config?.contextAccountIds.length) return [];
 
   const accountRows = await getDatabase()
@@ -2123,28 +2189,18 @@ async function getRuntimeMcpConnections(
 }
 
 export function getRuntimeCustomMcpConnections(
-  versionId: string,
+  versionId: ContextScope,
   options: ContextConnectionLoadOptions = {},
 ): Promise<RuntimeCustomMcpConnection[]> {
   return getRuntimeMcpConnections(versionId, "custom_mcp", options);
 }
 
 export async function getRuntimeDash0Connections(
-  versionId: string,
+  scope: ContextScope,
   options: ContextConnectionLoadOptions = {},
 ): Promise<RuntimeDash0Connection[]> {
-  const configRows = await getDatabase()
-    .select({
-      contextAccountIds: agentConfigVersions.contextAccountIds,
-      organizationId: agents.organizationId,
-      trigger: agentConfigVersions.trigger,
-      triggerConfig: agentConfigVersions.triggerConfig,
-    })
-    .from(agentConfigVersions)
-    .innerJoin(agents, eq(agents.id, agentConfigVersions.agentId))
-    .where(eq(agentConfigVersions.id, versionId))
-    .limit(1);
-  const config = configRows[0];
+  const versionId = contextScopeId(scope);
+  const config = await contextConfig(scope);
   if (!config) return [];
   const triggerAccountId =
     config.trigger === "dash0_alert"
@@ -2224,21 +2280,11 @@ export async function getRuntimeDash0Connections(
 }
 
 export async function getRuntimePostHogConnections(
-  versionId: string,
+  scope: ContextScope,
   options: ContextConnectionLoadOptions = {},
 ): Promise<RuntimePostHogConnection[]> {
-  const configRows = await getDatabase()
-    .select({
-      contextAccountIds: agentConfigVersions.contextAccountIds,
-      organizationId: agents.organizationId,
-      trigger: agentConfigVersions.trigger,
-      triggerConfig: agentConfigVersions.triggerConfig,
-    })
-    .from(agentConfigVersions)
-    .innerJoin(agents, eq(agents.id, agentConfigVersions.agentId))
-    .where(eq(agentConfigVersions.id, versionId))
-    .limit(1);
-  const config = configRows[0];
+  const versionId = contextScopeId(scope);
+  const config = await contextConfig(scope);
   if (!config) return [];
   const accountIds = [...new Set(config.contextAccountIds)];
   if (accountIds.length === 0) return [];
@@ -2274,6 +2320,7 @@ export async function getRuntimePostHogConnections(
           const credentials = parsePostHogCredentials(
             decryptCredentials<Record<string, unknown>>(encryptedCredentials),
           );
+          const tokenIssuedAt = Date.now();
           const oauth = await refreshCustomMcpOAuth({
             mcpUrl: credentials.mcpUrl,
             oauth: credentials.oauth,
@@ -2288,6 +2335,7 @@ export async function getRuntimePostHogConnections(
                   encryptedCredentials: encryptCredentials({
                     ...credentials,
                     oauth,
+                    tokenIssuedAt,
                   }),
                 }),
             // Investigations only read, even on a read-write connection.
@@ -2310,19 +2358,11 @@ export async function getRuntimePostHogConnections(
 }
 
 export async function getRuntimeCloudflareConnections(
-  versionId: string,
+  scope: ContextScope,
   options: ContextConnectionLoadOptions = {},
 ): Promise<RuntimeCloudflareConnection[]> {
-  const configRows = await getDatabase()
-    .select({
-      contextAccountIds: agentConfigVersions.contextAccountIds,
-      organizationId: agents.organizationId,
-    })
-    .from(agentConfigVersions)
-    .innerJoin(agents, eq(agents.id, agentConfigVersions.agentId))
-    .where(eq(agentConfigVersions.id, versionId))
-    .limit(1);
-  const config = configRows[0];
+  const versionId = contextScopeId(scope);
+  const config = await contextConfig(scope);
   if (!config) return [];
   const accountIds = [...new Set(config.contextAccountIds)];
   if (accountIds.length === 0) return [];
@@ -2402,19 +2442,11 @@ export async function getRuntimeCloudflareConnections(
 }
 
 export async function getRuntimeRailwayConnections(
-  versionId: string,
+  scope: ContextScope,
   options: ContextConnectionLoadOptions = {},
 ): Promise<RuntimeRailwayConnection[]> {
-  const configRows = await getDatabase()
-    .select({
-      contextAccountIds: agentConfigVersions.contextAccountIds,
-      organizationId: agents.organizationId,
-    })
-    .from(agentConfigVersions)
-    .innerJoin(agents, eq(agents.id, agentConfigVersions.agentId))
-    .where(eq(agentConfigVersions.id, versionId))
-    .limit(1);
-  const config = configRows[0];
+  const versionId = contextScopeId(scope);
+  const config = await contextConfig(scope);
   if (!config) return [];
   const accountIds = [...new Set(config.contextAccountIds)];
   if (accountIds.length === 0) return [];
@@ -2458,13 +2490,14 @@ export async function getRuntimeRailwayConnections(
             credentials.oauth,
             await refreshCustomMcpOAuth({
               mcpUrl: RAILWAY_API_ORIGIN,
+              resourceIndicator: RAILWAY_RESOURCE_INDICATOR,
               oauth: credentials.oauth,
               redirectUrl: mcpOAuthRedirectUrl("railway"),
             }),
           );
           const accessToken = oauth.tokens?.access_token;
           if (!accessToken) throw new McpOAuthRefreshError(true);
-          assertRailwayGrant(oauth.tokens, credentials.accessLevel);
+          assertRailwayGrant(oauth.tokens);
           return {
             ...(oauth === credentials.oauth
               ? {}
@@ -2495,7 +2528,7 @@ export async function getRuntimeRailwayConnections(
 }
 
 export async function getRuntimeLinearConnection(
-  versionId: string,
+  versionId: ContextScope,
   accountId?: string,
   options: ContextConnectionLoadOptions = {},
 ): Promise<RuntimeCustomMcpConnection | null> {
@@ -2751,21 +2784,11 @@ export async function freshSentryCredentials(input: {
 }
 
 export async function getRuntimeSentryConnection(
-  versionId: string,
+  scope: ContextScope,
   investigationInput?: InvestigationInput,
 ): Promise<RuntimeSentryConnection | null> {
-  const configRows = await getDatabase()
-    .select({
-      contextAccountIds: agentConfigVersions.contextAccountIds,
-      organizationId: agents.organizationId,
-      trigger: agentConfigVersions.trigger,
-      triggerConfig: agentConfigVersions.triggerConfig,
-    })
-    .from(agentConfigVersions)
-    .innerJoin(agents, eq(agents.id, agentConfigVersions.agentId))
-    .where(eq(agentConfigVersions.id, versionId))
-    .limit(1);
-  const config = configRows[0];
+  const versionId = contextScopeId(scope);
+  const config = await contextConfig(scope);
   if (!config) return null;
 
   const sentryTrigger =
@@ -2864,18 +2887,9 @@ export async function getRuntimeSentryConnection(
 }
 
 export async function getRuntimeDatadogConnection(
-  versionId: string,
+  scope: ContextScope,
 ): Promise<RuntimeDatadogConnection | null> {
-  const configRows = await getDatabase()
-    .select({
-      contextAccountIds: agentConfigVersions.contextAccountIds,
-      organizationId: agents.organizationId,
-    })
-    .from(agentConfigVersions)
-    .innerJoin(agents, eq(agents.id, agentConfigVersions.agentId))
-    .where(eq(agentConfigVersions.id, versionId))
-    .limit(1);
-  const config = configRows[0];
+  const config = await contextConfig(scope);
   if (!config?.contextAccountIds.length) return null;
 
   const accountRows = await getDatabase()
@@ -2995,7 +3009,7 @@ export async function getRuntimeDatadogConnection(
 }
 
 export async function getRuntimeAxiomConnection(
-  versionId: string,
+  versionId: ContextScope,
   options: ContextConnectionLoadOptions = {},
 ): Promise<RuntimeAxiomConnection | null> {
   const [connection] = await getRuntimeMcpConnections(versionId, "axiom", options);
@@ -3005,18 +3019,9 @@ export async function getRuntimeAxiomConnection(
 }
 
 export async function getRuntimeUpstashConnection(
-  versionId: string,
+  scope: ContextScope,
 ): Promise<RuntimeUpstashConnection | null> {
-  const configRows = await getDatabase()
-    .select({
-      contextAccountIds: agentConfigVersions.contextAccountIds,
-      organizationId: agents.organizationId,
-    })
-    .from(agentConfigVersions)
-    .innerJoin(agents, eq(agents.id, agentConfigVersions.agentId))
-    .where(eq(agentConfigVersions.id, versionId))
-    .limit(1);
-  const config = configRows[0];
+  const config = await contextConfig(scope);
   if (!config?.contextAccountIds.length) return null;
 
   const accountRows = await getDatabase()
@@ -3050,19 +3055,11 @@ export async function getRuntimeUpstashConnection(
 }
 
 export async function getRuntimeGrafanaConnections(
-  versionId: string,
+  scope: ContextScope,
   options: ContextConnectionLoadOptions = {},
 ): Promise<RuntimeGrafanaConnection[]> {
-  const configRows = await getDatabase()
-    .select({
-      contextAccountIds: agentConfigVersions.contextAccountIds,
-      organizationId: agents.organizationId,
-    })
-    .from(agentConfigVersions)
-    .innerJoin(agents, eq(agents.id, agentConfigVersions.agentId))
-    .where(eq(agentConfigVersions.id, versionId))
-    .limit(1);
-  const config = configRows[0];
+  const versionId = contextScopeId(scope);
+  const config = await contextConfig(scope);
   if (!config?.contextAccountIds.length) return [];
 
   const accountRows = await getDatabase()
@@ -3140,19 +3137,50 @@ export async function getRuntimeGrafanaConnections(
   return connections;
 }
 
-export async function getRuntimeLangfuseConnections(
-  versionId: string,
-): Promise<RuntimeLangfuseConnection[]> {
-  const configRows = await getDatabase()
+// Honeycomb teams in scope, read through each team's regional MCP server
+// with its management API key.
+export async function getRuntimeHoneycombConnections(
+  scope: ContextScope,
+): Promise<RuntimeHoneycombConnection[]> {
+  const config = await contextConfig(scope);
+  if (!config?.contextAccountIds.length) return [];
+
+  const accountRows = await getDatabase()
     .select({
-      contextAccountIds: agentConfigVersions.contextAccountIds,
-      organizationId: agents.organizationId,
+      id: integrationAccounts.id,
+      displayName: integrationAccounts.displayName,
+      encryptedCredentials: integrationAccounts.encryptedCredentials,
     })
-    .from(agentConfigVersions)
-    .innerJoin(agents, eq(agents.id, agentConfigVersions.agentId))
-    .where(eq(agentConfigVersions.id, versionId))
-    .limit(1);
-  const config = configRows[0];
+    .from(integrationAccounts)
+    .where(
+      and(
+        eq(integrationAccounts.organizationId, config.organizationId),
+        eq(integrationAccounts.provider, "honeycomb"),
+        eq(integrationAccounts.status, "connected"),
+        inArray(integrationAccounts.id, config.contextAccountIds),
+      ),
+    );
+  const connections: RuntimeHoneycombConnection[] = [];
+  for (const account of accountRows) {
+    if (!account.encryptedCredentials) continue;
+    const credentials = parseHoneycombCredentials(
+      decryptCredentials<Record<string, unknown>>(account.encryptedCredentials),
+    );
+    connections.push({
+      accountId: account.id,
+      displayName: account.displayName,
+      keyId: credentials.keyId,
+      keySecret: credentials.keySecret,
+      mcpUrl: credentials.mcpUrl,
+    });
+  }
+  return connections;
+}
+
+export async function getRuntimeLangfuseConnections(
+  scope: ContextScope,
+): Promise<RuntimeLangfuseConnection[]> {
+  const config = await contextConfig(scope);
   if (!config?.contextAccountIds.length) return [];
 
   const accountRows = await getDatabase()
@@ -3190,20 +3218,53 @@ export async function getRuntimeLangfuseConnections(
   return connections;
 }
 
+export async function getRuntimeBraintrustConnections(
+  scope: ContextScope,
+): Promise<RuntimeBraintrustConnection[]> {
+  const config = await contextConfig(scope);
+  if (!config?.contextAccountIds.length) return [];
+
+  const accountRows = await getDatabase()
+    .select({
+      id: integrationAccounts.id,
+      displayName: integrationAccounts.displayName,
+      encryptedCredentials: integrationAccounts.encryptedCredentials,
+    })
+    .from(integrationAccounts)
+    .where(
+      and(
+        eq(integrationAccounts.organizationId, config.organizationId),
+        eq(integrationAccounts.provider, "braintrust"),
+        eq(integrationAccounts.status, "connected"),
+        inArray(integrationAccounts.id, config.contextAccountIds),
+      ),
+    );
+  const accountsById = new Map(accountRows.map((account) => [account.id, account]));
+  const connections: RuntimeBraintrustConnection[] = [];
+  for (const accountId of config.contextAccountIds) {
+    const account = accountsById.get(accountId);
+    if (!account?.encryptedCredentials) continue;
+    const credentials = parseBraintrustCredentials(
+      decryptCredentials<Record<string, unknown>>(account.encryptedCredentials),
+    );
+    connections.push({
+      accountId: account.id,
+      apiKey: credentials.apiKey,
+      apiUrl: credentials.apiUrl,
+      displayName: account.displayName,
+      orgId: credentials.orgId,
+      orgName: credentials.orgName,
+    });
+  }
+  return connections;
+}
+
 export async function getRuntimeSupabaseConnections(
-  versionId: string,
+  scope: ContextScope,
   options: ContextConnectionLoadOptions = {},
 ): Promise<RuntimeSupabaseConnection[]> {
-  const configRows = await getDatabase()
-    .select({
-      contextAccountIds: agentConfigVersions.contextAccountIds,
-      organizationId: agents.organizationId,
-    })
-    .from(agentConfigVersions)
-    .innerJoin(agents, eq(agents.id, agentConfigVersions.agentId))
-    .where(eq(agentConfigVersions.id, versionId))
-    .limit(1);
-  const config = configRows[0];
+  const versionId = contextScopeId(scope);
+  const config = await contextConfig(scope);
   if (!config?.contextAccountIds.length) return [];
 
   const accountRows = await getDatabase()
@@ -3272,18 +3333,10 @@ export async function getRuntimeSupabaseConnections(
 }
 
 export async function getRuntimeSlackConnection(
-  versionId: string,
+  scope: ContextScope,
 ): Promise<RuntimeSlackConnection | null> {
-  const configRows = await getDatabase()
-    .select({
-      contextResourceIds: agentConfigVersions.contextResourceIds,
-      organizationId: agents.organizationId,
-    })
-    .from(agentConfigVersions)
-    .innerJoin(agents, eq(agents.id, agentConfigVersions.agentId))
-    .where(eq(agentConfigVersions.id, versionId))
-    .limit(1);
-  const config = configRows[0];
+  const versionId = contextScopeId(scope);
+  const config = await contextConfig(scope);
   if (!config?.contextResourceIds.length) return null;
 
   const resourceRows = await getDatabase()
@@ -3367,18 +3420,9 @@ export async function getRuntimeSlackConnection(
 }
 
 export async function getRuntimeClickStackConnection(
-  versionId: string,
+  scope: ContextScope,
 ): Promise<RuntimeClickStackConnection | null> {
-  const configRows = await getDatabase()
-    .select({
-      contextAccountIds: agentConfigVersions.contextAccountIds,
-      organizationId: agents.organizationId,
-    })
-    .from(agentConfigVersions)
-    .innerJoin(agents, eq(agents.id, agentConfigVersions.agentId))
-    .where(eq(agentConfigVersions.id, versionId))
-    .limit(1);
-  const config = configRows[0];
+  const config = await contextConfig(scope);
   if (!config?.contextAccountIds.length) return null;
 
   const accountRows = await getDatabase()

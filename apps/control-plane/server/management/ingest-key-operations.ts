@@ -1,10 +1,12 @@
 import { z } from "zod";
-import { organizationHasCapability } from "../../../../packages/core/src/db/organization-capabilities.js";
+import { TELEMETRY_TRIAL_PATH, telemetryBillingStatus } from "../../../../packages/core/src/billing/telemetry-billing.js";
+import { organizationReceivesTelemetry } from "../../../../packages/core/src/db/organization-capabilities.js";
 import {
   createTelemetryIngestKey,
   listTelemetryIngestKeys,
 } from "../../../../packages/core/src/db/telemetry-ingest-keys.js";
 import { telemetryCollectorUrl } from "../../../../packages/core/src/telemetry/client.js";
+import { sentryDsn } from "../../../../packages/core/src/telemetry/sources/sentry-envelope.js";
 import { cellOrigin } from "../integrations/urls.js";
 import { defineOperation, ManagementError, type ManagementContext } from "./operation.js";
 
@@ -19,9 +21,26 @@ const keySchema = z.object({
   prefix: z.string().describe("The start of the key, to tell keys apart."),
 });
 
+// A workspace billed per GB sends telemetry once its trial has started, so
+// its keys are refused until then with the page that starts it.
 async function requireIngest(context: ManagementContext): Promise<void> {
-  if (!telemetryCollectorUrl() || !(await organizationHasCapability(context.organizationId, "telemetry"))) {
+  if (!telemetryCollectorUrl() || !(await organizationReceivesTelemetry(context.organizationId))) {
     throw new ManagementError(404, "Sending telemetry is not available in this workspace.", "telemetry_unavailable");
+  }
+  const billing = await telemetryBillingStatus(context.organizationId).catch((error: unknown) => {
+    console.error(JSON.stringify({
+      errorMessage: error instanceof Error ? error.message : String(error),
+      event: "ingest_key_billing_check_failed",
+      organizationId: context.organizationId,
+    }));
+    throw new ManagementError(503, "Telemetry billing can't be read right now. Try again shortly.", "billing_unavailable");
+  });
+  if (billing.required && !billing.active) {
+    throw new ManagementError(
+      403,
+      `This workspace sends telemetry after its 7-day free trial starts, which needs a card. Send the person to ${cellOrigin()}${TELEMETRY_TRIAL_PATH} to start it, then try again.`,
+      "telemetry_trial_required",
+    );
   }
 }
 
@@ -63,6 +82,9 @@ export const ingestKeyOperations = [
       endpoint: z.string().describe("The OTLP/HTTP endpoint. SDKs add /v1/logs, /v1/traces, and /v1/metrics."),
       environment: z.record(z.string(), z.string()).describe("OpenTelemetry SDK settings for the key."),
       key: keySchema,
+      sentryDsn: z.string().describe(
+        "A Sentry DSN for the key. An app that uses a Sentry SDK can send its errors, traces, and logs here, alongside Sentry, with a second DSN. Add a service name as the path segment before /1 to name the service.",
+      ),
       token: z.string().describe("The key. It is not shown again."),
     }),
     async run(context, input) {
@@ -81,6 +103,7 @@ export const ingestKeyOperations = [
           OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf",
         },
         key: created.key,
+        sentryDsn: sentryDsn(cellOrigin(), created.token),
         token: created.token,
       };
     },

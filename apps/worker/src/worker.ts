@@ -25,6 +25,8 @@ import {
   type LinearTicketJob,
   type RemediationJob,
   responderJobSchema,
+  slackConnectJobSchema,
+  slackConnectQueue,
   slackThreadInvestigationJobSchema,
   slackThreadInvestigationQueue,
   workerHealthJobSchema,
@@ -63,6 +65,7 @@ import {
   type SlackInvestigationTraceItem,
 } from "@responder/core/integrations/slack-live-progress";
 import { isSlackAssistantRequest } from "@responder/core/integrations/slack-assistant";
+import { modelProviderFailedOnResponderSide } from "./agent-usage.js";
 import { linearAgentDelivery } from "./linear-agent-delivery.js";
 import {
   deliverSlackIssueFollowupResponse,
@@ -99,17 +102,28 @@ import {
   processAutomationRun,
 } from "./automation-run.js";
 import { processGcpProjectSetupJob } from "@responder/core/integrations/gcp-setup-job";
+import {
+  connectSlackWorkspace,
+  slackConnectDeps,
+} from "@responder/core/integrations/slack-connect";
 import { purgeAutomationModelBrokerGrants } from "@responder/core/db/automation-model-broker";
 import { requireDaytonaClientConfig } from "@responder/core/daytona-config";
 import { deleteExpiredArchivedSandboxes } from "./sandbox.js";
 import { buildSandboxImage, maintainSandboxImages } from "./sandbox-image.js";
 import { settleUnbilledAutomationModelUsage } from "@responder/core/automations/model-usage-billing";
 import { settleUnbilledUsage } from "@responder/core/billing/usage-billing";
+import { reportTelemetryUsage } from "@responder/core/billing/telemetry-billing";
+import { notifyTelemetrySpendLimits } from "@responder/core/billing/telemetry-spend-notices";
+import { flushTelemetryUsage } from "@responder/core/telemetry/usage-meter";
 import { BILLING_NOTICE_RETRY_WINDOW_MS } from "@responder/core/billing/notifications";
 import { defaultAlertAutomationDependencies, startAlertAutomations } from "./telemetry-alert-automations.js";
 import { checkDueTelemetryAlerts, defaultTelemetryAlertDependencies } from "./telemetry-alerts.js";
+import { runTelemetryArchivePass } from "./telemetry-archives.js";
 import { processErrorNotifications } from "./error-notifications.js";
+import { processNotificationEmails } from "./notification-emails.js";
 import { ingestErrorIssues } from "./error-issues.js";
+import { purgeEndedLogWatches } from "@responder/core/db/log-watches";
+import { checkDueLogWatches } from "./log-watches.js";
 import { purgeSourceMaps } from "@responder/core/db/source-maps";
 import { defaultErrorIssueAutomationDependencies, startErrorIssueAutomations } from "./error-issue-automations.js";
 import {
@@ -122,7 +136,12 @@ import {
   defaultSyntheticCheckDependencies,
   purgeSyntheticCheckRuns,
 } from "./synthetic-checks.js";
-import { pullGcpTelemetrySources } from "./telemetry-sources.js";
+import {
+  pullGcpTelemetrySources,
+  pullPostHogTelemetrySources,
+  pullRailwayTelemetrySources,
+  pullRenderTelemetrySources,
+} from "./telemetry-sources.js";
 import { sendUsageNotices } from "@responder/core/billing/usage-notices";
 import {
   creditWaivedUsage,
@@ -165,10 +184,16 @@ const pollers: {
   automationSuggestions?: NodeJS.Timeout;
   heartbeat?: NodeJS.Timeout;
   automationUsageBilling?: NodeJS.Timeout;
+  telemetryUsageBilling?: NodeJS.Timeout;
+  telemetrySpendNotices?: NodeJS.Timeout;
   brokerGrantCleanup?: NodeJS.Timeout;
   archivedSandboxCleanup?: NodeJS.Timeout;
   errorIssues?: NodeJS.Timeout;
+  notificationEmails?: NodeJS.Timeout;
   gcpTelemetry?: NodeJS.Timeout;
+  posthogTelemetry?: NodeJS.Timeout;
+  railwayTelemetry?: NodeJS.Timeout;
+  renderTelemetry?: NodeJS.Timeout;
   linearTicket?: NodeJS.Timeout;
   remediationRecovery?: NodeJS.Timeout;
   replayRequest?: NodeJS.Timeout;
@@ -177,6 +202,9 @@ const pollers: {
   sourceMapPurge?: NodeJS.Timeout;
   syntheticChecks?: NodeJS.Timeout;
   telemetryAlerts?: NodeJS.Timeout;
+  telemetryArchives?: NodeJS.Timeout;
+  logWatches?: NodeJS.Timeout;
+  logWatchPurge?: NodeJS.Timeout;
 } = {};
 
 let telemetryAlertPass: Promise<void> | undefined;
@@ -196,6 +224,9 @@ const startChannelAutomations = (input: Parameters<typeof startAlertAutomations>
     },
   });
 let gcpTelemetryPass: Promise<void> | undefined;
+let railwayTelemetryPass: Promise<void> | undefined;
+let renderTelemetryPass: Promise<void> | undefined;
+let postHogTelemetryPass: Promise<void> | undefined;
 const telemetryAlertDependencies = {
   ...defaultTelemetryAlertDependencies,
   startAutomations: startChannelAutomations,
@@ -221,6 +252,68 @@ function purgeSyntheticChecks(): void {
   purgeSyntheticCheckRuns().catch((error: unknown) => {
     void reportWorkerException(error, { operation: "synthetic_checks" });
   });
+}
+
+function purgeLogWatches(): void {
+  purgeEndedLogWatches(new Date()).catch((error: unknown) => {
+    void reportWorkerException(error, { operation: "log_watches" });
+  });
+}
+
+// Sends queued notification emails, one pass at a time.
+let notificationEmailPass: Promise<void> | undefined;
+function sendNotificationEmails(): Promise<void> {
+  notificationEmailPass ??= processNotificationEmails()
+    .catch((error: unknown) => {
+      void reportWorkerException(error, { operation: "notification_emails" });
+    })
+    .finally(() => {
+      notificationEmailPass = undefined;
+    });
+  return notificationEmailPass;
+}
+
+// Runs at most one log watch pass at a time; a slow pass delays the next.
+let logWatchPass: Promise<void> | undefined;
+function checkLogWatches(): Promise<void> {
+  logWatchPass ??= checkDueLogWatches()
+    .then(() => undefined)
+    .catch((error: unknown) => {
+      void reportWorkerException(error, { operation: "log_watches" });
+    })
+    .finally(() => {
+      logWatchPass = undefined;
+    });
+  return logWatchPass;
+}
+
+let telemetryArchivePass: Promise<void> | undefined;
+const telemetryArchiveShutdown = new AbortController();
+
+// Runs at most one archive pass at a time. Each hour's files are saved before
+// they are written, so a pass cut off by a restart resumes on the next one.
+// Access refusals are the customer's to fix and only shown to them; other
+// failures are reported.
+function exportTelemetryArchives(): Promise<void> {
+  telemetryArchivePass ??= runTelemetryArchivePass(undefined, telemetryArchiveShutdown.signal)
+    .then(async (result) => {
+      if (result.checked || result.errors || result.failed || result.files || result.hours) {
+        console.log(JSON.stringify({ ...result, event: "telemetry_archive_pass" }));
+      }
+      if (result.errors > 0) {
+        await reportWorkerException(
+          new Error(`${result.errors} telemetry archives could not be exported or checked and will be retried`),
+          { operation: "telemetry_archives" },
+        ).catch(() => undefined);
+      }
+    })
+    .catch((error: unknown) => {
+      void reportWorkerException(error, { operation: "telemetry_archives" });
+    })
+    .finally(() => {
+      telemetryArchivePass = undefined;
+    });
+  return telemetryArchivePass;
 }
 
 // Runs at most one alert pass at a time; a slow pass delays the next.
@@ -280,6 +373,45 @@ function pullGcpTelemetry(): Promise<void> {
   return gcpTelemetryPass;
 }
 
+// Runs at most one Railway telemetry pass at a time.
+function pullRailwayTelemetry(): Promise<void> {
+  railwayTelemetryPass ??= pullRailwayTelemetrySources()
+    .then(() => undefined)
+    .catch((error: unknown) => {
+      void reportWorkerException(error, { operation: "railway_telemetry_pull" });
+    })
+    .finally(() => {
+      railwayTelemetryPass = undefined;
+    });
+  return railwayTelemetryPass;
+}
+
+// Runs at most one Render telemetry pass at a time.
+function pullRenderTelemetry(): Promise<void> {
+  renderTelemetryPass ??= pullRenderTelemetrySources()
+    .then(() => undefined)
+    .catch((error: unknown) => {
+      void reportWorkerException(error, { operation: "render_telemetry_pull" });
+    })
+    .finally(() => {
+      renderTelemetryPass = undefined;
+    });
+  return renderTelemetryPass;
+}
+
+// Runs at most one PostHog telemetry pass at a time.
+function pullPostHogTelemetry(): Promise<void> {
+  postHogTelemetryPass ??= pullPostHogTelemetrySources()
+    .then(() => undefined)
+    .catch((error: unknown) => {
+      void reportWorkerException(error, { operation: "posthog_telemetry_pull" });
+    })
+    .finally(() => {
+      postHogTelemetryPass = undefined;
+    });
+  return postHogTelemetryPass;
+}
+
 async function purgeExpiredAutomationBrokerGrants(): Promise<void> {
   try {
     const deleted = await purgeAutomationModelBrokerGrants();
@@ -333,13 +465,16 @@ async function deleteExpiredSandboxes(): Promise<void> {
   }
 }
 
-// An investigation recorded as failed is not charged. A waiver that fails is
-// reported and leaves it charged.
+// An investigation recorded as failed is charged for what it used, unless its
+// model provider failed on Responder's side. A waiver that fails is reported
+// and leaves it charged.
 async function waiveFailedInvestigationUsage(
   payload: { config: { organizationId: string }; investigationId: string },
   jobId: string,
   since: Date,
+  failure: unknown,
 ): Promise<void> {
+  if (!modelProviderFailedOnResponderSide(failure)) return;
   await waiveJobUsage({
     since,
     workload: "investigation",
@@ -354,6 +489,56 @@ async function waiveFailedInvestigationUsage(
 }
 
 let automationUsageBillingPass: Promise<void> | undefined;
+let telemetryUsageBillingPass: Promise<void> | undefined;
+let telemetrySpendNoticePass: Promise<void> | undefined;
+
+// Emails owners and admins of workspaces whose telemetry spend reached 80%
+// or 100% of their monthly limit, one pass at a time.
+function noticeTelemetrySpendLimits(): Promise<void> {
+  telemetrySpendNoticePass ??= notifyTelemetrySpendLimits()
+    .then(async (result) => {
+      if (result.notices > 0 || result.failed > 0) {
+        console.log(JSON.stringify({ ...result, event: "telemetry_spend_noticed" }));
+      }
+      if (result.failed > 0) {
+        await reportWorkerException(
+          new Error(`${result.failed} workspaces' telemetry spend notices could not be checked`),
+          { operation: "telemetry_usage" },
+        ).catch(() => undefined);
+      }
+    })
+    .catch((error: unknown) => {
+      void reportWorkerException(error, { operation: "telemetry_usage" });
+    })
+    .finally(() => {
+      telemetrySpendNoticePass = undefined;
+    });
+  return telemetrySpendNoticePass;
+}
+
+// Reports metered telemetry of workspaces billed per GB, one pass at a time.
+// Reports that fail are retried by a later pass.
+function reportTelemetryUsageBilling(): Promise<void> {
+  telemetryUsageBillingPass ??= reportTelemetryUsage()
+    .then(async (result) => {
+      if (result.reported > 0 || result.failed > 0) {
+        console.log(JSON.stringify({ ...result, event: "telemetry_usage_reported" }));
+      }
+      if (result.failed > 0) {
+        await reportWorkerException(
+          new Error(`${result.failed} telemetry usage rows could not be reported`),
+          { operation: "worker" },
+        ).catch(() => undefined);
+      }
+    })
+    .catch((error: unknown) => {
+      void reportWorkerException(error, { operation: "worker" });
+    })
+    .finally(() => {
+      telemetryUsageBillingPass = undefined;
+    });
+  return telemetryUsageBillingPass;
+}
 // Each pass rereads a short overlap, since billing times come from the clocks
 // of several processes. A new worker first checks the whole retry window, so
 // a check that was still failing when the last worker stopped is not lost.
@@ -676,15 +861,27 @@ async function shutdown(signal: string): Promise<void> {
   if (pollers.automationUsageBilling) {
     clearInterval(pollers.automationUsageBilling);
   }
+  if (pollers.telemetryUsageBilling) clearInterval(pollers.telemetryUsageBilling);
+  if (pollers.telemetrySpendNotices) clearInterval(pollers.telemetrySpendNotices);
   // Unsettled rows are retried by the next worker, so do not hold shutdown.
   await Promise.race([
     automationUsageBillingPass,
     new Promise((resolve) => setTimeout(resolve, 5_000).unref()),
   ]);
   if (pollers.telemetryAlerts) clearInterval(pollers.telemetryAlerts);
+  if (pollers.telemetryArchives) clearInterval(pollers.telemetryArchives);
+  // The archive pass stops after its current file and releases its archives.
+  // A file still running after this wait is exported again by the next worker.
+  telemetryArchiveShutdown.abort();
+  if (pollers.logWatches) clearInterval(pollers.logWatches);
+  if (pollers.logWatchPurge) clearInterval(pollers.logWatchPurge);
   if (pollers.errorIssues) clearInterval(pollers.errorIssues);
+  if (pollers.notificationEmails) clearInterval(pollers.notificationEmails);
   if (pollers.automationSuggestions) clearInterval(pollers.automationSuggestions);
   if (pollers.gcpTelemetry) clearInterval(pollers.gcpTelemetry);
+  if (pollers.railwayTelemetry) clearInterval(pollers.railwayTelemetry);
+  if (pollers.renderTelemetry) clearInterval(pollers.renderTelemetry);
+  if (pollers.posthogTelemetry) clearInterval(pollers.posthogTelemetry);
   if (pollers.syntheticChecks) clearInterval(pollers.syntheticChecks);
   if (pollers.syntheticCheckPurge) clearInterval(pollers.syntheticCheckPurge);
   if (pollers.linearTicket) clearInterval(pollers.linearTicket);
@@ -694,9 +891,30 @@ async function shutdown(signal: string): Promise<void> {
   await linearTicketDrain;
   await remediationRecoveryDrain;
   await telemetryAlertPass;
+  await Promise.race([
+    telemetryArchivePass,
+    new Promise((resolve) => setTimeout(resolve, 60_000).unref()),
+  ]);
+  await logWatchPass;
   await errorIssuePass;
+  // An email being sent finishes, so it isn't sent again after a restart.
+  await notificationEmailPass;
   // A pass that sent data saves its cursors before the worker exits.
   await gcpTelemetryPass;
+  await railwayTelemetryPass;
+  await renderTelemetryPass;
+  await postHogTelemetryPass;
+  // Bytes the passes counted are written before the worker exits.
+  await flushTelemetryUsage().catch((error: unknown) => {
+    console.error(JSON.stringify({
+      errorMessage: error instanceof Error ? error.message : String(error),
+      event: "telemetry_usage_shutdown_flush_failed",
+    }));
+    void reportWorkerException(error, { operation: "telemetry_usage" });
+    // Billable bytes were lost: finish shutting down, then exit non-zero.
+    process.exitCode = 1;
+  });
+  await telemetryUsageBillingPass;
   await syntheticChecks.stop();
   console.log(JSON.stringify({ event: "worker_stopping", signal }));
   try {
@@ -711,7 +929,7 @@ async function shutdown(signal: string): Promise<void> {
 
 onShutdownSignal((signal) => {
   void shutdown(signal)
-    .then(() => process.exit(0))
+    .then(() => process.exit(process.exitCode ?? 0))
     .catch((error: unknown) => {
       console.error(
         JSON.stringify({
@@ -811,6 +1029,11 @@ await boss.work(
     return { organizationId: payload.organizationId };
   }),
 );
+await boss.work(slackConnectQueue, { groupConcurrency: 1, localConcurrency: 2 }, tracedJobHandler(slackConnectQueue, async ([job]) => {
+  const payload = slackConnectJobSchema.parse(job.data);
+  const status = await connectSlackWorkspace(payload, slackConnectDeps());
+  return { organizationId: payload.organizationId, status };
+}));
 await boss.work(gcpProjectSetupQueue, { localConcurrency: 2 }, tracedJobHandler(gcpProjectSetupQueue, async ([job]) => {
   const payload = gcpProjectSetupJobSchema.parse(job.data);
   const status = await processGcpProjectSetupJob(payload, {
@@ -957,7 +1180,7 @@ await boss.work(
         message,
       );
       if (investigationFailed) {
-        await waiveFailedInvestigationUsage(payload, job.id, usageSince);
+        await waiveFailedInvestigationUsage(payload, job.id, usageSince, error);
       }
       if (investigationFailed && linear) {
         await linear.fail().catch(() => undefined);
@@ -1241,7 +1464,7 @@ await boss.work(investigationQueue, { localConcurrency: investigationLocalConcur
       message,
     );
     if (investigationFailed) {
-      await waiveFailedInvestigationUsage(payload, job.id, usageSince);
+      await waiveFailedInvestigationUsage(payload, job.id, usageSince, error);
     }
     await failInvestigationReplayRequest(payload.investigationId, message);
     await failPendingInvestigationPullRequests(
@@ -1304,6 +1527,12 @@ pollers.automationUsageBilling = setInterval(
   60 * 1_000,
 );
 pollers.automationUsageBilling.unref();
+pollers.telemetryUsageBilling = setInterval(() => void reportTelemetryUsageBilling(), 5 * 60 * 1_000);
+pollers.telemetrySpendNotices = setInterval(() => void noticeTelemetrySpendLimits(), 15 * 60 * 1_000);
+pollers.telemetrySpendNotices.unref();
+pollers.telemetryUsageBilling.unref();
+pollers.telemetryArchives = setInterval(() => void exportTelemetryArchives(), 60 * 1_000);
+pollers.telemetryArchives.unref();
 pollers.replayRequest = setInterval(
   () => void drainInvestigationReplayRequests(),
   2_000,
@@ -1321,8 +1550,14 @@ pollers.remediationRecovery = setInterval(
 pollers.remediationRecovery.unref();
 pollers.telemetryAlerts = setInterval(() => void checkTelemetryAlerts(), 15_000);
 pollers.telemetryAlerts.unref();
+pollers.logWatches = setInterval(() => void checkLogWatches(), 10_000);
+pollers.logWatches.unref();
+pollers.logWatchPurge = setInterval(purgeLogWatches, 60 * 60 * 1_000);
+pollers.logWatchPurge.unref();
 pollers.errorIssues = setInterval(() => void groupErrorIssues(), 10_000);
 pollers.errorIssues.unref();
+pollers.notificationEmails = setInterval(() => void sendNotificationEmails(), 10_000);
+pollers.notificationEmails.unref();
 pollers.syntheticChecks = setInterval(runSyntheticChecks, 5_000);
 pollers.syntheticChecks.unref();
 pollers.syntheticCheckPurge = setInterval(purgeSyntheticChecks, 10 * 60 * 1_000);
@@ -1331,6 +1566,12 @@ pollers.sourceMapPurge = setInterval(purgeUnusedSourceMaps, 60 * 60 * 1_000);
 pollers.sourceMapPurge.unref();
 pollers.gcpTelemetry = setInterval(() => void pullGcpTelemetry(), 60_000);
 pollers.gcpTelemetry.unref();
+pollers.railwayTelemetry = setInterval(() => void pullRailwayTelemetry(), 60_000);
+pollers.railwayTelemetry.unref();
+pollers.renderTelemetry = setInterval(() => void pullRenderTelemetry(), 60_000);
+pollers.renderTelemetry.unref();
+pollers.posthogTelemetry = setInterval(() => void pullPostHogTelemetry(), 60_000);
+pollers.posthogTelemetry.unref();
 void generateDueAutomationSuggestions();
 pollers.automationSuggestions = setInterval(() => void generateDueAutomationSuggestions(), 10 * 60 * 1_000);
 pollers.automationSuggestions.unref();

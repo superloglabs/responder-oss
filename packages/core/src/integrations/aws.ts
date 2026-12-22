@@ -14,6 +14,19 @@ export const AWS_INVESTIGATION_ROLE_NAME = "ResponderInvestigationRole";
 export const AWS_MANAGED_MCP_ENDPOINT =
   "https://aws-mcp.us-east-1.api.aws/mcp";
 export const AWS_MCP_SIGNING_REGION = "us-east-1";
+// The AWS-managed read-only policy the stack attaches to the customer's role.
+export const AWS_INVESTIGATION_POLICY_ARN =
+  "arn:aws:iam::aws:policy/AIOpsAssistantPolicy";
+// Secret values the role may not read. The stack denies the same actions.
+export const AWS_INVESTIGATION_DENIED_ACTIONS = [
+  "kms:Decrypt",
+  "secretsmanager:BatchGetSecretValue",
+  "secretsmanager:GetSecretValue",
+  "ssm:GetParameter",
+  "ssm:GetParameters",
+  "ssm:GetParametersByPath",
+  "ssm:GetParameterHistory",
+] as const;
 const AWS_COMMERCIAL_REGION_PATTERN =
   /^(?:af|ap|ca|eu|il|me|mx|sa|us)-(?!gov-|iso)[a-z]+(?:-[a-z]+)?-\d$/;
 
@@ -90,22 +103,32 @@ function requireSnsTopicArn(topicArn: string): SnsTopic {
   return topic;
 }
 
+const roleArnSchema = z.string().regex(
+  /^arn:aws:iam::\d{12}:role\/[A-Za-z0-9+=,.@_/-]+$/,
+);
+
 export function awsParameterizedCloudFormationTemplate(input: {
   externalId: string;
+  logSubscriptionPrincipalArn?: string | null;
   principalArn: string;
   registrationTopicArn?: string;
 }): string {
   const externalId = z.string().min(32).max(256).parse(input.externalId);
-  const principalArn = z.string().regex(
-    /^arn:aws:iam::\d{12}:role\/[A-Za-z0-9+=,.@_/-]+$/,
-  ).parse(input.principalArn);
+  const principalArn = roleArnSchema.parse(input.principalArn);
   if (input.registrationTopicArn) requireSnsTopicArn(input.registrationTopicArn);
-  const template = input.registrationTopicArn
+  let template = input.registrationTopicArn
     ? cloudFormationTemplate.replace(
         "    Default: \"\"\n    Description: SNS topic that tells Responder which account ran this stack",
         `    Default: '${input.registrationTopicArn}'\n    Description: SNS topic that tells Responder which account ran this stack`,
       )
     : cloudFormationTemplate;
+  if (input.logSubscriptionPrincipalArn) {
+    const logSubscriptionPrincipalArn = roleArnSchema.parse(input.logSubscriptionPrincipalArn);
+    template = template.replace(
+      "    Default: \"\"\n    Description: Superlog's log subscription broker role ARN",
+      `    Default: '${logSubscriptionPrincipalArn}'\n    Description: Superlog's log subscription broker role ARN`,
+    );
+  }
   return template
     .replace(
       "    Description: Responder's AWS integration broker role ARN",
@@ -145,6 +168,7 @@ function isSupportedCloudFormationTemplateUrl(templateUrl: URL): boolean {
 
 export function awsCloudFormationQuickCreateUrl(input: {
   externalId: string;
+  logSubscriptionPrincipalArn?: string | null;
   principalArn: string;
   registrationTopicArn?: string;
   templateUrl: string;
@@ -161,6 +185,9 @@ export function awsCloudFormationQuickCreateUrl(input: {
     param_ResponderPrincipalArn: input.principalArn,
     param_ExternalId: input.externalId,
   });
+  if (input.logSubscriptionPrincipalArn) {
+    parameters.set("param_LogSubscriptionPrincipalArn", roleArnSchema.parse(input.logSubscriptionPrincipalArn));
+  }
   if (!input.registrationTopicArn) {
     return `https://console.aws.amazon.com/cloudformation/home#/stacks/create/review?${parameters}`;
   }
@@ -236,6 +263,31 @@ export interface AwsTemporaryCredentials {
   sessionToken: string;
 }
 
+/**
+ * Session policies for every session on a customer's role. AWS gives a
+ * session only what both the role and its session policies allow, so the
+ * session stays read-only even when the role was given more than the stack
+ * grants. The inline policy holds only denies: session policies add up, and
+ * an allow in it would widen what the managed policy allows.
+ */
+export function awsInvestigationSessionPolicies(): {
+  Policy: string;
+  PolicyArns: Array<{ arn: string }>;
+} {
+  return {
+    Policy: JSON.stringify({
+      Version: "2012-10-17",
+      Statement: [{
+        Sid: "DenySecretValueAccess",
+        Effect: "Deny",
+        Action: AWS_INVESTIGATION_DENIED_ACTIONS,
+        Resource: "*",
+      }],
+    }),
+    PolicyArns: [{ arn: AWS_INVESTIGATION_POLICY_ARN }],
+  };
+}
+
 export async function assumeAwsInvestigationRole(
   connection: AwsConnectionCredentials,
   options: {
@@ -264,6 +316,7 @@ export async function assumeAwsInvestigationRole(
       ExternalId: parsed.externalId,
       RoleArn: parsed.roleArn,
       RoleSessionName: `responder-investigation-${sessionSuffix}`,
+      ...awsInvestigationSessionPolicies(),
     }),
   );
   const customer = temporaryCredentials(customerResult.Credentials, "investigation");

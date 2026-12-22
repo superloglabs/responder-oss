@@ -29,6 +29,7 @@ import type {
   StructuredInvestigationReport,
 } from "../investigations/report.js";
 import type { SuggestionCodeChange } from "../suggestions/model.js";
+import type { TelemetryArchiveHourPlan, TelemetryArchiveStatus } from "../telemetry/archive/archive.js";
 import type { MemoryType } from "../memories/config.js";
 import type {
   AlertAggregation,
@@ -61,6 +62,7 @@ import type {
   AutomationTrigger,
 } from "../automations/config.js";
 import type { SuggestedAutomationTemplate } from "../automations/suggested-templates.js";
+import type { LogMaskingDetectorId, LogMaskingRule } from "../telemetry/log-masking.js";
 import type {
   SyntheticAssertion,
   SyntheticAssertionResult,
@@ -70,7 +72,7 @@ import type {
   SyntheticRunStatus,
   SyntheticTimings,
 } from "../synthetics/types.js";
-import { organization, user } from "./auth-schema.js";
+import { organization, session, user } from "./auth-schema.js";
 
 /**
  * Email-keyed handoff markers for accounts that originated in the legacy
@@ -96,6 +98,27 @@ export const legacyAccountRedirect = pgTable(
   (table) => [index("legacy_account_redirect_enabled_idx").on(table.redirectEnabled)],
 );
 
+/**
+ * Where a person's account was created: which page the sign-up started on and
+ * the campaign tags that page's address carried. Written once, when the
+ * account is created, so operators can tell ad, website, MCP, and invitation
+ * sign-ups apart. It holds no click ids or other identifiers.
+ */
+export const userSignupSources = pgTable("user_signup_sources", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  // mcp (an MCP client's sign-in page), invitation, web, freebuff (Freebuff
+  // instant setup), or unknown.
+  entry: text("entry").notNull(),
+  // The sign-up page's path, without its query string.
+  entryPath: text("entry_path"),
+  utmSource: text("utm_source"),
+  utmMedium: text("utm_medium"),
+  utmCampaign: text("utm_campaign"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const integrationProvider = pgEnum("integration_provider", [
   "aws",
   "gcp",
@@ -112,6 +135,7 @@ export const integrationProvider = pgEnum("integration_provider", [
   "clickstack",
   "upstash",
   "langfuse",
+  "braintrust",
   "supabase",
   "vercel",
   "custom_mcp",
@@ -121,6 +145,8 @@ export const integrationProvider = pgEnum("integration_provider", [
   "signoz",
   "honeycomb",
   "betterstack",
+  "jira",
+  "render",
 ]);
 
 export const integrationResourceKind = pgEnum("integration_resource_kind", [
@@ -217,6 +243,9 @@ export const automationModelBrokerGrants = pgTable(
     // Set when the broker refused a request because the organization's usage
     // allowance could not cover it, so the worker can say why the run failed.
     allowanceExhaustedAt: timestamp("allowance_exhausted_at", { withTimezone: true }),
+    // Set when a model request failed on Responder's side, such as a provider
+    // outage or the broker itself, so the worker can waive the failed turn.
+    providerFailedAt: timestamp("provider_failed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -378,6 +407,81 @@ export const integrationAccounts = pgTable(
     index("integration_accounts_provider_external_idx").on(
       table.provider,
       table.externalAccountId,
+    ),
+  ],
+);
+
+// One CloudWatch Logs account-level subscription that Superlog keeps in a
+// customer's AWS account, per region (ADR 0015). The policy named
+// superlog-<region> sends that region's matching log lines to Superlog's log
+// destination there. An AWS account streams to one workspace.
+export const awsLogSubscriptions = pgTable(
+  "aws_log_subscriptions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    integrationAccountId: uuid("integration_account_id")
+      .notNull()
+      .references(() => integrationAccounts.id, { onDelete: "cascade" }),
+    awsAccountId: text("aws_account_id").notNull(),
+    region: text("region").notNull(),
+    filterPattern: text("filter_pattern").notNull(),
+    // pending: not applied yet; active: the policy is in place; failed: the
+    // last attempt failed; removing: the policy is being deleted.
+    status: text("status").$type<"active" | "failed" | "pending" | "removing">().notNull().default("pending"),
+    lastError: text("last_error"),
+    // When AWS last confirmed the policy, set on every successful apply.
+    // Logs are routed only once it is set.
+    appliedAt: timestamp("applied_at", { withTimezone: true }),
+    // An API process working on the row holds it until then, so several
+    // processes do not apply or remove the same subscription at once.
+    claimedUntil: timestamp("claimed_until", { withTimezone: true }),
+    // Which claim holds the row, so a late release cannot free a newer one.
+    claimToken: uuid("claim_token"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check("aws_log_subscriptions_status_check", sql`${table.status} IN ('pending', 'active', 'failed', 'removing')`),
+    uniqueIndex("aws_log_subscriptions_account_region_idx").on(table.awsAccountId, table.region),
+    index("aws_log_subscriptions_integration_account_idx").on(table.integrationAccountId),
+    index("aws_log_subscriptions_status_idx").on(table.status).where(sql`${table.status} <> 'active'`),
+    index("aws_log_subscriptions_claim_token_idx").on(table.claimToken).where(sql`${table.claimToken} is not null`),
+  ],
+);
+
+// The Slack Connect channel shared between a workspace's Slack and the
+// operator's Slack, made once per workspace when it first connects Slack.
+export const slackConnectChannels = pgTable(
+  "slack_connect_channels",
+  {
+    organizationId: uuid("organization_id")
+      .primaryKey()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    // The channel in the operator's Slack, set once it is created.
+    channelId: text("channel_id"),
+    channelName: text("channel_name"),
+    // The channel's ID in the workspace's Slack, returned when its Slack app
+    // accepts the invitation.
+    workspaceChannelId: text("workspace_channel_id"),
+    // pending: the channel is being created or shared; accepted: the
+    // workspace's Slack app joined it, and the member who connected Slack is
+    // still to be added; joined: that member was added; invited: the member
+    // was sent an email invitation; failed: neither way worked.
+    status: text("status")
+      .$type<"accepted" | "failed" | "invited" | "joined" | "pending">()
+      .notNull()
+      .default("pending"),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check(
+      "slack_connect_channels_status_check",
+      sql`${table.status} IN ('pending', 'accepted', 'joined', 'invited', 'failed')`,
     ),
   ],
 );
@@ -620,6 +724,7 @@ export const sandboxImageSettings = pgTable(
     setupScript: text("setup_script").notNull().default(""),
     startCommand: text("start_command").notNull().default(""),
     vcpus: integer("vcpus").notNull().default(2),
+    installDependencies: boolean("install_dependencies").notNull().default(false),
     // When the packages or setup script last changed, or a rebuild was asked
     // for, so settings can show a build as queued until the worker starts it.
     imageRequestedAt: timestamp("image_requested_at", { withTimezone: true }),
@@ -795,11 +900,28 @@ export const workspaceMemories = pgTable(
 
 export const organizationCapabilityValues = [
   "signal",
+  "shield",
   "automations",
   "simplified_navigation",
   "telemetry",
   "dashboards",
   "alerts",
+  // Lets a workspace invite teammates whatever its plan, for a deal agreed
+  // by hand.
+  "unlimited_seats",
+  // Makes the workspace's logs at WARN level error issues too, for a team
+  // that logs real failures as warnings.
+  "warning_issues",
+  // Connects Slack with write scopes only: Superlog posts to the workspace's
+  // Slack but cannot read its messages, so tag mode is off.
+  "slack_post_only",
+  // Bills the workspace's telemetry per GB received, after a trial that
+  // needs a card. Workspaces created through an MCP client's sign-in get
+  // it; ingest is refused until the trial has started.
+  "telemetry_payg",
+  // The workspace is new: it chooses Signal or Telemetry and sets it up. The
+  // application opens on that until setup is finished.
+  "onboarding",
 ] as const;
 
 export type OrganizationCapability = (typeof organizationCapabilityValues)[number];
@@ -840,6 +962,32 @@ export const telemetryNotificationPauses = pgTable("telemetry_notification_pause
     .notNull()
     .defaultNow(),
 });
+
+// Projects of the old Superlog product whose MCP requests the old server may
+// forward to a workspace in this cell, and the workspace each one moved to.
+// A forwarded request for a project without a row is refused. Operators add
+// a row when they cut a project over; there is no app setting for it.
+export const legacyMcpForwards = pgTable("legacy_mcp_forwards", {
+  legacyProjectId: uuid("legacy_project_id").primaryKey(),
+  organizationId: uuid("organization_id")
+    .notNull()
+    .unique()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+// The IDs of forwarded MCP assertions already accepted, kept until each
+// expires, so a captured assertion cannot be used a second time.
+export const legacyMcpForwardAssertions = pgTable(
+  "legacy_mcp_forward_assertions",
+  {
+    jti: text("jti").primaryKey(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [index("legacy_mcp_forward_assertions_expires_at_idx").on(table.expiresAt)],
+);
 
 // A workspace that pays a price per run instead of a usage plan. Until it
 // moves to a paid plan, its automations run only on this model and harness,
@@ -889,12 +1037,220 @@ export const telemetryIngestKeys = pgTable(
   ],
 );
 
+// A coding agent's request for an ingest key, approved in the browser. The
+// agent creates the session and polls it with its poll token; the person
+// signs in at the session's link, checks that the code matches the one the
+// agent shows, and approves it for a workspace. The first poll after that
+// creates the key and returns it once. Only digests of the poll token are
+// stored, and never the key itself.
+export const agentSetupSessions = pgTable(
+  "agent_setup_sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    pollTokenHash: text("poll_token_hash").notNull(),
+    userCode: text("user_code").notNull(),
+    status: text("status")
+      .$type<"approved" | "delivered" | "denied" | "expired" | "pending">()
+      .notNull()
+      .default("pending"),
+    clientName: text("client_name"),
+    organizationId: uuid("organization_id").references(() => organization.id, { onDelete: "cascade" }),
+    approvedBy: uuid("approved_by").references(() => user.id, { onDelete: "set null" }),
+    // The approver's sign-in, kept until delivery so the workspace API key
+    // is created only while it still exists. Signing out or a password reset
+    // deletes the session and clears this.
+    approvedSessionId: uuid("approved_session_id").references(() => session.id, { onDelete: "set null" }),
+    ingestKeyId: uuid("ingest_key_id").references(() => telemetryIngestKeys.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("agent_setup_sessions_pending_idx").on(table.expiresAt).where(sql`${table.status} = 'pending'`),
+    check(
+      "agent_setup_sessions_status_check",
+      sql`${table.status} IN ('pending', 'approved', 'delivered', 'denied', 'expired')`,
+    ),
+  ],
+);
+
+// Freebuff instant setup: Freebuff vouches for a developer's verified email
+// and Superlog answers with a workspace API key for their coding run. Each
+// Freebuff developer (`subject`, the assertion's `sub`, stable per
+// advertiser) gets one workspace, which later setups reuse.
+export const freebuffInstantSetups = pgTable("freebuff_instant_setups", {
+  subject: text("subject").primaryKey(),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => user.id, { onDelete: "cascade" }),
+  organizationId: uuid("organization_id")
+    .notNull()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// Ids of Freebuff assertions already used, kept until the assertion expires,
+// so a replayed assertion is refused.
+export const freebuffAssertionIds = pgTable(
+  "freebuff_assertion_ids",
+  {
+    jti: text("jti").primaryKey(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [index("freebuff_assertion_ids_expires_at_idx").on(table.expiresAt)],
+);
+
+// A workspace billed per GB whose telemetry ingest accepts before a card is
+// added, until `ends_at`. After that, the trial that needs a card applies.
+export const telemetryCardlessTrials = pgTable("telemetry_cardless_trials", {
+  organizationId: uuid("organization_id")
+    .primaryKey()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// Telemetry a workspace billed per GB sent, by hour and signal: the
+// uncompressed OTLP bytes Superlog accepted. Ingest adds to `bytes`; the
+// worker reports what is past `reported_bytes` to billing. While a report is
+// in flight, `reporting_bytes` holds the total it reports, so a report cut
+// off midway is resent with the same idempotency key. Rows are kept after
+// they are reported, as the record of what each workspace was billed for and
+// to reconcile rows left unreported after the retry window; that is at most
+// three rows per workspace an hour.
+export const telemetryUsage = pgTable(
+  "telemetry_usage",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    signal: text("signal").$type<"logs" | "metrics" | "traces">().notNull(),
+    hour: timestamp("hour", { withTimezone: true }).notNull(),
+    bytes: bigint("bytes", { mode: "number" }).notNull().default(0),
+    reportedBytes: bigint("reported_bytes", { mode: "number" }).notNull().default(0),
+    reportingBytes: bigint("reporting_bytes", { mode: "number" }),
+    reportingStartedAt: timestamp("reporting_started_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("telemetry_usage_organization_signal_hour_idx").on(table.organizationId, table.signal, table.hour),
+    index("telemetry_usage_unreported_idx").on(table.updatedAt).where(sql`${table.bytes} > ${table.reportedBytes}`),
+  ],
+);
+
+// A workspace's settings for its Home and Usage and billing pages: a monthly
+// spend limit for telemetry billed per GB, the limit notices already sent
+// for a month, and whether the Home setup card was dismissed. Telemetry keeps
+// arriving past the limit; owners and admins get an email at 80% and 100%.
+export const telemetryWorkspaceSettings = pgTable(
+  "telemetry_workspace_settings",
+  {
+    organizationId: uuid("organization_id")
+      .primaryKey()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    // Whole cents. Null when there is no limit.
+    spendLimitCents: integer("spend_limit_cents"),
+    // The month, as YYYY-MM in UTC, the notices below were sent for.
+    spendNoticeMonth: text("spend_notice_month"),
+    // The thresholds, in percent, already noticed in that month.
+    spendNoticeThresholds: integer("spend_notice_thresholds").array().notNull().default(sql`'{}'::integer[]`),
+    setupDismissedAt: timestamp("setup_dismissed_at", { withTimezone: true }),
+    updatedBy: uuid("updated_by").references(() => user.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("telemetry_workspace_settings_spend_limit_idx").on(table.organizationId).where(sql`${table.spendLimitCents} IS NOT NULL`),
+    check("telemetry_workspace_settings_spend_limit_check", sql`${table.spendLimitCents} IS NULL OR ${table.spendLimitCents} > 0`),
+  ],
+);
+
+// A workspace's log masking: the built-in detectors it turned on and its own
+// rules. Ingest replaces what they match in log bodies and attributes before
+// the logs are stored. See telemetry/log-masking.ts.
+export const telemetryLogMasking = pgTable("telemetry_log_masking", {
+  organizationId: uuid("organization_id")
+    .primaryKey()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  detectors: text("detectors").array().$type<LogMaskingDetectorId[]>().notNull().default(sql`'{}'::text[]`),
+  rules: jsonb("rules").$type<LogMaskingRule[]>().notNull().default(sql`'[]'::jsonb`),
+  updatedBy: uuid("updated_by").references(() => user.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// A workspace's telemetry archive: every finished hour of its telemetry,
+// written as Parquet files to an S3 bucket in the customer's AWS account
+// through a role the customer's CloudFormation stack creates.
+export const telemetryArchives = pgTable(
+  "telemetry_archives",
+  {
+    organizationId: uuid("organization_id")
+      .primaryKey()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    // awaiting_stack: saved, waiting for the customer's stack and account ID.
+    // checking: the worker is about to test access. active: exporting.
+    // failed: access was refused; exports wait for another check.
+    status: text("status").$type<TelemetryArchiveStatus>().notNull().default("awaiting_stack"),
+    region: text("region").notNull(),
+    bucket: text("bucket").notNull(),
+    // Empty, or ending in a slash without a leading one.
+    prefix: text("prefix").notNull().default(""),
+    createBucket: boolean("create_bucket").notNull().default(false),
+    roleName: text("role_name").notNull(),
+    // Null until someone enters the account that deployed the stack.
+    accountId: text("account_id"),
+    // The role's external ID, encrypted.
+    encryptedExternalId: text("encrypted_external_id").notNull(),
+    // Exclusive end of the last exported hour. Exports start at the hour the
+    // archive was first checked.
+    exportedThrough: timestamp("exported_through", { withTimezone: true }),
+    // The hour being exported: its files, decided before the first upload.
+    hourPlan: jsonb("hour_plan").$type<TelemetryArchiveHourPlan>(),
+    lastExportedAt: timestamp("last_exported_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    lastErrorAt: timestamp("last_error_at", { withTimezone: true }),
+    // Hours skipped because they were no longer stored. Kept until the next
+    // gap, so a later export does not hide it.
+    lastGap: text("last_gap"),
+    lastGapAt: timestamp("last_gap_at", { withTimezone: true }),
+    // Retryable failures in a row. Each one waits longer before the next try.
+    failureCount: integer("failure_count").notNull().default(0),
+    // Held by the worker exporting or checking the archive. After a retryable
+    // failure, the time the next try may start.
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    // Set by each claim. Worker writes match it, so a worker whose lease ran
+    // out cannot change the archive after another worker claims it.
+    leaseToken: uuid("lease_token"),
+    createdBy: uuid("created_by").references(() => user.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedBy: uuid("updated_by").references(() => user.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // Two workspaces writing the same keys would overwrite each other.
+    uniqueIndex("telemetry_archives_bucket_prefix_idx").on(table.bucket, table.prefix),
+    index("telemetry_archives_due_idx").on(table.status, table.exportedThrough),
+    check(
+      "telemetry_archives_status_check",
+      sql`${table.status} IN ('awaiting_stack', 'checking', 'active', 'failed')`,
+    ),
+    check(
+      "telemetry_archives_prefix_check",
+      sql`${table.prefix} = '' OR (right(${table.prefix}, 1) = '/' AND left(${table.prefix}, 1) <> '/')`,
+    ),
+  ],
+);
+
 // A cloud provider that sends telemetry to the workspace:
 // Vercel drains, an AWS CloudFormation stack that streams through Firehose,
-// or a Google Cloud project that the worker reads. The external ID is the
-// Vercel installation, the AWS stack's resource prefix, or the Google Cloud
-// project ID. State holds what the provider needs, such as drain IDs or read
-// cursors.
+// or a Google Cloud project, Railway environment, PostHog project, or Render
+// service or workspace that the worker reads. The external ID is the Vercel
+// installation, the AWS stack's resource prefix, the Google Cloud project
+// ID, the Railway environment ID, the PostHog project ID, or the Render
+// service or workspace ID. State holds what the provider needs, such as
+// drain IDs or read cursors.
 export const telemetrySources = pgTable(
   "telemetry_sources",
   {
@@ -902,7 +1258,7 @@ export const telemetrySources = pgTable(
     organizationId: uuid("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
-    provider: text("provider").$type<"aws" | "gcp" | "vercel">().notNull(),
+    provider: text("provider").$type<"aws" | "gcp" | "posthog" | "railway" | "render" | "vercel">().notNull(),
     externalId: text("external_id").notNull(),
     displayName: text("display_name").notNull(),
     integrationAccountId: uuid("integration_account_id").references(() => integrationAccounts.id, {
@@ -1004,6 +1360,14 @@ export const aiModelPriceOverrides = pgTable(
 );
 
 // A threshold rule on the workspace's telemetry.
+export type LogWatchFilters = {
+  attributes?: { key: string; value: string }[];
+  resourceAttributes?: { key: string; op?: "eq" | "neq" | "not_contains"; value: string }[];
+  search?: string;
+  service?: string;
+  severity?: string;
+};
+
 export const telemetryAlerts = pgTable(
   "telemetry_alerts",
   {
@@ -1046,6 +1410,37 @@ export const telemetryAlerts = pgTable(
   (table) => [
     index("telemetry_alerts_organization_idx").on(table.organizationId),
     index("telemetry_alerts_due_idx").on(table.lastEvaluatedAt).where(sql`${table.enabled}`),
+  ],
+);
+
+// A live tail an agent started over MCP: the worker reads the workspace's new
+// logs that match the filters and wakes the agent's conversation through
+// Wakeshift. Logs up to checkedThrough have been read. A worker claims a due
+// watch by moving nextCheckAt past the length of a check.
+export const logWatches = pgTable(
+  "log_watches",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    createdBy: uuid("created_by").references(() => user.id, { onDelete: "set null" }),
+    filters: jsonb("filters").$type<LogWatchFilters>().notNull(),
+    checkedThrough: timestamp("checked_through", { withTimezone: true }).notNull(),
+    nextCheckAt: timestamp("next_check_at", { withTimezone: true }).notNull(),
+    // When the worker last asked Wakeshift whether a conversation still
+    // listens.
+    subscribersCheckedAt: timestamp("subscribers_checked_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    endReason: text("end_reason").$type<"expired" | "unsubscribed">(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("log_watches_due_idx").on(table.nextCheckAt).where(sql`${table.endedAt} is null`),
+    index("log_watches_organization_idx").on(table.organizationId).where(sql`${table.endedAt} is null`),
+    index("log_watches_expiry_idx").on(table.expiresAt).where(sql`${table.endedAt} is null`),
+    index("log_watches_ended_idx").on(table.endedAt).where(sql`${table.endedAt} is not null`),
   ],
 );
 
@@ -1462,6 +1857,12 @@ export const automationVersions = pgTable(
       .$type<"full">()
       .notNull()
       .default("full"),
+    // Whether the agent may change dependency manifests and lockfiles in the
+    // pull requests it publishes. CI configuration and agent instructions
+    // are never published.
+    allowDependencyChanges: boolean("allow_dependency_changes")
+      .notNull()
+      .default(false),
     maxRuntimeSeconds: integer("max_runtime_seconds").notNull(),
     maxModelRequests: integer("max_model_requests").notNull(),
     maxOutputTokensPerRequest: integer("max_output_tokens_per_request")
@@ -1914,6 +2315,8 @@ export const sandboxUsageWorkloadValues = [
   "investigation",
   "pull_request_review",
   "remediation",
+  // A build of the workspace's sandbox image, which runs its setup script.
+  "sandbox_image",
 ] as const;
 
 export type SandboxUsageWorkload = (typeof sandboxUsageWorkloadValues)[number];
@@ -1971,7 +2374,7 @@ export const sandboxUsage = pgTable(
       .where(sql`${table.waivedAt} is not null and ${table.creditedAt} is null`),
     check(
       "sandbox_usage_workload_check",
-      sql`${table.workload} in ('automation', 'investigation', 'pull_request_review', 'remediation')`,
+      sql`${table.workload} in ('automation', 'investigation', 'pull_request_review', 'remediation', 'sandbox_image')`,
     ),
     check(
       "sandbox_usage_billed_balance_check",
@@ -2067,6 +2470,7 @@ export type AutomationActionKind =
   | "open_github_pull_request"
   | "remove_slack_reaction"
   | "reply_github_pull_request_comment"
+  | "review_github_pull_request"
   | "send_slack_message"
   | "update_github_pull_request";
 
@@ -2833,6 +3237,12 @@ export const billingNotificationDeliveries = pgTable(
 // Workspace API keys for the management API and MCP server. A key acts as the
 // member who created it and stops working when they leave the workspace. Only
 // the SHA-256 digest of the key is stored.
+// Narrow permissions an API key can be limited to. A key with scopes can
+// only reach the routes those scopes name; a key without scopes has full
+// access to its workspace.
+export const apiKeyScopes = ["source_maps:write"] as const;
+export type ApiKeyScope = (typeof apiKeyScopes)[number];
+
 export const apiKeys = pgTable(
   "api_keys",
   {
@@ -2849,6 +3259,11 @@ export const apiKeys = pgTable(
     tokenHash: text("token_hash").notNull(),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    // After this time the key no longer authenticates. Null never expires.
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    // What the key may do (see apiKeyScopes). Null is full access, as every
+    // key had before scopes existed.
+    scopes: text("scopes").array().$type<ApiKeyScope[]>(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2882,6 +3297,21 @@ export const smsConsents = pgTable(
   (table) => [index("sms_consents_phone_idx").on(table.phoneE164)],
 );
 
+// Coding agents whose buttons workspace notifications show. A workspace
+// without a row shows the default.
+export const handoffSettings = pgTable("handoff_settings", {
+  organizationId: uuid("organization_id").primaryKey().references(() => organization.id, { onDelete: "cascade" }),
+  targets: text("targets").array().$type<import("../ide-handoff.js").HandoffTarget[]>().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+// Whether a pull request from a run that an outside event started, such as an
+// alert, a webhook request, or a channel message, waits for a workspace member
+// to approve it. A workspace without a row does not wait.
+export const pullRequestApprovalSettings = pgTable("pull_request_approval_settings", {
+  organizationId: uuid("organization_id").primaryKey().references(() => organization.id, { onDelete: "cascade" }),
+  requireApproval: boolean("require_approval").notNull().default(false),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
 // Notification preferences are opt-in. Deliveries are inserted with the error
 // transition so advancing the ingestion cursor cannot lose an alert.
 export const errorNotificationSettings = pgTable("error_notification_settings", {
@@ -2908,6 +3338,45 @@ export const errorNotificationDeliveries = pgTable("error_notification_deliverie
   unique("error_notification_event_target_key").on(table.issueId, table.eventKey, table.targetKey),
   index("error_notification_pending_idx").on(table.status, table.nextAttemptAt),
   index("error_notification_issue_idx").on(table.issueId),
+]);
+// Whether the workspace emails its members when an alert or synthetic check
+// fires and recovers, and when an error issue is new or comes back. Off
+// unless the workspace was made with it on or an administrator turned it on.
+export const emailNotificationSettings = pgTable("email_notification_settings", {
+  organizationId: uuid("organization_id").primaryKey().references(() => organization.id, { onDelete: "cascade" }),
+  alerts: boolean("alerts").notNull().default(false),
+  errorIssues: boolean("error_issues").notNull().default(false),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+// Members who stopped a workspace's notification emails for themselves.
+export const emailNotificationOptOuts = pgTable("email_notification_opt_outs", {
+  organizationId: uuid("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [primaryKey({ columns: [table.organizationId, table.userId] })]);
+// One notification email to the workspace's members, queued with the event
+// it reports. A recovery shares its opening email's thread key and is sent
+// only after that email was.
+export const notificationEmails = pgTable("notification_emails", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  organizationId: uuid("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+  category: text("category").$type<import("../notification-emails.js").NotificationEmailCategory>().notNull(),
+  eventKey: text("event_key").notNull(),
+  threadKey: text("thread_key").notNull(),
+  // An alert firing, a check failing, or an error issue; not a recovery.
+  opensThread: boolean("opens_thread").notNull(),
+  content: jsonb("content").$type<import("../notification-emails.js").NotificationEmailContent>().notNull(),
+  status: text("status").$type<"pending" | "sending" | "sent" | "failed" | "cancelled" | "skipped">().default("pending").notNull(),
+  attempts: integer("attempts").default(0).notNull(),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  sentAt: timestamp("sent_at", { withTimezone: true }),
+  recipients: integer("recipients"),
+}, (table) => [
+  unique("notification_emails_event_key").on(table.organizationId, table.eventKey),
+  index("notification_emails_pending_idx").on(table.status, table.nextAttemptAt),
+  index("notification_emails_thread_idx").on(table.organizationId, table.threadKey),
+  index("notification_emails_sent_idx").on(table.organizationId, table.sentAt),
 ]);
 // An issue's activity to post in the thread of a notification already sent,
 // queued with the activity. Posting it also updates the notification to the

@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthGate } from "./auth-gate";
+import { AuthGate, CurrentPasswordInput } from "./auth-gate";
 
 const session = vi.hoisted(() => ({ data: null as unknown }));
 
@@ -21,44 +21,39 @@ describe("signed-out authentication", () => {
   beforeEach(() => vi.stubGlobal("sessionStorage", { getItem: () => null }));
   afterEach(() => vi.unstubAllGlobals());
 
-  it("keeps the password masked and gives its visibility control an accessible name", () => {
+  it("starts with the email alone, for sign-in and sign-up alike", () => {
     const html = renderSignIn();
+    expect(html).toContain("Welcome to Superlog");
+    expect(html).toContain("Sign in or create an account with your email.");
+    expect(html).toContain('autoComplete="email"');
+    expect(html).toContain("Continue</button>");
+    expect(html).not.toContain('type="password"');
+    expect(html).toContain("Continue with Google");
+    expect(html).toContain("Continue with GitHub");
+  });
+
+  it("keeps the password masked and gives its visibility control an accessible name", () => {
+    const html = renderToStaticMarkup(createElement(CurrentPasswordInput));
     expect(html).toContain('type="password"');
     expect(html).toContain('autoComplete="current-password"');
-    expect(html).toMatch(/<button[^>]*type="button"[^>]*aria-label="Show password"[^>]*aria-pressed="false"/);
-    expect(html).toContain('type="submit"');
-    expect(html).toContain("Sign in to manage your agents and investigations.");
-    expect(html).toContain('<label for="auth-password">Enter your password</label>');
     expect(html).toContain('id="auth-password"');
-    for (const label of html.matchAll(/<label\b[^>]*>[\s\S]*?<\/label>/g)) {
-      expect(label[0]).not.toContain("<button");
+    expect(html).toMatch(/<button[^>]*type="button"[^>]*aria-label="Show password"[^>]*aria-pressed="false"/);
+  });
+
+  it("fills in the email handed over from another region", () => {
+    expect(renderSignIn("/app?email=ada%40example.com")).toContain('value="ada@example.com"');
+  });
+
+  it("explains automation templates on the same first step", () => {
+    for (const path of ["/automations/new?template=triage-sentry-issues", "/automations/new?shared=aB3_-xYz09aB3_-x"]) {
+      expect(renderSignIn(path)).toContain("set up this automation in your own workspace");
     }
   });
 
-  it("starts on account creation for sign-up links and automation templates", () => {
-    for (const path of [
-      "/app?signup=1",
-      "/automations/new?signup=1",
-      "/automations/new?template=triage-sentry-issues",
-      "/automations/new?shared=aB3_-xYz09aB3_-x",
-    ]) {
-      const html = renderSignIn(path);
-      expect(html).toContain("Create account");
-      expect(html).toContain('autoComplete="new-password"');
-    }
-  });
-
-  it("starts on sign-in for a plain visit", () => {
-    for (const path of ["/app", "/automations/new", "/agents/new?template=triage-sentry-issues"]) {
-      expect(renderSignIn(path)).toContain("Welcome back");
-    }
-  });
-
-  it("preserves invitation guidance while exposing sign-up and policy links", () => {
+  it("preserves invitation guidance while exposing policy links", () => {
     const html = renderSignIn("/invite/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
     expect(html).toContain("Workspace invitation");
     expect(html).toContain("invited email");
-    expect(html).toContain("Get started");
     expect(html).toContain('href="/tos"');
     expect(html).toContain('href="/privacy"');
     expect(html).toContain("Continue with Google");

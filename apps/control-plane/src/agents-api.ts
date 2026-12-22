@@ -91,6 +91,7 @@ export interface AgentOptions {
       | "clickstack"
       | "upstash"
       | "langfuse"
+      | "braintrust"
       | "supabase"
       | "vercel"
       | "custom_mcp"
@@ -177,6 +178,8 @@ export interface IntegrationAccount {
     serviceAccountEmail?: string;
     roles?: string[];
     accessLevel?: string;
+    // A Vercel installation on a team or a personal account.
+    scope?: string;
   };
 }
 
@@ -250,6 +253,7 @@ export interface IssueEvidence {
     | "clickstack"
     | "upstash"
     | "langfuse"
+    | "braintrust"
     | "supabase"
     | "github"
     | "slack"
@@ -738,6 +742,27 @@ export async function fetchIntegrations(): Promise<IntegrationSummary[]> {
   // These editors can only offer providers with supported context metadata.
   return response.integrations.filter((integration) =>
     Object.hasOwn(contextProviderMetadata, integration.id),
+  );
+}
+
+// Signal also files findings in Jira and reads Render logs, which
+// automations do not use.
+const signalOnlyProviders: readonly string[] = ["jira", "render"];
+
+export type SignalIntegrationSummary = Omit<IntegrationSummary, "id"> & {
+  id: IntegrationSummary["id"] | "jira" | "render";
+  // Jira only: Atlassian sign-in, when its OAuth app is configured.
+  oauthConnectUrl?: string | null;
+};
+
+// The integrations Signal's pages offer: the ones above, Jira, and Render.
+export async function fetchSignalIntegrations(): Promise<SignalIntegrationSummary[]> {
+  const response = await apiJson<{ integrations: SignalIntegrationSummary[] }>(
+    "/api/integrations",
+  );
+  return response.integrations.filter((integration) =>
+    Object.hasOwn(contextProviderMetadata, integration.id) ||
+    signalOnlyProviders.includes(integration.id),
   );
 }
 

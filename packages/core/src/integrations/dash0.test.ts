@@ -1,4 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+// The endpoint check resolves the host; tests answer with a public address
+// instead of depending on Dash0's DNS.
+const mocks = vi.hoisted(() => ({
+  lookup: vi.fn(async () => [{ address: "52.210.74.125", family: 4 }]),
+}));
+vi.mock("node:dns/promises", () => ({ lookup: mocks.lookup }));
+
 import {
   createDash0WebhookSecret,
   normalizeDash0McpUrl,

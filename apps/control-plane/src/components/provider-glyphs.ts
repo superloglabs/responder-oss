@@ -11,13 +11,16 @@ export const providerGlyphs = {
   discord: { label: "Discord", logo: "discord" },
   posthog: { label: "PostHog", logo: "posthog" },
   railway: { label: "Railway", logo: "railway" },
+  render: { label: "Render", logo: "render" },
   github: { label: "GitHub", logo: "github" },
   gcp: { label: "Google Cloud", logo: "google" },
   google: { label: "Google", logo: "google" },
   grafana: { label: "Grafana", logo: "grafana" },
   linear: { label: "Linear", logo: "linear" },
   langfuse: { label: "Langfuse", logo: "langfuse" },
+  braintrust: { label: "Braintrust", logo: "braintrust" },
   honeycomb: { label: "Honeycomb", logo: "honeycomb" },
+  jira: { label: "Jira", text: "J" },
   sentry: { label: "Sentry", logo: "sentry" },
   signoz: { label: "SigNoz", logo: "signoz" },
   scan: { label: "Scan", text: "S" },
@@ -50,7 +53,7 @@ export const contextCategoryDescriptions: Record<ContextCategory, string> = {
 };
 
 export const contextProviderMetadata: Record<
-  Exclude<ProviderGlyphId, "betterstack" | "devrev" | "discord" | "google" | "honeycomb" | "scan" | "signoz">,
+  Exclude<ProviderGlyphId, "betterstack" | "devrev" | "discord" | "google" | "honeycomb" | "jira" | "render" | "scan" | "signoz">,
   { category: ContextCategory; searchTerms: string }
 > = {
   sentry: { category: "Observability", searchTerms: "errors exceptions monitoring" },
@@ -61,6 +64,7 @@ export const contextProviderMetadata: Record<
   axiom: { category: "Observability", searchTerms: "logs traces metrics monitors" },
   clickstack: { category: "Observability", searchTerms: "hyperdx logs traces" },
   langfuse: { category: "Observability", searchTerms: "llm traces prompts projects" },
+  braintrust: { category: "Observability", searchTerms: "llm traces evals logs experiments" },
   github: { category: "Code & deployment", searchTerms: "repositories code pull requests" },
   vercel: { category: "Code & deployment", searchTerms: "deployments projects hosting" },
   railway: { category: "Code & deployment", searchTerms: "deployments services logs metrics hosting redeploy" },
