@@ -46,15 +46,15 @@ function planChoices(plans: SignalPlan[]) {
 }
 
 // The step's heading and what it says, from where the workspace is.
-function planStepIntro(billing: SignalBilling | null, choosingPlan: boolean) {
-  if (billing && canStartFreeFindings(billing) && !choosingPlan) {
+function planStepIntro(billing: SignalBilling, choosingPlan: boolean) {
+  if (canStartFreeFindings(billing) && !choosingPlan) {
     const { count } = freeFindingsUsed(billing);
     return {
       heading: `Start with ${count} free findings`,
       description: `Add a card to turn Signal on. Your first ${count} findings are free. We charge the card only when you choose a plan.`,
     };
   }
-  if (billing && onFreeFindings(billing)) {
+  if (onFreeFindings(billing)) {
     const { count, used } = freeFindingsUsed(billing);
     return used < count
       ? { heading: "Your free findings", description: `${used} of ${count} free findings used. Choose a plan any time to keep getting full findings after them.` }
@@ -108,12 +108,13 @@ export function SignalPlanStep({ settings, destinationChosen, saving, onBack, on
   const current = billing?.plan ?? null;
   const ready = billing ? canTurnOnSignal(billing) : false;
   const offerFree = billing ? canStartFreeFindings(billing) && !choosingPlan : false;
-  const intro = planStepIntro(billing, choosingPlan);
+  // Free findings or plans: not known until billing loads.
+  const intro = billing ? planStepIntro(billing, choosingPlan) : null;
 
   if (turningOn && !failed) return <p className="signalLoading" role="status">Turning Signal on…</p>;
 
   return <>
-    <div className="signalIntro"><h2>{intro.heading}</h2><p>{intro.description}</p></div>
+    {intro && <div className="signalIntro"><h2>{intro.heading}</h2><p>{intro.description}</p></div>}
     {status}
     {billing && offerFree && <FreeFindingsSteps billing={billing} />}
     {billing?.enabled && !offerFree && <PlanCards billing={billing} disabled={busy !== null || saving || (!current && !destinationChosen)} choose={(plan) => void choose(plan)} />}

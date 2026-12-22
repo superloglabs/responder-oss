@@ -301,6 +301,22 @@ test("sets up Signal with the workspace's real connections and turns it on after
   expect(signal.writes[3]!.body).toEqual({ planId: "signal_max" });
 });
 
+test("names no plan step until it knows what the workspace is offered", async ({ page }) => {
+  const signal = await workspace(page, { signal: fakeSignal(30, { setUp: false }) });
+  let answer!: () => void;
+  const loaded = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route("**/api/signal/billing", async (route) => {
+    await loaded;
+    await route.fulfill({ json: { ...signal.billing, freeFindings: { count: 3, granted: false } } });
+  });
+  await page.goto("/signal/setup/plan");
+  await expect(page.getByText("Loading plans…")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Choose your plan" })).toHaveCount(0);
+  answer();
+  await expect(page.getByRole("heading", { name: "Start with 3 free findings" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Choose your plan" })).toHaveCount(0);
+});
+
 test("scrolls a long list of Slack channels", async ({ page }) => {
   const signal = fakeSignal(30, { setUp: false });
   await workspace(page, { signal });
