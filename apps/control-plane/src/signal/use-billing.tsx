@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   fetchSignalBilling,
-  openSignalBillingPortal,
   startSignalCheckout,
   startSignalFreeFindings,
   type SignalBilling,
@@ -10,22 +9,20 @@ import {
   type SignalPlan,
 } from "./model";
 
-// Checkout can return before the plan is recorded, and the card page before
-// the card is. The page checks again this many times, a second apart.
+// Checkout can return before the plan is recorded. The page checks again
+// this many times, a second apart.
 const confirmAttempts = 10;
 
 export function failureMessage(failure: unknown, fallback: string) {
   return failure instanceof Error ? failure.message : fallback;
 }
 
-// Loads the plan, waits for one after checkout, and starts checkout, the
-// free findings, or the billing portal. `onChosen` runs once a plan is
-// chosen or the free findings are granted, also after checkout or the card
-// page comes back. Checkout returns to `returnTo`, or to setup.
-export function useSignalBilling(onChosen: () => void, returnTo?: SignalCheckoutReturn) {
+// Loads the plan, waits for one after checkout, and starts checkout or the
+// free findings. `onChosen` runs once a plan is chosen, also after checkout
+// comes back to `returnTo`.
+export function useSignalBilling(onChosen: () => void, returnTo: SignalCheckoutReturn) {
   const [searchParams, setSearchParams] = useSearchParams();
   const returning = searchParams.get("checkout") === "success";
-  const addingCard = searchParams.get("card") === "added";
   const [billing, setBilling] = useState<SignalBilling | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -36,22 +33,8 @@ export function useSignalBilling(onChosen: () => void, returnTo?: SignalCheckout
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let tries = 0;
-    let claimed = false;
     async function load() {
       try {
-        // Back from adding a card: claim the free findings, once Stripe has
-        // told billing about the card.
-        if (addingCard && !claimed) {
-          const { granted } = await startSignalFreeFindings();
-          if (!current) return;
-          if (!granted && tries < confirmAttempts) {
-            tries += 1;
-            timer = setTimeout(() => void load(), 1000);
-            return;
-          }
-          claimed = true;
-          if (!granted) setError("Your card is still being confirmed. Reload this page in a minute.");
-        }
         const loaded = await fetchSignalBilling();
         if (!current) return;
         if (returning && !loaded.plan && tries < confirmAttempts) {
@@ -70,17 +53,15 @@ export function useSignalBilling(onChosen: () => void, returnTo?: SignalCheckout
       current = false;
       clearTimeout(timer);
     };
-  }, [attempt, returning, addingCard]);
+  }, [attempt, returning]);
 
-  // Back from checkout with a plan, or from the card page with the free
-  // findings: act on it once.
+  // Back from checkout with a plan: act on it once.
   useEffect(() => {
-    const chosen = (returning && billing?.plan) || (addingCard && billing?.freeFindings?.granted);
-    if (!chosen || confirmed.current) return;
+    if (!returning || !billing?.plan || confirmed.current) return;
     confirmed.current = true;
     setSearchParams({}, { replace: true });
     onChosen();
-  }, [returning, addingCard, billing, onChosen, setSearchParams]);
+  }, [returning, billing, onChosen, setSearchParams]);
 
   async function choose(plan: SignalPlan) {
     setBusy(plan.id);
@@ -105,27 +86,12 @@ export function useSignalBilling(onChosen: () => void, returnTo?: SignalCheckout
     setBusy("free");
     setError("");
     try {
-      const { granted, url } = await startSignalFreeFindings();
-      if (url) {
-        window.location.assign(url);
-        return;
-      }
+      const { granted } = await startSignalFreeFindings();
+      if (!granted) setError("Your free findings are still being added. Reload this page in a minute.");
       setBilling(await fetchSignalBilling());
-      setBusy(null);
-      if (granted) onChosen();
     } catch (failure) {
-      setError(failureMessage(failure, "Could not add a card."));
-      setBusy(null);
-    }
-  }
-
-  async function manage() {
-    setBusy("portal");
-    setError("");
-    try {
-      window.location.assign((await openSignalBillingPortal()).url);
-    } catch (failure) {
-      setError(failureMessage(failure, "Could not open billing."));
+      setError(failureMessage(failure, "Could not add your free findings."));
+    } finally {
       setBusy(null);
     }
   }
@@ -136,10 +102,10 @@ export function useSignalBilling(onChosen: () => void, returnTo?: SignalCheckout
       {!billing && <button type="button" className="signalLinkButton" onClick={() => { setError(""); setAttempt(attempt + 1); }}>Try again</button>}
     </p>}
     {!billing && !error && <p className="signalLoading" role="status">
-      {returning ? "Confirming your payment…" : addingCard ? "Confirming your card…" : "Loading plans…"}
+      {returning ? "Confirming your payment…" : "Loading plans…"}
     </p>}
   </>;
-  return { billing, busy, choose, failed: Boolean(error), reload: () => setAttempt((value) => value + 1), startFree, manage, status };
+  return { billing, busy, choose, reload: () => setAttempt((value) => value + 1), startFree, status };
 }
 
 export function freeFindingsUsed(billing: SignalBilling) {

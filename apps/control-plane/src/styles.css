@@ -1892,6 +1892,15 @@ button:disabled {
   gap: 16px;
 }
 
+/* Turnstile takes no space until it needs the person to do something. */
+.authHumanCheck {
+  position: absolute;
+}
+
+.authHumanCheck[data-interactive] {
+  position: static;
+}
+
 .socialAuth {
   display: flex;
   flex-direction: column;

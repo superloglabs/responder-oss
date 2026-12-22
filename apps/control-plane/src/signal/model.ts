@@ -260,8 +260,8 @@ export interface SignalBilling {
   // Whether the workspace may choose how long Signal keeps its data: on
   // Team, or where the deployment does not bill.
   includesRetention?: boolean;
-  // The findings a workspace gets free once it adds a card, and whether it
-  // has. Missing from older servers.
+  // The findings a workspace gets free, and whether it got them. Missing
+  // from older servers.
   freeFindings?: { count: number; granted: boolean };
 }
 
@@ -508,30 +508,22 @@ export function findingsDestinationChosen(settings: Pick<SignalSettings, "slack"
   return Boolean(settings.slack) || settings.discord.connected || settings.email;
 }
 
-// Where findings go, in words: "Slack", "Slack and Discord", or "workspace
-// members by email". Empty when nothing is chosen.
-export function findingsDestinationText(settings: Pick<SignalSettings, "slack" | "discord" | "email">) {
-  const channels = [settings.slack ? "Slack" : null, settings.discord.connected ? "Discord" : null].filter(Boolean).join(" and ");
-  const email = settings.email ? "workspace members by email" : "";
-  return [channels, email].filter(Boolean).join(" and to ");
-}
-
 export function fetchSignalBilling() {
   return signalJson<SignalBilling>("/billing");
 }
 
 // Returns the checkout page, or no URL when the plan changed without one.
-// Checkout returns to setup, to Billing, or to a finding the plan unlocks.
+// Checkout returns to Billing, or to a finding the plan unlocks.
 export type SignalCheckoutReturn = "/settings/billing" | `/signal/findings/${string}`;
 
-export function startSignalCheckout(planId: string, returnTo?: SignalCheckoutReturn) {
+export function startSignalCheckout(planId: string, returnTo: SignalCheckoutReturn) {
   return signalJson<{ url: string | null }>("/billing/checkout", jsonBody("POST", { planId, returnTo }));
 }
 
-// Grants the workspace's free findings once it has a card on file. Without
-// one, returns the page to add it, which comes back to setup.
+// Grants the workspace's free findings. Turning Signal on without a plan
+// does too.
 export function startSignalFreeFindings() {
-  return signalJson<{ granted: boolean; url: string | null }>("/billing/free-findings", jsonBody("POST", { returnTo: "/signal/setup/plan" }));
+  return signalJson<{ granted: boolean }>("/billing/free-findings", { method: "POST" });
 }
 
 // Whether the workspace is on its free findings: granted, and no plan yet.
@@ -539,13 +531,9 @@ export function onFreeFindings(billing: SignalBilling) {
   return billing.enabled && billing.plan === null && billing.freeFindings?.granted === true;
 }
 
-// Whether the workspace can still add a card for its free findings.
+// Whether the workspace can still get its free findings.
 export function canStartFreeFindings(billing: SignalBilling) {
   return billing.enabled && billing.plan === null && billing.freeFindings !== undefined && !billing.freeFindings.granted;
-}
-
-export function openSignalBillingPortal() {
-  return signalJson<{ url: string }>("/billing/portal", { method: "POST" });
 }
 
 // Ends the plan when its paid period ends.
@@ -558,10 +546,11 @@ export function resumeSignalPlan() {
   return signalJson<{ ok: true }>("/billing/resume", { method: "POST" });
 }
 
-// Signal can be turned on with a plan, with free findings or findings
-// granted by hand, or where the deployment does not bill.
+// Signal can be turned on with a plan, with free findings, granted now if
+// they were not yet, with findings granted by hand, or where the deployment
+// does not bill.
 export function canTurnOnSignal(billing: SignalBilling) {
-  return !billing.enabled || billing.plan !== null || billing.included > 0 || billing.freeFindings?.granted === true;
+  return !billing.enabled || billing.plan !== null || billing.included > 0 || billing.freeFindings !== undefined;
 }
 
 export function shortDate(date: Date) {
