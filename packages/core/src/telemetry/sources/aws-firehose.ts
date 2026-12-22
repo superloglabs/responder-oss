@@ -10,7 +10,7 @@ import {
   type OtlpLogRecord,
   type OtlpLogsRequest,
 } from "./otlp-json.js";
-import { fieldsSeverity, jsonLogFields, levelSeverity } from "../structured-log.js";
+import { fieldsSeverity, jsonLogFields, levelSeverity, type LogSeverity } from "../structured-log.js";
 
 // Amazon Data Firehose delivers to an HTTP endpoint as a JSON envelope of
 // base64 records, with the ingest key in X-Amz-Firehose-Access-Key, and
@@ -90,14 +90,24 @@ const cloudWatchLogsSchema = z.object({
 });
 
 // The level of a structured log line, or a level word at its start.
-export function logSeverity(message: string): { number: number; text: string } | undefined {
+export function logSeverity(message: string): LogSeverity | undefined {
   return severityOf(message, jsonLogFields(message, null));
 }
 
-function severityOf(message: string, fields: Record<string, unknown> | null) {
+const leadingLevel = /^(?:\S+\s+){0,3}?\[?(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL)\]?\b/u;
+// A time, then fields between dashes or bars, as Python's logging is often
+// set up to write: `2026-10-15 10:00:00,123 - app - ERROR - boom`.
+const delimitedLevel =
+  /^\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[\d.,]*(?:Z|[+-]\d{2}:?\d{2})?\]?(?:\s+[-|]\s+[^\s|]{1,200}){0,3}?\s+[-|]\s+\[?(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL)\]?\s*[-|:]/u;
+// Text a service prints rather than logs, whose words are not its own level:
+// a numbered source line, a Markdown table row, or a Markdown list item.
+const quotedText = /^(?:\d{1,7}\t|\|\s|[-*]\s)/u;
+
+function severityOf(message: string, fields: Record<string, unknown> | null): LogSeverity | undefined {
   if (fields) return fieldsSeverity(fields);
-  const word = /^(?:\S+\s+){0,3}?\[?(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL)\]?\b/u.exec(message.trimStart())?.[1];
-  return levelSeverity(word);
+  const line = message.trimStart();
+  if (quotedText.test(line)) return undefined;
+  return levelSeverity(delimitedLevel.exec(line)?.[1] ?? leadingLevel.exec(line)?.[1]);
 }
 
 // A JSON log line keeps its message as the body and its fields as
@@ -111,6 +121,133 @@ export function logLine(message: string): { attributes: OtlpKeyValue[]; body: st
     body: firstString(fields.msg, fields.message, fields.event) || message,
     severity: severityOf(message, fields),
   };
+}
+
+// The line Lambda writes when an invocation ends names how it failed, if it
+// did. A timeout, or a process that ran out of memory, leaves no other error.
+const lambdaReport = /^REPORT RequestId: \S+\t.*\tStatus: (error|timeout)\b(?:\tError Type: ([\w.]+))?/u;
+
+// The line goes in as the stack: error issues group a log without one by its
+// whole body, and the body's duration and memory differ each time.
+function lambdaFailure(message: string, functionName: string): OtlpKeyValue[] | null {
+  if (!message.startsWith("REPORT ")) return null;
+  const match = lambdaReport.exec(message);
+  if (!match) return null;
+  const timedOut = match[1] === "timeout";
+  const seconds = Math.round(Number(/\tDuration: ([\d.]+) ms/u.exec(message)?.[1] ?? 0) / 1000);
+  return attributes(
+    attribute("exception.type", match[2] ?? (timedOut ? "LambdaTimeout" : "LambdaError")),
+    attribute("exception.message", timedOut
+      ? `${functionName} timed out${seconds > 0 ? ` after ${seconds} seconds` : ""}`
+      : `${functionName} stopped before it finished`),
+    attribute("exception.stacktrace", message.trimEnd()),
+  );
+}
+
+const tracebackStart = "Traceback (most recent call last):";
+const tracebackFrame = /^\s*File ".+", line \d+/u;
+const chainedTraceback = /^(?:During handling of the above exception|The above exception was the direct cause)/u;
+// The line that ends a traceback: `Type` or `Type: message`. A type starts
+// with a capital letter after its modules. Some logs lose their indentation,
+// so a line of code could otherwise be read as one.
+const tracebackEnd = /^(?:[A-Za-z_]\w*\.)*[A-Z]\w*(?:: .*)?$/u;
+const recordTime = /^\[?\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}/u;
+const maxTracebackLines = 500;
+const maxTracebackGapMs = 1_000;
+const maxTracebackChars = 32_000;
+const errorSeverity = levelSeverity("error")!;
+const warningSeverityNumber = 13;
+
+type LogEvent = CloudWatchLogsMessage["logEvents"][number];
+
+// How many events, from the one that starts a Python traceback, belong to it.
+// Lambda writes each line as its own event, so a traceback is read up to its
+// exception, and on through the tracebacks chained to it. Zero when no stack
+// frame follows, or when it does not end within the events.
+function tracebackLength(events: LogEvent[], start: number): number {
+  let length = 0;
+  let frames = 0;
+  let open = true;
+  for (let index = start + 1; index < events.length && index - start < maxTracebackLines; index += 1) {
+    const line = events[index]!.message.trimEnd();
+    if (recordTime.test(line) || events[index]!.timestamp - events[index - 1]!.timestamp > maxTracebackGapMs) break;
+    if (line === tracebackStart) {
+      // Another traceback, which is part of this one only when chained to it.
+      if (open || !chainedTraceback.test(lastText(events, index))) break;
+      open = true;
+    } else if (open && tracebackFrame.test(line)) {
+      frames += 1;
+    } else if (open && tracebackEnd.test(line)) {
+      length = index - start + 1;
+      // A logger that writes the traceback twice starts the second copy at
+      // the end of the first one's exception.
+      open = line.endsWith(tracebackStart);
+    } else if (!open && line && !chainedTraceback.test(line)) {
+      break;
+    }
+  }
+  return frames > 0 ? length : 0;
+}
+
+// The nearest line before this one that is not blank.
+function lastText(events: LogEvent[], index: number): string {
+  let previous = index - 1;
+  while (previous > 0 && !events[previous]!.message.trim()) previous -= 1;
+  return events[previous]!.message;
+}
+
+// The exception the last of a log's tracebacks ends with, and the stack.
+function tracebackException(lines: string[]): OtlpKeyValue[] {
+  const start = lines.findLastIndex((line) => line.endsWith(tracebackStart));
+  const end = lines.slice(start + 1).find((line) => tracebackEnd.test(line)) ?? lines.findLast((line) => tracebackEnd.test(line));
+  if (!end) return [];
+  const separator = end.indexOf(": ");
+  return attributes(
+    attribute("exception.type", separator < 0 ? end : end.slice(0, separator)),
+    attribute("exception.message", separator < 0 ? "" : end.slice(separator + 2)),
+    attribute("exception.stacktrace", lines.join("\n").slice(-maxTracebackChars)),
+  );
+}
+
+type JoinedEvent = { attributes: OtlpKeyValue[]; body: string; event: LogEvent; severity?: LogSeverity };
+
+// The logs of one log stream's events, in order. A Python traceback becomes
+// one log with its exception, together with the warning or error it was
+// logged with, instead of a log for each line.
+function joinedEvents(events: LogEvent[], service: string): JoinedEvent[] {
+  const logs: JoinedEvent[] = [];
+  // The previous event, when a traceback after it can be its own.
+  let record: JoinedEvent | null = null;
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index]!;
+    if (event.message.startsWith(tracebackStart)) {
+      const lines = event.message.trimEnd().split("\n").map((line) => line.trimEnd());
+      const length = lines.length > 1 ? 1 : tracebackLength(events, index);
+      if (length > 0) {
+        for (const next of events.slice(index + 1, index + length)) lines.push(next.message.trimEnd());
+        const owner: JoinedEvent | null = record && event.timestamp - record.event.timestamp <= maxTracebackGapMs ? record : null;
+        const text = [...(owner ? [owner.body.trimEnd()] : []), ...lines].join("\n");
+        const body = text.length > maxTracebackChars ? `${text.slice(0, maxTracebackChars)}…` : text;
+        const exception = tracebackException(lines);
+        if (owner) {
+          owner.attributes.push(...exception);
+          owner.body = body;
+        } else {
+          logs.push({ attributes: exception, body, event, severity: errorSeverity });
+        }
+        record = null;
+        index += length - 1;
+        continue;
+      }
+    }
+    const failure = lambdaFailure(event.message, service);
+    const log: JoinedEvent = failure
+      ? { attributes: failure, body: event.message, event, severity: errorSeverity }
+      : { ...logLine(event.message), event };
+    logs.push(log);
+    record = !failure && recordTime.test(event.message) && (log.severity?.number ?? 0) >= warningSeverityNumber ? log : null;
+  }
+  return logs;
 }
 
 // CloudFormation names a resource {stack}-{logical ID}-{random}, and CDK ends
@@ -192,22 +329,20 @@ export async function cloudWatchLogsMessagesToOtlp(
   const payload: OtlpLogsRequest = { resourceLogs: [] };
   let records = 0;
   for (const parsed of messages) {
-    const logRecords: OtlpLogRecord[] = parsed.logEvents.map((event) => {
-      const line = logLine(event.message);
-      records += 1;
-      return {
-        attributes: [...attributes(attribute("aws.log.event.id", event.id)), ...line.attributes],
-        body: { stringValue: line.body },
-        observedTimeUnixNano: millisToNanos(now),
-        severityNumber: line.severity?.number ?? 0,
-        severityText: line.severity?.text ?? "",
-        timeUnixNano: millisToNanos(event.timestamp),
-      };
-    });
+    const service = logGroupService(parsed.logGroup, parsed.logStream);
+    const logRecords: OtlpLogRecord[] = joinedEvents(parsed.logEvents, service).map((log) => ({
+      attributes: [...attributes(attribute("aws.log.event.id", log.event.id)), ...log.attributes],
+      body: { stringValue: log.body },
+      observedTimeUnixNano: millisToNanos(now),
+      severityNumber: log.severity?.number ?? 0,
+      severityText: log.severity?.text ?? "",
+      timeUnixNano: millisToNanos(log.event.timestamp),
+    }));
+    records += logRecords.length;
     payload.resourceLogs.push({
       resource: {
         attributes: attributes(
-          attribute("service.name", logGroupService(parsed.logGroup, parsed.logStream)),
+          attribute("service.name", service),
           attribute("telemetry.source", "aws"),
           attribute("cloud.provider", "aws"),
           attribute("cloud.account.id", parsed.owner || source?.accountId),
