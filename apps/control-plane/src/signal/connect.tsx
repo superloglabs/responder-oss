@@ -21,6 +21,7 @@ import { Button } from "../design-system";
 import { gcpSetupProgressLabel, useGcpSetupStatuses, type GcpAccountSetup } from "../gcp-setup-status";
 import { createIngestKey, existingOpenTelemetryPrompt, openTelemetryPrompt } from "../ingest-keys-api";
 import { currentProjectSelectionState } from "../project-selection";
+import { signalSettingsPath } from "../settings-menu";
 import { fetchServices } from "../telemetry-api";
 import type { ConnectPage } from "./connect-pages";
 import { connectionStartUrl } from "./model";
@@ -30,7 +31,7 @@ import { SignalLogo } from "./shared";
 interface PageProps {
   integration: SignalIntegrationSummary | undefined;
   organizationId: string | undefined;
-  // The setup list this page belongs to, e.g. "/signal/setup/telemetry".
+  // The list this page belongs to, e.g. "/signal/setup/telemetry".
   listPath: string;
   onBack: () => void;
   onDone: () => void;
@@ -361,7 +362,7 @@ export const jiraSignalUse = "Signal files findings as Jira issues, from a butto
 // The page to return to after connecting: the notifications settings when
 // they sent the member here to set up filing in Jira or Linear.
 function notificationsReturnTo(listPath: string) {
-  return new URLSearchParams(window.location.search).get("next") === "notifications" ? "/signal/setup/notifications" : listPath;
+  return new URLSearchParams(window.location.search).get("next") === "notifications" ? `${signalSettingsPath}/notifications` : listPath;
 }
 
 function JiraConnect(props: PageProps) {

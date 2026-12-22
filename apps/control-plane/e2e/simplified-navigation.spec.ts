@@ -72,6 +72,7 @@ test("lists every product area without simplified navigation", async ({ page }) 
     "Agents",
     "Automations",
     "Skills",
+    "Memory",
     "PRs",
     "Issues",
     "Scans",
@@ -89,6 +90,7 @@ test("moves integrations and tag mode into the sidebar", async ({ page }) => {
   await expect(primaryLinks(page)).toHaveText([
     "Automations",
     "Skills",
+    "Memory",
     "PRs",
     "Integrations",
     "Tag mode",
@@ -101,7 +103,7 @@ test("moves integrations and tag mode into the sidebar", async ({ page }) => {
   await primaryLinks(page).filter({ hasText: "Settings" }).click();
   await expect(page).toHaveURL(/\/settings\/workspace$/u);
   const settingsTabs = page.getByRole("navigation", { name: "Settings sections" });
-  await expect(settingsTabs.getByRole("link", { name: "Workspace" })).toBeVisible();
+  await expect(settingsTabs.getByRole("link", { name: "General" })).toBeVisible();
   await expect(settingsTabs.getByRole("link", { name: "Integrations" })).toHaveCount(0);
   await expect(settingsTabs.getByRole("link", { name: "Tag mode" })).toHaveCount(0);
 });
@@ -114,6 +116,7 @@ test("groups the sidebar and keeps integrations and tag mode in settings with te
   await expect(navigation.getByRole("group", { name: "Automation" }).getByRole("link")).toHaveText([
     "Automations",
     "Skills",
+    "Memory",
     "PRs",
   ]);
   await expect(navigation.getByRole("group", { name: "Explore" }).getByRole("link")).toHaveText([
@@ -143,6 +146,7 @@ test("waits for capabilities before showing the sidebar", async ({ page }) => {
   await expect(primaryLinks(page)).toHaveText([
     "Automations",
     "Skills",
+    "Memory",
     "PRs",
     "Integrations",
     "Tag mode",

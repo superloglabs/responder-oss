@@ -4,10 +4,12 @@ import { billingIsEnabled } from "../../../packages/core/src/billing/autumn.js";
 import {
   createTelemetryTrialCheckout,
   telemetryBillingStatus,
+  telemetryPlanStarted,
 } from "../../../packages/core/src/billing/telemetry-billing.js";
 import {
   deleteNewOrganization,
   listMemberOrganizationsWithCapability,
+  offeredWorkspaceProducts,
   organizationHasCapability,
   setOrganizationCapability,
   withSignupLock,
@@ -58,10 +60,14 @@ export type McpSignupRouteDependencies = {
   getUserId: (headers: Headers) => Promise<string | null>;
   grantCapability: typeof setOrganizationCapability;
   hasCapability: typeof organizationHasCapability;
+  // Whether this deployment lets a workspace turn Telemetry on by itself.
+  offersTelemetry: () => boolean;
   // The person's workspaces that are billed per GB.
   paygWorkspaces: (userId: string) => Promise<Array<{ id: string; name: string }>>;
   // Whether the workspace pays for Signal.
   signalPlan: (caller: SignalCaller) => Promise<boolean>;
+  // Whether a workspace without the per-GB capability has the plan already.
+  planStarted: typeof telemetryPlanStarted;
   status: typeof telemetryBillingStatus;
   verifyQuery: (query: string) => Promise<boolean>;
   // Runs `run` while holding a lock for this person, so their concurrent
@@ -85,8 +91,10 @@ const defaultDependencies: McpSignupRouteDependencies = {
   },
   grantCapability: setOrganizationCapability,
   hasCapability: organizationHasCapability,
+  offersTelemetry: () => offeredWorkspaceProducts()?.telemetry.includes("telemetry_payg") ?? false,
   paygWorkspaces: (userId) => listMemberOrganizationsWithCapability(userId, "telemetry_payg"),
   signalPlan: (caller) => workspaceHasSignalPlan(caller),
+  planStarted: telemetryPlanStarted,
   status: telemetryBillingStatus,
   async verifyQuery(query) {
     const secret = process.env.BETTER_AUTH_SECRET;
@@ -124,6 +132,15 @@ function errorMessage(error: unknown): string | null {
 export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependencies> = {}) {
   const dependencies = { ...defaultDependencies, ...overrides };
 
+  // How the workspace is billed for telemetry. `payg` has the per-GB
+  // capability. `offered` doesn't have Telemetry yet and can add it: it
+  // starts the trial first, and the capability follows (product-routes.ts).
+  async function telemetryAccess(organizationId: string): Promise<"payg" | "offered" | null> {
+    if (await dependencies.hasCapability(organizationId, "telemetry_payg")) return "payg";
+    if (!dependencies.offersTelemetry()) return null;
+    return (await dependencies.hasCapability(organizationId, "telemetry")) ? null : "offered";
+  }
+
   async function adminTenant(headers: Headers): Promise<
     { ok: true; tenant: ActiveTenant } | { ok: false; error: string; status: 401 | 403 | 404 | 409 }
   > {
@@ -132,7 +149,7 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
     if (!isWorkspaceAdmin(tenant.role)) {
       return { ok: false, error: "Only workspace owners and admins can start the trial", status: 403 };
     }
-    if (!(await dependencies.hasCapability(tenant.organizationId, "telemetry_payg"))) {
+    if ((await telemetryAccess(tenant.organizationId)) === null) {
       return { ok: false, error: "Not found", status: 404 };
     }
     return { ok: true, tenant };
@@ -192,6 +209,8 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
           for (const capability of mcpSignupCapabilities) {
             await dependencies.grantCapability({ capability, enabled: true, organizationId, updatedBy: userId });
           }
+          // This sign-up already chose what the workspace does.
+          await dependencies.grantCapability({ capability: "onboarding", enabled: false, organizationId, updatedBy: userId });
         } catch (error) {
           console.error(JSON.stringify({
             errorCode: error instanceof Error ? error.constructor.name : "unknown",
@@ -227,14 +246,19 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
       const askSignal = context.req.query("signal") === "1";
       const tenant = await dependencies.getTenant(context.req.raw.headers);
       if (tenant.ok === false) return context.json({ error: tenant.error }, tenant.status);
-      if (!(await dependencies.hasCapability(tenant.organizationId, "telemetry_payg"))) {
-        return context.json({ error: "Not found" }, 404);
-      }
+      const telemetry = await telemetryAccess(tenant.organizationId);
+      // A workspace without Telemetry connects an MCP client as it is; only
+      // turning Telemetry on asks it for the trial.
+      if (telemetry === null || (telemetry === "offered" && askSignal)) return context.json({ error: "Not found" }, 404);
       const canStart = isWorkspaceAdmin(tenant.role);
       if (!dependencies.billingEnabled()) {
         return context.json({ active: true, billingEnabled: false, canStart, cardlessEndsAt: null, trialEndsAt: null });
       }
       try {
+        if (telemetry === "offered") {
+          const active = await dependencies.planStarted(tenant.organizationId);
+          return context.json({ active, billingEnabled: true, canStart, cardlessEndsAt: null, trialEndsAt: null });
+        }
         const status = await dependencies.status(tenant.organizationId);
         const signalPlan = !askSignal || status.active
           ? undefined
@@ -267,7 +291,7 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
     // Starts checkout for the trial. From the OAuth page, checkout returns to
     // the same signed authorization request, so the flow resumes; from the
     // web agent sign-up, to its prompt; from Add telemetry, to the page it
-    // was started on; from elsewhere in the app, to the trial page.
+    // was started on; from Telemetry setup, to its next step; from elsewhere in the app, to the trial page.
     .post("/trial", async (context) => {
       const access = await adminTenant(context.req.raw.headers);
       if (access.ok === false) return context.json({ error: access.error }, access.status);
@@ -283,6 +307,11 @@ export function createMcpSignupRoutes(overrides: Partial<McpSignupRouteDependenc
       if (body?.flow === "setup") {
         const source = typeof body.source === "string" && sourcePattern.test(body.source) ? `/${body.source}` : "";
         returnPath = `/telemetry/setup${source}?status=started`;
+      }
+      // Setting up Telemetry continues at its next step.
+      if (body?.flow === "onboarding") {
+        const source = typeof body.source === "string" && sourcePattern.test(body.source) ? `&from=${body.source}` : "";
+        returnPath = `/onboarding/telemetry/send?status=started${source}`;
       }
       // A coding agent's setup session continues on the same page.
       if (body?.flow === "web" && typeof body.session === "string" && sessionIdPattern.test(body.session)) {

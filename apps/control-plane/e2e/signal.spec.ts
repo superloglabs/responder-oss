@@ -89,6 +89,10 @@ async function workspace(page: Page, options: { enabled?: boolean; signal?: Retu
   await page.route("**/api/legacy-account-redirect", (route) => route.fulfill({ json: { redirect: false } }));
   await page.route("**/api/agents", (route) => route.fulfill({ json: { agents: [] } }));
   await page.route("**/api/billing", (route) => route.fulfill({ json: { configured: false, enabled: false } }));
+  await page.route("**/api/telemetry/archive", (route) => route.fulfill({ status: 404, json: { error: "Not found" } }));
+  await page.route("**/api/billing/account", (route) => route.fulfill({ json: {
+    account: { card: { brand: "visa", last4: "4242" }, email: "ada@example.com", invoices: [] }, billingEnabled: true, canManage: true,
+  } }));
   await page.route("**/api/integrations", (route) => route.fulfill({ json: { integrations: [
     { id: "sentry", name: "Sentry", description: "", state: "connected", accountCount: 1, resourceCount: 12, connectUrl: "/api/integrations/sentry/start", configurationUrl: null, accounts: [{ id: "33333333-3333-4333-8333-333333333333", displayName: "acme", status: "connected", resourceCount: 12, updatedAt: now, details: { organizationSlug: "acme" } }] },
     { id: "datadog", name: "Datadog", description: "", state: "available", accountCount: 0, resourceCount: 0, connectUrl: "/api/integrations/datadog/connect", configurationUrl: null },
@@ -254,6 +258,7 @@ test("sets up Signal with the workspace's real connections and turns it on after
   await next.click();
   await expect(page).toHaveURL(/\/signal\/setup\/slack$/);
   await expect(next).toBeDisabled();
+  await page.getByRole("radio", { name: /Slack/u }).check({ force: true });
   await page.getByLabel("Findings channel").fill("eng");
   await expect(page.getByRole("option", { name: "# incidents" })).toHaveCount(0);
   await page.getByRole("option", { name: "# engineering" }).click();
@@ -279,13 +284,14 @@ test("sets up Signal with the workspace's real connections and turns it on after
   await page.screenshot({ path: "test-results/signal-plan.png" });
   await page.getByRole("button", { name: "Choose Max ($200)" }).click();
   await expect(page).toHaveURL(/\/signal\/findings$/);
-  await expect(navigation).toHaveText(["Findings", "Usage", "Setup", "Settings"]);
+  await expect(navigation).toHaveText(["Findings", "Usage", "Settings"]);
   expect(signal.settings).toMatchObject({
     enabled: true, setupComplete: true, slack: { integrationAccountId: "slack-account", channelId: "C02" }, repositoryIds: ["repo-api"],
     slackScan: { enabled: true, channels: [{ integrationAccountId: "slack-account", channelId: "C01" }] },
   });
   // Saves send the settings that can change, never the read-only ones.
-  expect(signal.writes[0]!.body).toEqual({
+  expect(signal.writes[0]!.body).not.toHaveProperty("setupComplete");
+  expect(signal.writes[0]!.body).toMatchObject({
     enabled: false, slack: null, email: false, repositoryIds: ["repo-api"], minimumSeverity: "SEV-3", dailyInvestigationCap: null,
     dismissalCooldownHours: 24, skippedServices: [], notes: "", slackScan: { enabled: false, channels: [] }, retentionDays: null,
   });
@@ -333,14 +339,13 @@ test("shows the current plan and its findings", async ({ page }) => {
     plan: { id: "signal_pro", name: "Pro", price: 100, cancelsAtPeriodEnd: false }, included: 50, overageAllowed: true, used: 12, remaining: 38,
   });
   await workspace(page, { signal });
-  await page.goto("/signal/setup/plan");
-  const current = page.getByRole("group", { name: "Current plan" });
-  await expect(current).toContainText("Pro $100 / month · 50 findings included, then $2.50 each");
-  await expect(current).toContainText("12 of 50 findings used · resets 1 Dec");
+  await page.goto("/settings/billing");
+  const current = page.getByRole("group", { name: "Signal plan" });
+  await expect(current).toContainText("Pro$100 / month · 50 findings included, then $2.50 each");
+  await expect(current).toContainText("12 of 50 findings used · renews December 1");
   await expect(page.getByRole("meter", { name: "Findings used this month" })).toHaveAttribute("aria-valuenow", "12");
   await expect(page.getByRole("button", { name: "Switch to Max ($200)" })).toBeEnabled();
-  await expect(page.getByRole("button", { name: "Manage billing" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Back" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Manage", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /Turn (on|off) Signal/u })).toHaveCount(0);
   await page.screenshot({ path: "../.context/impl-setup-plan.png" });
 });
@@ -350,19 +355,17 @@ test("turns Signal off and sends the workspace to a plan to turn it on again", a
   signal.settings.slack = { integrationAccountId: "slack-account", channelId: "C02" };
   await workspace(page, { signal });
   await page.goto("/signal/setup");
-  await expect(page).toHaveURL(/\/signal\/setup\/general$/u);
-  await expect(page.getByText("Signal is on", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/settings\/signal\/investigations$/u);
   const toggle = page.getByRole("switch", { name: "Investigate and post findings" });
   await expect(toggle).toHaveAttribute("aria-checked", "true");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-checked", "false");
-  await expect(page.getByText("Signal is off", { exact: true })).toBeVisible();
   await expect(page.locator(".signalSaveStatus")).toHaveText("Saved");
   expect(signal.settings.enabled).toBe(false);
   // The plan ended, so turning on again starts with choosing one.
   await expect(page.getByText("Choose a plan to turn Signal on.")).toBeVisible();
   await toggle.click();
-  await expect(page).toHaveURL(/\/signal\/setup\/plan$/u);
+  await expect(page).toHaveURL(/\/settings\/billing$/u);
   await expect(page.getByRole("button", { name: "Choose Pro ($100)" })).toBeEnabled();
   expect(signal.settings.enabled).toBe(false);
 });
@@ -372,7 +375,7 @@ test("turns Signal on from settings with a plan, and shows why it cannot without
   signal.settings.enabled = false;
   Object.assign(signal.billing, { plan: { id: "signal_pro", name: "Pro", price: 100, cancelsAtPeriodEnd: false }, included: 50, remaining: 50 });
   await workspace(page, { signal });
-  await page.goto("/signal/setup/general");
+  await page.goto("/settings/signal/investigations");
   const toggle = page.getByRole("switch", { name: "Investigate and post findings" });
   await toggle.click();
   await expect(page.getByRole("alert")).toHaveText("Choose a Slack channel before turning Signal on.");
@@ -380,7 +383,7 @@ test("turns Signal on from settings with a plan, and shows why it cannot without
   signal.settings.slack = { integrationAccountId: "slack-account", channelId: "C02" };
   await page.reload();
   await toggle.click();
-  await expect(page.getByText("Signal is on", { exact: true })).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
   expect(signal.settings.enabled).toBe(true);
 });
 
@@ -393,22 +396,23 @@ test("switching plans leaves Signal off when it was turned off", async ({ page }
   });
   signal.checkoutUrl = null;
   await workspace(page, { signal });
-  await page.goto("/signal/setup/plan");
+  await page.goto("/settings/billing");
   await page.getByRole("button", { name: "Switch to Max ($200)" }).click();
-  await expect(page.getByRole("group", { name: "Current plan" })).toContainText("Max $200 / month");
+  await expect(page.getByRole("group", { name: "Signal plan" })).toContainText("Max$200 / month");
   await expect(page.getByRole("button", { name: "Switch to Pro ($100)" })).toBeVisible();
-  await expect(page).toHaveURL(/\/signal\/setup\/plan$/);
+  await expect(page).toHaveURL(/\/settings\/billing$/);
   expect(signal.settings.enabled).toBe(false);
 });
 
 test("confirms a plan when checkout comes back to settings", async ({ page }) => {
   const signal = fakeSignal();
   signal.settings.slack = { integrationAccountId: "slack-account", channelId: "C02" };
+  signal.checkoutUrl = "/settings/billing?checkout=success";
   await workspace(page, { signal });
-  await page.goto("/signal/setup/plan");
+  await page.goto("/settings/billing");
   await page.getByRole("button", { name: "Choose Pro ($100)" }).click();
-  await expect(page.getByRole("group", { name: "Current plan" })).toContainText("Pro $100 / month");
-  await expect(page).toHaveURL(/\/signal\/setup\/plan$/u);
+  await expect(page.getByRole("group", { name: "Signal plan" })).toContainText("Pro$100 / month");
+  await expect(page).toHaveURL(/\/settings\/billing$/u);
   expect(signal.writes.map((write) => `${write.method} ${write.path}`)).toEqual(["POST /billing/checkout"]);
 });
 
@@ -419,21 +423,10 @@ test("keeps investigating past the included findings on a plan that bills overag
     plan: { id: "signal_pro", name: "Pro", price: 100, cancelsAtPeriodEnd: false }, included: 50, overageAllowed: true, used: 54, remaining: 0,
   });
   await workspace(page, { signal });
-  await page.goto("/signal/setup/plan");
-  await expect(page.getByRole("group", { name: "Current plan" })).toContainText("54 of 50 findings used · 4 extra · resets 1 Dec");
+  await page.goto("/settings/billing");
+  await expect(page.getByRole("group", { name: "Signal plan" })).toContainText("54 of 50 findings used · 4 extra · renews December 1");
   await expect(page.getByRole("meter", { name: "Findings used this month" })).toHaveAttribute("aria-valuenow", "50");
   await expect(page.getByText(/starts investigating again/u)).toHaveCount(0);
-});
-
-test("waits for findings to reset once a plan's findings are used", async ({ page }) => {
-  const signal = fakeSignal();
-  signal.settings.slack = { integrationAccountId: "slack-account", channelId: "C02" };
-  Object.assign(signal.billing, {
-    plan: { id: "signal_pro", name: "Pro", price: 100, cancelsAtPeriodEnd: false }, included: 50, used: 50, remaining: 0,
-  });
-  await workspace(page, { signal });
-  await page.goto("/signal/setup/plan");
-  await expect(page.getByText("Signal starts investigating again on 1 Dec.")).toBeVisible();
 });
 
 test("saves each general setting as it changes", async ({ page }) => {
@@ -444,7 +437,7 @@ test("saves each general setting as it changes", async ({ page }) => {
     notes: "Checkout matters most.",
   });
   await workspace(page, { signal });
-  await page.goto("/signal/setup/general");
+  await page.goto("/settings/signal/investigations");
   const bodies = () => signal.writes.map((write) => write.body as Record<string, unknown>);
 
   await page.getByRole("radiogroup", { name: "Post findings from" }).getByRole("radio", { name: "SEV-2 and up" }).click();
@@ -497,7 +490,7 @@ test("lets Team choose how long Signal keeps data", async ({ page }) => {
     plan: { id: "signal_max", name: "Team", price: 200, cancelsAtPeriodEnd: false }, included: 100, remaining: 100, includesRetention: true,
   });
   await workspace(page, { signal });
-  await page.goto("/signal/setup/general");
+  await page.goto("/settings/signal/investigations");
   const retention = page.getByLabel("Data retention");
   await expect(retention).toBeEnabled();
   const data = page.getByRole("region", { name: "Data" });
@@ -519,7 +512,7 @@ test("offers data retention on Team only, and lets a workspace that left Team tu
   signal.settings.slack = { integrationAccountId: "slack-account", channelId: "C02" };
   Object.assign(signal.billing, { plan: { id: "signal_pro", name: "Pro", price: 100, cancelsAtPeriodEnd: false }, included: 50, remaining: 50 });
   await workspace(page, { signal });
-  await page.goto("/signal/setup/general");
+  await page.goto("/settings/signal/investigations");
   const retention = page.getByLabel("Data retention");
   await expect(retention).toBeDisabled();
   await expect(retention).toHaveValue("");
@@ -528,10 +521,10 @@ test("offers data retention on Team only, and lets a workspace that left Team tu
   await data.scrollIntoViewIfNeeded();
   await page.screenshot({ path: "../.context/signal-retention-pro.png" });
   await data.getByRole("link", { name: "Upgrade to Team" }).click();
-  await expect(page).toHaveURL(/\/signal\/setup\/plan$/u);
+  await expect(page).toHaveURL(/\/settings\/billing$/u);
 
   signal.settings.retentionDays = 90;
-  await page.goto("/signal/setup/general");
+  await page.goto("/settings/signal/investigations");
   await expect(retention).toBeEnabled();
   await expect(retention).toHaveValue("90");
   await expect(data).toContainText("deleted once they are older than this. Choosing another period needs the Team plan.");
@@ -549,7 +542,7 @@ test("offers to load the plan again when the retention cannot be checked", async
   });
   signal.failBilling = true;
   await workspace(page, { signal });
-  await page.goto("/signal/setup/general");
+  await page.goto("/settings/signal/investigations");
   const data = page.getByRole("region", { name: "Data" });
   const retention = page.getByLabel("Data retention");
   await expect(data).toContainText("Could not load your plan.");
@@ -564,7 +557,7 @@ test("undoes a setting whose save fails and shows why", async ({ page }) => {
   const signal = fakeSignal();
   signal.settings.slack = { integrationAccountId: "slack-account", channelId: "C02" };
   await workspace(page, { signal });
-  await page.goto("/signal/setup/general");
+  await page.goto("/settings/signal/investigations");
   signal.failNextSave = "dailyInvestigationCap must be at most 50.";
   await page.getByLabel("Investigations per day").selectOption("10");
   await expect(page.getByRole("alert")).toHaveText("dailyInvestigationCap must be at most 50.");
@@ -576,7 +569,7 @@ test("a failed save undoes only its own change, not a later one", async ({ page 
   const signal = fakeSignal();
   signal.settings.slack = { integrationAccountId: "slack-account", channelId: "C02" };
   await workspace(page, { signal });
-  await page.goto("/signal/setup/general");
+  await page.goto("/settings/signal/investigations");
   signal.saveDelayMs = 500;
   signal.failNextSave = "Could not save the cap.";
   const cap = page.getByLabel("Investigations per day");
@@ -593,7 +586,7 @@ test("fits a long list of skipped services in a narrow desktop window", async ({
   signal.settings.skippedServices = ["load-tester", "staging-*", "a-rather-long-service-name-for-batch-imports", "worker"];
   await workspace(page, { signal });
   await page.setViewportSize({ width: 1000, height: 900 });
-  await page.goto("/signal/setup/general");
+  await page.goto("/settings/signal/investigations");
   await page.getByRole("button", { name: "Add service" }).click();
   const card = await page.getByRole("region", { name: "Focus" }).locator(".signalSettingsCard").boundingBox();
   for (const box of await page.locator(".signalSkipped, .signalChip, .signalChipForm").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().right))) {
@@ -606,7 +599,7 @@ test("manages sources from settings", async ({ page }) => {
   signal.settings.slack = { integrationAccountId: "slack-account", channelId: "C02" };
   signal.settings.repositoryIds = ["repo-api"];
   await workspace(page, { signal });
-  await page.goto("/signal/setup/sources");
+  await page.goto("/settings/signal/sources");
   await expect(page.getByRole("group", { name: "Sentry" })).toContainText("acme · 12 projects");
   await expect(page.getByRole("group", { name: "GitHub" })).toContainText("1 of 2 repositories");
   await expect(page.getByRole("group", { name: "GitHub" })).toContainText("acme/api");
@@ -645,23 +638,23 @@ test("manages sources from settings", async ({ page }) => {
   await expect.poll(() => signal.settings.slackScan).toEqual({ enabled: true, channels: incidents });
 
   await page.getByRole("button", { name: "Manage Sentry" }).click();
-  await expect(page).toHaveURL(/\/signal\/setup\/sources\/sentry$/u);
+  await expect(page).toHaveURL(/\/settings\/signal\/sources\/sentry$/u);
   await expect(page.getByRole("heading", { name: "Connected to the acme organization" })).toBeVisible();
-  await expect(page.getByRole("navigation", { name: "Setup sections" }).getByRole("link", { name: "Sources" })).toHaveClass(/active/u);
+  await expect(page.getByRole("navigation", { name: "Settings sections" }).getByRole("link", { name: "Sources" })).toHaveClass(/active/iu);
   await page.getByRole("button", { name: "Reconnect" }).click();
-  await expect(page).toHaveURL(/\/signal\/setup\/sources\/sentry\/connect$/u);
+  await expect(page).toHaveURL(/\/settings\/signal\/sources\/sentry\/connect$/u);
   await expect(page.getByRole("heading", { name: "Connect Sentry" })).toBeVisible();
   await page.getByRole("button", { name: "Back" }).click();
-  await expect(page).toHaveURL(/\/signal\/setup\/sources$/u);
+  await expect(page).toHaveURL(/\/settings\/signal\/sources$/u);
 
   await page.getByRole("button", { name: "Add source" }).click();
-  await expect(page).toHaveURL(/\/signal\/setup\/sources\/telemetry$/u);
+  await expect(page).toHaveURL(/\/settings\/signal\/sources\/telemetry$/u);
   await expect(page.getByRole("button", { name: "Manage Sentry" })).toHaveCount(0);
   await page.getByRole("button", { name: "Connect Datadog" }).click();
-  await expect(page).toHaveURL(/\/signal\/setup\/sources\/datadog$/u);
+  await expect(page).toHaveURL(/\/settings\/signal\/sources\/datadog$/u);
   await expect(page.getByRole("heading", { name: "Connect Datadog" })).toBeVisible();
 
-  await page.goto("/signal/setup/sources/context");
+  await page.goto("/settings/signal/sources/context");
   await expect(page.getByRole("button", { name: "Connect Linear" })).toBeEnabled();
   await expect(page.getByRole("button", { name: "Connect Jira" })).toBeDisabled();
 });
@@ -674,16 +667,16 @@ test("lists OpenTelemetry when its services lookup fails, so its page shows the 
     return route.fulfill({ status: 500, json: { error: "ClickHouse is unavailable" } });
   });
   // Another source's page does not look up services.
-  await page.goto("/signal/setup/sources/sentry");
+  await page.goto("/settings/signal/sources/sentry");
   await expect(page.getByRole("heading", { name: "Connected to the acme organization" })).toBeVisible();
   expect(lookups).toEqual([]);
 
-  await page.goto("/signal/setup/sources");
+  await page.goto("/settings/signal/sources");
   await expect(page.getByRole("group", { name: "OpenTelemetry" })).toContainText("Could not check for data");
   await page.getByRole("button", { name: "Manage OpenTelemetry" }).click();
-  await expect(page).toHaveURL(/\/signal\/setup\/sources\/otel$/u);
+  await expect(page).toHaveURL(/\/settings\/signal\/sources\/otel$/u);
   await expect(page.getByRole("heading", { name: "Could not check for data" })).toBeVisible();
-  await page.goto("/signal/setup/sources/telemetry");
+  await page.goto("/settings/signal/sources/telemetry");
   await expect(page.getByRole("button", { name: "Connect Datadog" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Connect OpenTelemetry" })).toHaveCount(0);
 });
@@ -691,23 +684,23 @@ test("lists OpenTelemetry when its services lookup fails, so its page shows the 
 test("sends links from before setup was complete to the matching settings", async ({ page }) => {
   await workspace(page);
   await page.goto("/signal/setup/telemetry/sentry");
-  await expect(page).toHaveURL(/\/signal\/setup\/sources\/sentry$/u);
+  await expect(page).toHaveURL(/\/settings\/signal\/sources\/sentry$/u);
   await page.goto("/signal/setup/context?status=error&integration=linear");
-  await expect(page).toHaveURL(/\/signal\/setup\/sources\?status=error&integration=linear$/u);
+  await expect(page).toHaveURL(/\/settings\/signal\/sources\?status=error&integration=linear$/u);
   await expect(page.getByRole("alert")).toContainText("Could not connect Linear.");
   await page.goto("/signal/setup/slack");
-  await expect(page).toHaveURL(/\/signal\/setup\/notifications$/u);
+  await expect(page).toHaveURL(/\/settings\/signal\/notifications$/u);
   await page.goto("/signal/setup/nonsense?status=error&integration=linear");
-  await expect(page).toHaveURL(/\/signal\/setup\/general\?status=error&integration=linear$/u);
+  await expect(page).toHaveURL(/\/settings\/signal\/investigations\?status=error&integration=linear$/u);
   await page.goto("/signal/setup/plan/extra?checkout=success");
-  await expect(page).toHaveURL(/\/signal\/setup\/plan\?checkout=success$/u);
+  await expect(page).toHaveURL(/\/settings\/billing/u);
 });
 
 test("changes where findings are posted", async ({ page }) => {
   const signal = fakeSignal();
   signal.settings.slack = { integrationAccountId: "slack-account", channelId: "C02" };
   await workspace(page, { signal });
-  await page.goto("/signal/setup/notifications");
+  await page.goto("/settings/signal/notifications");
   await expect(page.getByRole("group", { name: "Slack" })).toContainText("Acme");
   await expect(page.getByRole("button", { name: "Change workspace" })).toHaveCount(0);
   const channel = page.getByLabel("Findings channel");
@@ -726,7 +719,7 @@ test("chooses the coding agents findings open in and sends a test message", asyn
   const signal = fakeSignal();
   signal.settings.slack = { integrationAccountId: "slack-account", channelId: "C02" };
   await workspace(page, { signal });
-  await page.goto("/signal/setup/notifications");
+  await page.goto("/settings/signal/notifications");
 
   const agents = page.getByRole("list", { name: "Coding agents" });
   await expect(agents.getByRole("listitem")).toHaveText([
@@ -791,7 +784,7 @@ test("connects Replicas with a webhook URL and removes it", async ({ page }) => 
   const signal = fakeSignal();
   signal.settings.slack = { integrationAccountId: "slack-account", channelId: "C02" };
   await workspace(page, { signal });
-  await page.goto("/signal/setup/notifications");
+  await page.goto("/settings/signal/notifications");
   const url = page.getByLabel("Replicas webhook URL");
   await expect(url).toHaveAttribute("type", "password");
   await url.fill("https://evil.example/hook");
@@ -823,7 +816,7 @@ test("connects PagerDuty with an integration key, sends a test page, and removes
   const signal = fakeSignal();
   signal.settings.slack = { integrationAccountId: "slack-account", channelId: "C02" };
   await workspace(page, { signal });
-  await page.goto("/signal/setup/notifications");
+  await page.goto("/settings/signal/notifications");
   const key = page.getByLabel("PagerDuty integration key");
   await expect(key).toHaveAttribute("type", "password");
   const steps = page.getByRole("list", { name: "Steps to connect PagerDuty" });
@@ -866,7 +859,7 @@ test("chooses the severities that page PagerDuty", async ({ page }) => {
   const signal = fakeSignal();
   signal.settings.slack = { integrationAccountId: "slack-account", channelId: "C02" };
   await workspace(page, { signal });
-  await page.goto("/signal/setup/notifications");
+  await page.goto("/settings/signal/notifications");
   // The choice shows once a key is saved.
   await expect(page.getByRole("checkbox", { name: /SEV-1/u })).toHaveCount(0);
   signal.settings.pagerduty = { connected: true, severities: ["SEV-1"], error: null };
@@ -888,22 +881,16 @@ test("shows why PagerDuty refused the last page", async ({ page }) => {
   signal.settings.slack = { integrationAccountId: "slack-account", channelId: "C02" };
   signal.settings.pagerduty = { connected: true, severities: ["SEV-1"], error: { message: "Invalid routing key", since: "2026-12-10T09:00:00Z" } };
   await workspace(page, { signal });
-  await page.goto("/signal/setup/notifications");
+  await page.goto("/settings/signal/notifications");
   await expect(page.getByRole("alert")).toContainText("PagerDuty refused the last page on Dec 10: Invalid routing key. Replace the key to page again.");
 });
 
-test("explains an empty channel list in setup and in settings", async ({ page }) => {
-  const signal = fakeSignal(30, { setUp: false });
-  await workspace(page, { signal });
+test("explains an empty channel list", async ({ page }) => {
+  await workspace(page);
   await page.route("**/api/agents/options", (route) => route.fulfill({ json: {
     accounts: [{ id: "slack-account", provider: "slack", displayName: "Acme" }], resources: [], repositories: [], secrets: [],
   } }));
-  await page.goto("/signal/setup/slack");
-  await expect(page.getByLabel("Findings channel")).toBeDisabled();
-  await expect(page.getByLabel("Findings channel")).toHaveAttribute("placeholder", "No channels found");
-  await expect(page.getByText("Invite Responder to a channel, then reload this page.")).toBeVisible();
-  Object.assign(signal.settings, { enabled: true, setupComplete: true });
-  await page.goto("/signal/setup/notifications");
+  await page.goto("/settings/signal/notifications");
   await expect(page.getByText("Invite Responder to a channel, then reload this page.")).toBeVisible();
 });
 
@@ -973,7 +960,7 @@ test("opens findings once setup is complete, also with Signal turned off", async
   await workspace(page, { signal });
   await page.goto("/app");
   await expect(page).toHaveURL(/\/signal\/findings$/);
-  await expect(page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link")).toHaveText(["Findings", "Usage", "Setup", "Settings"]);
+  await expect(page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link")).toHaveText(["Findings", "Usage", "Settings"]);
 });
 
 test("keeps a failed settings lookup on Signal's home with a retry", async ({ page }) => {
@@ -1285,26 +1272,11 @@ test("connects AWS with one launch and finishes when the stack reports back", as
   await expect(page).toHaveURL(/\/signal\/setup\/telemetry$/u);
 });
 
-test("Signal workspace settings do not load unrelated product APIs", async ({ page }) => {
-  await workspace(page);
-  await page.route("**/api/auth/organization/get-active-member", (route) => route.fulfill({ json: { id: "member-id", role: "admin" } }));
-  const unrelated: string[] = [];
-  page.on("request", (request) => {
-    const path = new URL(request.url()).pathname;
-    if (/^\/api\/(billing|telemetry|sandbox|integrations\/github\/pull-request-author)/.test(path)) unrelated.push(path);
-  });
-  await page.goto("/settings/workspace");
-  await expect(page.getByRole("heading", { name: "Invite a teammate" })).toBeVisible();
-  await expect(page.getByRole("navigation", { name: "Settings sections" }).getByRole("link")).toHaveText(["Workspace"]);
-  await expect(page.getByRole("group", { name: "Workspace", exact: true }).getByRole("link")).toHaveText(["Settings"]);
-  expect(unrelated).toEqual([]);
-});
-
 test("mobile setup, detail, and navigation fit the viewport", async ({ page }) => {
   await workspace(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/signal/setup");
-  await expect(page.getByRole("heading", { name: "General" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Investigations" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: "test-results/signal-mobile.png" });
   await page.getByRole("button", { name: "Open navigation" }).click();

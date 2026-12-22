@@ -1,0 +1,59 @@
+.signal .billingSection__head { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 28px; }
+.billingSection__head > div { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+.signal .billingSection__head p { color: #666; }
+.signal .billingSection__head h3 { color: #121212; font-size: 14px; font-weight: 600; line-height: 23px; }
+.signal .billingMonth { flex-shrink: 0; border-radius: 6px; font-weight: 600; }
+.billingPage b { color: #202020; font-weight: 600; }
+.billingCard { padding: 0 20px; }
+.billingCard > * + * { border-top: .5px solid #00000014; }
+.billingPlan { display: flex; flex-direction: column; gap: 14px; padding: 20px 0; }
+.signal .billingPlan__facts p { color: #666; }
+.billingPlan__facts { display: flex; flex-direction: column; gap: 2px; }
+.billingPage .signalPlans { gap: 12px; }
+.billingPage .signalPlan { padding: 20px; }
+.signal.billingPage .signalPlanTerms p { color: #666; }
+.billingPage .signalPlanAction { padding-bottom: 0; }
+.billingPlan__facts strong { margin-right: 8px; color: #202020; font-weight: 600; }
+.signal .billingPlan__total { flex-shrink: 0; color: #121212; font-size: 24px; font-weight: 600; letter-spacing: -.02em; line-height: 32px; }
+.billingTrial { display: flex; flex-direction: column; gap: 10px; }
+.signal .billingTrial p { display: flex; justify-content: space-between; gap: 16px; color: #666; }
+.billingStart { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 14px 16px; border-radius: 6px; background: #fff; box-shadow: 0 0 0 .5px #00000014; }
+.billingStart > div { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.billingStart strong { color: #202020; font-weight: 600; }
+.signal .billingStart p:not(.signalError) { color: #666; }
+.billingStart .dsButton { flex-shrink: 0; }
+.billingPage .spendChart { margin-top: 6px; }
+.billingPage .spendChart__body { height: 152px; }
+.billingPage .spendChart__axis { padding-inline: 0; border: 0; background: none; box-shadow: none; }
+.billingPage .spendChart__area { fill: var(--signal-chart); }
+.billingPage .spendChart__usage { stroke: var(--signal-chart); }
+.billingPage .spendChart__forecast { stroke: #8c8c8c; }
+.billingPage .spendChart__swatch--usage { background: var(--signal-chart); }
+.billingPage .spendChart__swatch--forecast { background: #8c8c8c; }
+.billingSignals { margin: 0; padding: 0; list-style: none; }
+.billingSignals li { display: flex; align-items: center; gap: 16px; min-height: 44px; }
+.billingSignals li + li { border-top: .5px solid #00000014; }
+.billingSignals strong { width: 88px; flex-shrink: 0; color: #202020; font-weight: 600; }
+.billingSignals__bar { flex: 1; height: 6px; border-radius: 999px; overflow: hidden; background: #e6e6e6; }
+.billingSignals__bar span { display: block; height: 100%; background: var(--signal-chart); }
+.billingSignals__bytes { width: 80px; flex-shrink: 0; color: #666; text-align: right; }
+.billingSignals__cost { width: 64px; flex-shrink: 0; color: #202020; font-weight: 600; text-align: right; }
+.signal .billingCancel { color: #b33d43; }
+.billingLimit { display: flex; flex-shrink: 0; align-items: center; gap: 8px; }
+.billingLimit input { width: 120px; height: 28px; padding: 0 8px; border: 0; border-radius: 4px; background: #fff; box-shadow: 0 0 0 .5px #00000024, inset 0 1px 1px #0000000d; color: #202020; font: 400 13px/20px var(--ds-font-sans); }
+.billingInvoices { padding: 20px 0 10px; border-top: .5px solid #00000014; }
+.billingInvoices > strong { color: #161616; font-weight: 600; }
+.billingInvoices ul { margin: 6px 0 0; padding: 0; list-style: none; }
+.billingInvoices li { display: grid; align-items: center; min-height: 36px; gap: 16px; grid-template-columns: 160px minmax(0, 1fr) 72px 92px 32px; }
+.billingInvoices b { text-align: right; }
+.billingInvoices__product, .billingInvoices__status { color: #666; }
+.billingInvoices__status { text-align: right; }
+.billingInvoices a { text-align: right; text-underline-offset: 2px; }
+.signal a.dsButton { text-decoration: none; }
+@media (max-width: 600px) {
+  .billingStart, .signal .billingSection__head { flex-wrap: wrap; }
+  .billingSignals__bar { display: none; }
+  .billingSignals strong { flex: 1; }
+  .billingInvoices li { grid-template-columns: minmax(0, 1fr) auto 32px; padding: 8px 0; }
+  .billingInvoices__product, .billingInvoices__status { display: none; }
+}

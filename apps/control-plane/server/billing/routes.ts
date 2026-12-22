@@ -4,6 +4,7 @@ import {
   changeAutomationPlan,
   resumeAutomationPlan,
   createBillingPortal,
+  billingIsEnabled,
   createPayAsYouGoCheckout,
   getAutomationBillingSummary,
   getBillingSummary,
@@ -13,6 +14,7 @@ import {
   organizationUsesUsageBilling,
   usagePeriodStart,
 } from "../../../../packages/core/src/billing/usage-billing.js";
+import { workspaceBillingAccount } from "../../../../packages/core/src/billing/workspace-account.js";
 import { getUsageBreakdown } from "../../../../packages/core/src/db/usage-breakdown.js";
 import {
   getUsageHistory,
@@ -188,6 +190,20 @@ export const billingRoutes = new Hono<{ Variables: { tenant: ActiveTenant } }>()
     } catch (error) {
       console.error("Unable to load billing summary", error);
       return context.json({ error: "Unable to load billing" }, 502);
+    }
+  })
+  // The card, billing email, and invoices shared by all the workspace's
+  // plans. The account is null when billing is off.
+  .get("/account", async (context) => {
+    const tenant = context.get("tenant");
+    const canManage = isWorkspaceAdmin(tenant.role);
+    if (!billingIsEnabled()) return context.json({ account: null, billingEnabled: false, canManage });
+    try {
+      const account = await workspaceBillingAccount(tenant.organizationId, customerData(tenant.user));
+      return context.json({ account, billingEnabled: true, canManage });
+    } catch (error) {
+      console.error("Unable to load the billing account", error);
+      return context.json({ error: "Unable to load your card and invoices" }, 502);
     }
   })
   // Whether the workspace needs Team to invite teammates, and the plan to

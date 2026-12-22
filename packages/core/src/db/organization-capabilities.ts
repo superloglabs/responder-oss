@@ -19,6 +19,48 @@ export function newOrganizationCapabilities(
   );
 }
 
+// The products a new workspace chooses between, and the capabilities each one
+// turns on. telemetry_payg comes first: a workspace must never hold telemetry
+// without the billing that pays for it.
+export const workspaceProductCapabilities = {
+  signal: ["signal"],
+  telemetry: ["telemetry_payg", "telemetry", "dashboards", "alerts"],
+} as const satisfies Record<string, readonly OrganizationCapability[]>;
+
+export type WorkspaceProduct = keyof typeof workspaceProductCapabilities;
+
+export const workspaceProducts = ["signal", "telemetry"] as const satisfies readonly WorkspaceProduct[];
+
+export function isWorkspaceProduct(value: unknown): value is WorkspaceProduct {
+  return workspaceProducts.some((product) => product === value);
+}
+
+// The products this deployment offers, with the capabilities each turns on
+// here. Null unless operators configured both: without a choice, new
+// organizations start with the configured capabilities.
+export function offeredWorkspaceProducts(
+  configured = process.env.RESPONDER_NEW_ORGANIZATION_CAPABILITIES,
+): Record<WorkspaceProduct, OrganizationCapability[]> | null {
+  const granted = new Set(newOrganizationCapabilities(configured));
+  if (!granted.has("signal") || !granted.has("telemetry")) return null;
+  return {
+    signal: workspaceProductCapabilities.signal.filter((capability) => granted.has(capability)),
+    telemetry: workspaceProductCapabilities.telemetry.filter((capability) => granted.has(capability)),
+  };
+}
+
+// What a new organization starts with. Where both products are offered it
+// gets neither until it chooses one, so it starts in onboarding with only the
+// capabilities that belong to no product.
+export function startingOrganizationCapabilities(
+  configured = process.env.RESPONDER_NEW_ORGANIZATION_CAPABILITIES,
+): OrganizationCapability[] {
+  const granted = newOrganizationCapabilities(configured);
+  if (!offeredWorkspaceProducts(configured)) return granted;
+  const chosenLater = new Set<OrganizationCapability>(Object.values(workspaceProductCapabilities).flat());
+  return ["onboarding", ...granted.filter((capability) => !chosenLater.has(capability) && capability !== "onboarding")];
+}
+
 export async function organizationHasCapability(
   organizationId: string,
   capability: OrganizationCapability,
@@ -104,12 +146,12 @@ export async function setOrganizationCapability(input: {
   enabled: boolean;
   organizationId: string;
   updatedBy: string;
-}): Promise<void> {
+}, executor: Database | Transaction = getDatabase()): Promise<void> {
   // The hosted private control room owns the allowlist UI and writes this
-  // shared table. The public application grants capabilities only to new
-  // organizations, from operator configuration, and has no route that lets
-  // an organization grant itself one.
-  await getDatabase()
+  // shared table. The public application grants capabilities to new
+  // organizations from operator configuration, and lets an owner or admin
+  // turn on a product the deployment offers.
+  await executor
     .insert(organizationCapabilities)
     .values({
       capability: input.capability,
@@ -131,10 +173,34 @@ export async function setOrganizationCapability(input: {
     });
 }
 
+// Makes the changes together, if the organization still has exactly the
+// capabilities they were decided from. Returns false, and changes nothing,
+// when it has others by now.
+export async function changeOrganizationCapabilities(input: {
+  changes: Array<{ capability: OrganizationCapability; enabled: boolean }>;
+  expected: readonly OrganizationCapability[];
+  organizationId: string;
+  updatedBy: string;
+}): Promise<boolean> {
+  const { changes, expected, organizationId, updatedBy } = input;
+  return getDatabase().transaction(async (transaction) => {
+    // Concurrent changes to one organization take turns.
+    await transaction.select({ id: organization.id }).from(organization)
+      .where(eq(organization.id, organizationId)).for("no key update");
+    const current = await listEnabledOrganizationCapabilities(organizationId, transaction);
+    if (current.length !== expected.length || current.some((capability) => !expected.includes(capability))) return false;
+    for (const change of changes) {
+      await setOrganizationCapability({ ...change, organizationId, updatedBy }, transaction);
+    }
+    return true;
+  });
+}
+
 export async function listEnabledOrganizationCapabilities(
   organizationId: string,
+  executor: Database | Transaction = getDatabase(),
 ): Promise<OrganizationCapability[]> {
-  const rows = await getDatabase()
+  const rows = await executor
     .select({ capability: organizationCapabilities.capability })
     .from(organizationCapabilities)
     .where(

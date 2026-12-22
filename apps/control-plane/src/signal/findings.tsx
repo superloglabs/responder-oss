@@ -96,7 +96,7 @@ export function SignalFindings() {
     {error && <p className="signalError" role="alert">{error}</p>}
     {findings.some((finding) => finding.locked) && <p className="signalLockedBanner" role="status">
       <IconLock size={14} aria-hidden="true" />Your free findings are used. Choose a plan to read locked findings and keep getting new ones.
-      <Link to="/signal/setup/plan">Choose a plan</Link>
+      <Link to="/settings/billing">Choose a plan</Link>
     </p>}
     {groups.map((group) => <section className="signalFindingGroup" key={group.key}>
       <h2>{group.label}</h2>

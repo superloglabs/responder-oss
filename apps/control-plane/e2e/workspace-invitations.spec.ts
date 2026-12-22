@@ -138,13 +138,12 @@ test("offers Team instead of the invite form on a plan with one seat", async ({ 
   await mockWorkspace(page, { billing: billing(true) });
   await page.goto("/settings/workspace");
 
-  await expect(page.getByRole("heading", { name: "Invite teammates on the Team plan" })).toBeVisible();
   await expect(page.getByText(
     "Your plan includes one seat. Team includes unlimited seats, $200 of usage credit and 500 machine hours each month, for $200 / month.",
   )).toBeVisible();
-  await expect(page.getByLabel("Email address")).toHaveCount(0);
+  await expect(page.getByRole("button", { exact: true, name: "Invite" })).toHaveCount(0);
 
-  await page.getByRole("link", { name: "Upgrade to Team" }).click();
+  await page.getByRole("link", { name: "See plans in Billing" }).click();
 
   const choosePlan = page.getByRole("dialog", { name: "Choose a plan" });
   await expect(choosePlan).toBeVisible();
@@ -156,39 +155,23 @@ test("keeps the invite form on a plan with teammates", async ({ page }) => {
   await mockWorkspace(page, { billing: billing(false) });
   await page.goto("/settings/workspace");
 
-  await expect(page.getByRole("heading", { name: "Invite a teammate" })).toBeVisible();
+  await page.getByRole("button", { exact: true, name: "Invite" }).click();
   await expect(page.getByLabel("Email address")).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Invite teammates on the Team plan" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "See plans in Billing" })).toHaveCount(0);
 });
 
-test("offers Signal's Team, with checkout, to a Signal workspace on Pro", async ({ page }) => {
+test("sends a Signal workspace on Pro to Billing for Team", async ({ page }) => {
   const team = { planId: "signal_max", name: "Team", price: 200, included: 100 };
   await mockWorkspace(page, {
     billing: billing(false),
     capabilities: ["signal"],
-    seats: [
-      { needsTeamPlan: true, extensionOffer: team },
-      { needsTeamPlan: false, extensionOffer: null },
-    ],
-  });
-  let checkout: unknown = null;
-  await page.route("**/api/signal/billing/checkout", async (route) => {
-    checkout = route.request().postDataJSON();
-    await route.fulfill({ json: { url: null } });
+    seats: [{ needsTeamPlan: true, extensionOffer: team }],
   });
   await page.goto("/settings/workspace");
 
-  await expect(page.getByRole("heading", { name: "Invite teammates on the Team plan" })).toBeVisible();
-  await expect(page.getByText(
-    "Your plan includes one seat. Team includes unlimited seats and 100 findings included each month, for $200 / month.",
-  )).toBeVisible();
-  await expect(page.getByLabel("Email address")).toHaveCount(0);
-
-  await page.getByRole("button", { name: "Upgrade to Team" }).click();
-
-  expect(checkout).toEqual({ planId: "signal_max", returnTo: "/settings/workspace" });
-  await expect(page.getByLabel("Email address")).toBeVisible();
-  await expect(page.getByText("You're on Team. Invite your teammates.")).toBeVisible();
+  await expect(page.getByText("Your plan includes one seat. Team includes unlimited seats, for $200 / month.")).toBeVisible();
+  await expect(page.getByRole("button", { exact: true, name: "Invite" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "See plans in Billing" })).toHaveAttribute("href", "/settings/billing");
 });
 
 test("offers Team when the server refuses an invitation for the plan", async ({ page }) => {
@@ -201,10 +184,10 @@ test("offers Team when the server refuses an invitation for the plan", async ({ 
   });
   await page.goto("/settings/workspace");
 
+  await page.getByRole("button", { exact: true, name: "Invite" }).click();
   await page.getByLabel("Email address").fill("grace@example.com");
-  await page.getByRole("button", { name: "Invite", exact: true }).click();
+  await page.getByLabel("Email address").press("Enter");
 
-  await expect(page.getByRole("heading", { name: "Invite teammates on the Team plan" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Upgrade to Team" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "See plans in Billing" })).toBeVisible();
   await expect(page.getByText("Inviting teammates needs the Team plan.")).toHaveCount(0);
 });

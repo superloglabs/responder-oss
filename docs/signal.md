@@ -15,12 +15,17 @@ agents, and start no automations. Signal setup reads `GET
 pages, dashboards, alerts, and error notifications still need `telemetry`.
 
 For a newly created local workspace, set
-`RESPONDER_NEW_ORGANIZATION_CAPABILITIES=signal` before creating it.
+`RESPONDER_NEW_ORGANIZATION_CAPABILITIES=signal` before creating it. With
+`telemetry` listed too, the workspace chooses its product first; see
+[Choosing a product](architecture.md#choosing-a-product).
 
 The pages read and write `/api/signal/*`, which a deployment serves through its
 extension service (`RESPONDER_EXTENSION_*`, see `.env.example`). Without one,
 those requests fail and the pages show their errors.
 
+- **Setup** ends once Signal is turned on. After that the same settings are in
+  Settings, under Signal: Investigations, Sources, and Notifications
+  (`/settings/signal/*`). Where the deployment bills, the plan is in Billing.
 - **Setup** shows the workspace's real connections. Providers with their own
   connection dialog open it here; OAuth providers return to the same step.
   Google Cloud and OpenTelemetry link to their settings pages. The manage

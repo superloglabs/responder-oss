@@ -60,29 +60,6 @@ body:has(.appShell--investigation) {
   line-height: 20px;
 }
 
-.appShell--settings .settingsTabs {
-  min-height: 42px;
-  border-bottom-color: var(--ds-border-subtle);
-}
-
-.appShell--settings .settingsTabs a {
-  height: 42px;
-  color: var(--ds-text-disabled);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-}
-
-.appShell--settings .settingsTabs a:hover,
-.appShell--settings .settingsTabs a:focus-visible,
-.appShell--settings .settingsTabs a.isActive {
-  color: var(--ds-text-primary);
-}
-
-.appShell--settings .settingsTabs a.isActive {
-  border-bottom-color: var(--ds-text-primary);
-}
-
 .appShell--settings .workspaceSettings {
   width: 100%;
   gap: 32px;
@@ -5239,32 +5216,6 @@ button:disabled {
     width: 100%;
     min-width: 0;
   }
-}
-
-.settingsTabs {
-  min-height: 34px;
-  margin-top: -24px;
-  display: flex;
-  align-items: flex-end;
-  gap: 24px;
-  border-bottom: 1px solid var(--border);
-}
-
-.settingsTabs a {
-  height: 34px;
-  border-bottom: 1px solid transparent;
-  color: var(--dim);
-  font-size: 12px;
-}
-
-.settingsTabs a:hover,
-.settingsTabs a:focus-visible,
-.settingsTabs a.isActive {
-  color: var(--foreground);
-}
-
-.settingsTabs a.isActive {
-  border-bottom-color: var(--foreground);
 }
 
 .workspaceSettings {

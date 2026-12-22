@@ -18,7 +18,7 @@ export function ConnectionRow({ provider, name, description, connected, onConnec
   return <div className="signalConnection">
     <span className="signalLogoSlot"><SignalLogo provider={provider} /></span>
     <div className="signalConnection__label">
-      <div>{name}{provider === "otel" && <small> · Recommended</small>}</div>
+      <div>{name}</div>
       <p>{description}</p>
     </div>
     <div className="signalConnection__actions">

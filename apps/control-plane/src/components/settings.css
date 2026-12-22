@@ -1,11 +1,30 @@
+.appShell--workspace.appShell--settings .workspaceContent:has(> .settingsShell) { max-width: calc(1024px + 80px); }
+.settingsShell { display: flex; flex-direction: column; gap: 36px; margin-top: 24px; }
+.settingsShell > .workspaceHeading { padding: 0; }
+.settingsShell > .workspaceHeading h1 { color: #121212; font-size: 15px; font-weight: 600; line-height: 23px; }
+.settingsShell > .workspaceHeading svg { color: #444; }
+.settingsShell__columns { display: flex; align-items: flex-start; gap: 64px; }
+.settingsShell__content { padding-top: 2px;  display: flex; flex: 1; min-width: 0; max-width: 760px; flex-direction: column; gap: 32px; }
+.settingsMenu { position: sticky; top: 24px; display: flex; flex-direction: column; gap: 20px; width: 200px; flex-shrink: 0; }
+.settingsMenu__group { display: flex; flex-direction: column; gap: 2px; }
+.settingsMenu__label { padding: 0 10px 4px; color: #888; font-size: 11px; font-weight: 500; line-height: 16px; }
+.settingsMenu a { display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 6px; color: #5d5d5d; font-size: 13px; font-weight: 500; line-height: 20px; text-decoration: none; white-space: nowrap; }
+.settingsMenu a:hover { background: #ededed; }
+.settingsMenu a.isActive { background: #e3e3e3; color: #121212; font-weight: 600; }
+.settingsMenu a:focus-visible { outline: 2px solid #4e58f9; outline-offset: 2px; }
+@media (max-width: 860px) {
+  .settingsShell { margin-top: 0; }
+  .settingsShell__columns { flex-direction: column; align-items: stretch; gap: 24px; }
+  .settingsShell__content { flex: none; width: 100%; }
+  .settingsMenu { position: static; flex-direction: row; width: auto; padding-bottom: 8px; overflow-x: auto; }
+  .settingsMenu__group { flex-direction: row; align-items: center; }
+  .settingsMenu__label { padding: 0 4px 0 0; }
+}
 .appShell--workspace.appShell--settings .workspaceContent { gap: 28px; }
 .settingsPageHeading { display: flex; flex-direction: column; gap: 28px; }
 .settingsPageHeading .workspaceHeading { min-height: 24px; }
 .settingsPageHeading__navigation { display: flex; flex-direction: column; gap: 20px; }
 .settingsPageHeading__navigation > p { margin: 0; color: #666; font-size: 13px; line-height: 20px; }
-.appShell--workspace.appShell--settings .settingsTabs { display: flex; gap: 28px; min-height: 36px; margin: 0; padding: 0; border-bottom: 1px solid #e6e8ec; overflow-x: auto; }
-.appShell--workspace.appShell--settings .settingsTabs a { display: flex; align-items: flex-start; flex-shrink: 0; height: 36px; padding: 0 0 12px; border-bottom: 2px solid transparent; color: #666; font-size: 13px; font-weight: 400; line-height: 20px; }
-.appShell--workspace.appShell--settings .settingsTabs a.isActive { border-bottom-color: #4e58f9; color: #1a1a1a; font-weight: 500; }
 .appShell--workspace.appShell--settings .integrationBento { width: 100%; }
 .appShell--workspace.appShell--settings .integrationRows { gap: 28px; }
 .settingsIntegrationSection { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
@@ -137,7 +156,6 @@
   .appShell--workspace.appShell--settings .inviteForm__controls input { flex-basis: 100%; }
   .appShell--workspace.appShell--settings .tagModeSettings .contextIntegrationCatalog__header { flex-direction: column; align-items: stretch; gap: 12px; }
   .appShell--workspace.appShell--settings .tagModeSettings .contextToolbar { gap: 16px; }
-  .appShell--workspace.appShell--settings .settingsTabs { gap: 20px; }
 }
 .appShell--workspace.appShell--settings .inviteForm__controls { height: auto; align-items: center; }
 .appShell--workspace.appShell--settings .tagModeSettings .contextIntegrationCategories { max-height: 358px; overflow-y: auto; }

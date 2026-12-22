@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { AppShell } from "../components/app-shell";
-import { SettingsHeading } from "../components/settings-heading";
+import { SettingsShell } from "../components/settings-shell";
 import { CodeBlock, Tabs } from "../design-system";
 import {
   mcpClientSetups,
@@ -33,9 +32,7 @@ export function McpSettingsPage() {
   }
 
   return (
-    <AppShell active="settings" density="settings" redesigned>
-      <SettingsHeading active="mcp" />
-
+    <SettingsShell active="mcp">
       <section className="workspaceSettings">
         <p className="memberAccessNote">
           Connect Superlog to Claude, Cursor, or another{" "}
@@ -90,6 +87,6 @@ export function McpSettingsPage() {
           <code>Authorization: Bearer &lt;key&gt;</code> instead.
         </p>
       </section>
-    </AppShell>
+    </SettingsShell>
   );
 }

@@ -13,19 +13,15 @@ import {
   fetchTelemetryUsage,
   startCardCheckout,
   fetchWorkspaceHome,
-  type TelemetryUsage,
   type WorkspaceHome,
 } from "../workspace-home-api";
 import {
-  cardLabel,
   cardStep,
   formatBytes,
   freeWeek as freeWeekFrom,
   freeWeekEnd,
-  freeWeekPlan,
   formatDollars,
   newErrorDays,
-  planSummary,
   setupSteps,
   shortAge,
   timeAgo,
@@ -270,7 +266,7 @@ function SignalCard({ billing: loaded, findings: findingsLoad }: {
   const free = billing ? onFreeFindings(billing) : false;
   if (!billing || (!billing.plan && !free)) {
     return (
-      <HomeCard subtitle="Off" title="Signal" to="/signal/setup">
+      <HomeCard subtitle="Off" title="Signal" to={billing ? "/signal/setup" : "/settings/workspace"}>
         <div className="homeCard__empty">
           <span className="homeCard__emptyIcon" aria-hidden="true">
             <svg fill="none" height="14" viewBox="0 0 24 24" width="14"><path d="M5 21V5m0 0c5-5 9 5 14 0v11c-5 5-9-5-14 0" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" /></svg>
@@ -301,43 +297,6 @@ function SignalCard({ billing: loaded, findings: findingsLoad }: {
           { label: "Latest", value: findingsState ?? (latest ? timeAgo(latest.postedAt) : "None yet") },
         ]} />
         {findingsLoad.error ? <p className="homeError" role="alert">{findingsLoad.error}</p> : null}
-      </div>
-    </HomeCard>
-  );
-}
-
-function BillingCard({ error, signalPrice, usage, week }: {
-  error: string | undefined;
-  signalPrice: number | null;
-  usage: TelemetryUsage | undefined;
-  week: FreeWeek | null;
-}) {
-  if (!usage) {
-    return (
-      <HomeCard subtitle={error ? "Couldn't load" : "Loading…"} title="Billing" to="/settings/usage">
-        {error ? <p className="homeError" role="alert">{error}</p> : <div />}
-      </HomeCard>
-    );
-  }
-  const plan = week
-    ? freeWeekPlan(week)
-    : planSummary(usage.accountUnavailable ? "unavailable" : usage.account?.plan ?? null, usage.trialDays);
-  const rate = signalPrice ? `$${signalPrice}/mo + $${usage.pricePerGb}/GB` : `$${usage.pricePerGb} per GB`;
-  const card = cardLabel(usage.account?.card ?? null);
-  const billed = usage.metered && usage.billingEnabled;
-  return (
-    <HomeCard subtitle={usage.metered ? "Pay as you go" : "Not billed per GB"} title="Billing" to="/settings/usage">
-      <div className="homeCard__body">
-        {billed ? (
-          <div className="homeCard__lead"><span>{plan.label}</span><strong>{plan.value}</strong></div>
-        ) : null}
-        <HomeRows rows={[
-          { label: billed && (plan.label === "Free trial" || (week && !week.ended)) ? "Then" : "Rate", value: rate },
-          ...(card ? [{ label: "Card", value: card }] : week ? [{ label: "Card", value: "Not added" }] : []),
-        ]} />
-        <p className="homeCard__note">
-          {usage.spendLimitCents ? <>Limit {formatDollars(usage.spendLimitCents / 100)} a month</> : <>No spend limit <span>·</span> <u>Add limit</u></>}
-        </p>
       </div>
     </HomeCard>
   );
@@ -395,7 +354,7 @@ export function WorkspaceHomePage() {
                   {week && !week.ended ? <> <span>·</span> free until {freeWeekEnd(week)}</> : null}
                 </p>
               </div>
-              <DetailsLink to="/settings/usage">Usage details</DetailsLink>
+              <DetailsLink to="/settings/billing">Usage details</DetailsLink>
             </div>
             {spend ? <SpendChart summary={spend} /> : <div className="spendChart spendChart--loading" />}
             {usage.error ? <p className="homeError" role="alert">{usage.error}</p> : null}
@@ -412,7 +371,6 @@ export function WorkspaceHomePage() {
               </div>
             </HomeCard>
             <SignalCard billing={signal ? signalBilling : { value: null }} findings={findings} />
-            <BillingCard error={usage.error} signalPrice={signalPrice} usage={usage.value} week={week} />
           </div>
         </div>
 

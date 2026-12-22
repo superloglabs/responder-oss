@@ -6,7 +6,6 @@ import {
   formatDollars,
   cardStep,
   freeWeek,
-  freeWeekPlan,
   monthLabel,
   newErrorDays,
   planSummary,
@@ -81,8 +80,8 @@ describe("spendChart labels", () => {
   const summary = (totalCost: number) => ({ daily: [{ cumulative: totalCost, day: "2026-12-01" }], daysInMonth: 31, forecast: null, totalCost });
 
   it("keeps small ticks apart", () => {
-    expect(spendChart(summary(0.012), 300, 100).labels).toEqual(["$0.015", "$0.010", "$0.005", "$0"]);
-    expect(spendChart(summary(0.001), 300, 100).labels).toEqual(["$0.0015", "$0.0010", "$0.0005", "$0"]);
+    expect(spendChart(summary(0.012), 300, 100).labels).toEqual(["$0.03", "$0.02", "$0.01", "$0"]);
+    expect(spendChart(summary(0.000005), 300, 100).labels).toEqual(["$0.03", "$0.02", "$0.01", "$0"]);
   });
 
   it("uses cents for ordinary amounts", () => {
@@ -159,11 +158,9 @@ describe("free week", () => {
       detail: "Telemetry is free until Dec 15. Add a card to keep it flowing after that, at $0.04 per GB.",
       title: "Add a card",
     });
-    expect(freeWeekPlan(open)).toEqual({ label: "Free until", value: "Dec 15" });
 
     const ended = freeWeek("2026-12-09T09:00:00.000Z", now)!;
     expect(ended.ended).toBe(true);
     expect(cardStep(ended, 0.04).detail).toBe("Add a card to turn telemetry back on. You pay $0.04 per GB from then.");
-    expect(freeWeekPlan(ended)).toEqual({ label: "Free week", value: "Ended" });
   });
 });

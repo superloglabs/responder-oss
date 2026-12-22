@@ -7,10 +7,9 @@ import {
   type AutomationCredential,
   type AutomationModelProvider,
 } from "../automations-api";
-import { AppShell } from "../components/app-shell";
 import { AutomationSubscriptionConnect } from "../components/automation-subscription-connect";
 import "../components/automation-model-picker.css";
-import { SettingsHeading } from "../components/settings-heading";
+import { SettingsShell } from "../components/settings-shell";
 import { MemberListSkeleton } from "../components/screen-skeletons";
 import { useDocumentTitle } from "../use-document-title";
 import { automationModelProviders, modelProvider } from "../../../../packages/core/src/automations/model-providers";
@@ -117,9 +116,7 @@ export function ModelAccessSettingsPage() {
   ) ?? [];
 
   return (
-    <AppShell active="settings" density="settings" redesigned>
-      <SettingsHeading active="models" />
-
+    <SettingsShell active="models">
       <section className="workspaceSettings">
         <p className="memberAccessNote">
           When you connect an API key, every automation that uses that
@@ -251,6 +248,6 @@ export function ModelAccessSettingsPage() {
           )}
         </div>
       </section>
-    </AppShell>
+    </SettingsShell>
   );
 }

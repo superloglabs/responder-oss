@@ -24,7 +24,9 @@ function setup(overrides: Partial<McpSignupRouteDependencies> = {}) {
     getUserId: vi.fn(async () => userId),
     grantCapability: vi.fn(async () => undefined),
     hasCapability: vi.fn(async () => true),
+    offersTelemetry: vi.fn(() => false),
     paygWorkspaces: vi.fn(async () => []),
+    planStarted: vi.fn(async () => false),
     signalPlan: vi.fn(async () => false),
     status: vi.fn(async () => ({ active: false, cardlessEndsAt: null, required: true, trialEndsAt: null })),
     verifyQuery: vi.fn(async (query: string) => query === oauthQuery),
@@ -55,7 +57,10 @@ describe("MCP sign-up routes", () => {
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({ id: organizationId, trialRequired: true });
     expect(dependencies.createOrganization).toHaveBeenCalledWith(expect.objectContaining({ name: "Acme", slug: "acme" }));
-    expect(vi.mocked(dependencies.grantCapability).mock.calls.map(([call]) => call.capability)).toEqual([...mcpSignupCapabilities]);
+    expect(vi.mocked(dependencies.grantCapability).mock.calls.map(([call]) => call.capability)).toEqual([...mcpSignupCapabilities, "onboarding"]);
+    expect(dependencies.grantCapability).toHaveBeenLastCalledWith({
+      capability: "onboarding", enabled: false, organizationId, updatedBy: userId,
+    });
     expect(mcpSignupCapabilities[0]).toBe("telemetry_payg");
     expect(dependencies.grantCapability).toHaveBeenCalledWith({
       capability: "telemetry", enabled: true, organizationId, updatedBy: userId,
@@ -77,7 +82,7 @@ describe("MCP sign-up routes", () => {
 
     expect(response.status).toBe(201);
     expect(dependencies.verifyQuery).not.toHaveBeenCalled();
-    expect(vi.mocked(dependencies.grantCapability).mock.calls.map(([call]) => call.capability)).toEqual([...mcpSignupCapabilities]);
+    expect(vi.mocked(dependencies.grantCapability).mock.calls.map(([call]) => call.capability)).toEqual([...mcpSignupCapabilities, "onboarding"]);
     expect(console.info).toHaveBeenCalledWith(expect.stringContaining("agent_signup_workspace_created"));
   });
 
@@ -366,5 +371,36 @@ describe("MCP sign-up routes", () => {
     const { app } = setup({ hasCapability: vi.fn(async () => false) });
 
     expect((await app.request("https://superlog.test/api/mcp-signup/trial")).status).toBe(404);
+  });
+
+  it("lets a Signal workspace start the trial where Telemetry is offered", async () => {
+    const { app, dependencies, post } = setup({
+      hasCapability: vi.fn(async (_organizationId: string, capability: string) => capability === "signal"),
+      offersTelemetry: vi.fn(() => true),
+    });
+
+    const before = await app.request("https://superlog.test/api/mcp-signup/trial");
+    expect(await before.json()).toMatchObject({ active: false, billingEnabled: true, canStart: true });
+    expect(dependencies.status).not.toHaveBeenCalled();
+    // Connecting an MCP client doesn't ask it for the trial.
+    expect((await app.request("https://superlog.test/api/mcp-signup/trial?signal=1")).status).toBe(404);
+
+    const started = await post("/trial", { flow: "onboarding", source: "datadog" });
+    expect(started.status).toBe(200);
+    expect(dependencies.createCheckout).toHaveBeenCalledWith(
+      organizationId,
+      expect.stringMatching(/\/onboarding\/telemetry\/send\?status=started&from=datadog$/u),
+      expect.anything(),
+    );
+  });
+
+  it("refuses the trial to a workspace whose telemetry is not billed per GB", async () => {
+    const { app, post } = setup({
+      hasCapability: vi.fn(async (_organizationId: string, capability: string) => capability === "telemetry"),
+      offersTelemetry: vi.fn(() => true),
+    });
+
+    expect((await app.request("https://superlog.test/api/mcp-signup/trial")).status).toBe(404);
+    expect((await post("/trial", { flow: "onboarding" })).status).toBe(404);
   });
 });

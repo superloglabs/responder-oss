@@ -7,6 +7,7 @@ import {
 } from "./routes.js";
 
 const mocks = vi.hoisted(() => ({
+  billingIsEnabled: vi.fn(() => true),
   cancelAutomationPlan: vi.fn(),
   changeAutomationPlan: vi.fn(),
   countWorkspacePeople: vi.fn(),
@@ -19,10 +20,12 @@ const mocks = vi.hoisted(() => ({
   organizationHasCapability: vi.fn(),
   organizationUsesUsageBilling: vi.fn(),
   tenant: vi.fn(),
+  workspaceBillingAccount: vi.fn(),
 }));
 
 vi.mock("../tenant.js", () => ({ getActiveTenant: mocks.tenant }));
 vi.mock("../../../../packages/core/src/billing/autumn.js", () => ({
+  billingIsEnabled: mocks.billingIsEnabled,
   automationPlanIncludesTeammates: (value: unknown) => value === "automation_team",
   cancelAutomationPlan: mocks.cancelAutomationPlan,
   changeAutomationPlan: mocks.changeAutomationPlan,
@@ -32,6 +35,9 @@ vi.mock("../../../../packages/core/src/billing/autumn.js", () => ({
   getBillingSummary: mocks.getBillingSummary,
   isAutomationPaidPlanId: (value: unknown) => value === "automation_pro" || value === "automation_team",
   resumeAutomationPlan: vi.fn(),
+}));
+vi.mock("../../../../packages/core/src/billing/workspace-account.js", () => ({
+  workspaceBillingAccount: mocks.workspaceBillingAccount,
 }));
 vi.mock("../../../../packages/core/src/billing/usage-billing.js", () => ({
   organizationUsesUsageBilling: mocks.organizationUsesUsageBilling,
@@ -419,5 +425,26 @@ describe("billing routes", () => {
 
     expect((await app.request("/api/billing")).status).toBe(401);
     expect(mocks.getBillingSummary).not.toHaveBeenCalled();
+  });
+
+  it("returns the card and invoices all plans share", async () => {
+    signIn("member");
+    const account = { card: { brand: "visa", last4: "4242" }, email: "rob@example.com", invoices: [] };
+    mocks.workspaceBillingAccount.mockResolvedValue(account);
+
+    const response = await app.request("/api/billing/account");
+
+    expect(await response.json()).toEqual({ account, billingEnabled: true, canManage: false });
+    expect(mocks.workspaceBillingAccount).toHaveBeenCalledWith(`workspace-${workspaceCount}`, { email: "rob@example.com", name: "Rob" });
+  });
+
+  it("has no account while billing is off, and says so when billing can't be read", async () => {
+    signIn();
+    mocks.billingIsEnabled.mockReturnValueOnce(false);
+    expect(await (await app.request("/api/billing/account")).json()).toEqual({ account: null, billingEnabled: false, canManage: true });
+
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.workspaceBillingAccount.mockRejectedValue(new Error("down"));
+    expect((await app.request("/api/billing/account")).status).toBe(502);
   });
 });

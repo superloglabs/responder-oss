@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { newOrganizationCapabilities, withSignupLock } from "./organization-capabilities.js";
+import {
+  newOrganizationCapabilities,
+  offeredWorkspaceProducts,
+  startingOrganizationCapabilities,
+  withSignupLock,
+} from "./organization-capabilities.js";
 
 describe("newOrganizationCapabilities", () => {
   it("defaults to no capabilities", () => {
@@ -17,6 +22,30 @@ describe("newOrganizationCapabilities", () => {
     expect(
       newOrganizationCapabilities("automations,billing,automations"),
     ).toEqual(["automations"]);
+  });
+});
+
+describe("the product choice of a new organization", () => {
+  const both = "signal,alerts,telemetry,telemetry_payg,dashboards,slack_post_only";
+
+  it("is offered when operators configured both products", () => {
+    expect(offeredWorkspaceProducts(both)).toEqual({
+      signal: ["signal"],
+      telemetry: ["telemetry_payg", "telemetry", "dashboards", "alerts"],
+    });
+    // Only what operators configured is turned on.
+    expect(offeredWorkspaceProducts("signal,telemetry")).toEqual({ signal: ["signal"], telemetry: ["telemetry"] });
+  });
+
+  it("starts the organization in onboarding with neither product", () => {
+    expect(startingOrganizationCapabilities(both)).toEqual(["onboarding", "slack_post_only"]);
+  });
+
+  it("is skipped when only one product, or none, is configured", () => {
+    for (const configured of ["signal,automations", "telemetry,telemetry_payg", "automations", ""]) {
+      expect(offeredWorkspaceProducts(configured)).toBeNull();
+      expect(startingOrganizationCapabilities(configured)).toEqual(newOrganizationCapabilities(configured));
+    }
   });
 });
 

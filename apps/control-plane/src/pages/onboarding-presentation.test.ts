@@ -33,6 +33,8 @@ describe("onboarding steps", () => {
     expect(onboardingStepAtPath("/onboarding/")).toBe("code");
     expect(onboardingStepAtPath("/onboarding")).toBe("code");
     expect(onboardingStepAtPath("/onboarding-guide")).toBeNull();
+    expect(onboardingStepAtPath("/onboarding/product")).toBeNull();
+    expect(onboardingStepAtPath("/onboarding/telemetry")).toBeNull();
     expect(onboardingStepAtPath("/app")).toBeNull();
   });
 });

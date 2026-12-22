@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import { connectionHandoffUrl } from "../connection-handoff";
 import { pendingAutomationDraft } from "./automation-draft";
-import { AppShell } from "../components/app-shell";
 import {
   DatadogConnectionDialog,
 } from "../components/datadog-site-dialog";
@@ -34,7 +33,7 @@ import { ProviderGlyph } from "../components/icons";
 import { MagnifyingGlassIcon, XIcon } from "@phosphor-icons/react";
 import { providerDisplayName } from "../components/provider-glyphs";
 import { connectionErrorDetail } from "../connection-errors";
-import { SettingsHeading } from "../components/settings-heading";
+import { SettingsShell } from "../components/settings-shell";
 import { IntegrationSettingsSkeleton } from "../components/screen-skeletons";
 import { useDocumentTitle } from "../use-document-title";
 import { githubNeedsReconnect, integrationActionUrl } from "./settings-presentation";
@@ -283,9 +282,7 @@ export function SettingsPage() {
   );
 
   return (
-    <AppShell active="integrations" density="settings" redesigned>
-      <SettingsHeading active="integrations" />
-
+    <SettingsShell active="integrations">
       {notice ? (
         <p
           className={`settingsNotice settingsNotice--${notice.tone}`}
@@ -327,7 +324,7 @@ export function SettingsPage() {
           </div>
         ) : null}
       </section>
-    </AppShell>
+    </SettingsShell>
   );
 }
 
@@ -451,13 +448,13 @@ function DefaultIntegrationCard({
     if (!actionUrl || isConnecting) return;
     // Jira is connected and set up from Signal's own pages.
     if (integration.id === "jira") {
-      window.location.assign("/signal/setup/context/jira");
+      window.location.assign("/settings/signal/sources/jira");
       return;
     }
     // Render is connected and set up from Signal's own pages, which also
     // choose the services to read.
     if (integration.id === "render") {
-      window.location.assign("/signal/setup/telemetry/render");
+      window.location.assign("/settings/signal/sources/render");
       return;
     }
     if (integration.id === "datadog") {

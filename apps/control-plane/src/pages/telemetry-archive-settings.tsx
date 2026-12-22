@@ -1,8 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { awsRegions } from "@responder/core/integrations/aws-regions";
-import { AppShell } from "../components/app-shell";
 import { MemberListSkeleton } from "../components/screen-skeletons";
-import { SettingsHeading } from "../components/settings-heading";
+import { SettingsShell } from "../components/settings-shell";
 import { Checkbox, SelectField, TextField, type SelectOption } from "../design-system";
 import {
   checkTelemetryArchive,
@@ -75,9 +74,7 @@ export function TelemetryArchiveSettingsPage() {
   const canManage = state?.canManage ?? false;
 
   return (
-    <AppShell active="settings" density="settings" redesigned>
-      <SettingsHeading active="archive" />
-
+    <SettingsShell active="archive">
       <section className="workspaceSettings">
         <p className="memberAccessNote">
           Superlog keeps telemetry for 30 days. An archive writes every finished hour of this workspace's logs,
@@ -121,7 +118,7 @@ export function TelemetryArchiveSettingsPage() {
           />
         )}
       </section>
-    </AppShell>
+    </SettingsShell>
   );
 }
 

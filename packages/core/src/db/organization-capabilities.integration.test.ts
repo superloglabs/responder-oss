@@ -1,11 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { organization } from "./auth-schema.js";
+import { organization, user } from "./auth-schema.js";
 import { closeDatabase, getDatabase } from "./client.js";
 import { withErrorIssueStore } from "./error-issues.js";
 import { saveErrorNotificationSettings } from "./error-notifications.js";
-import { listTelemetryOrganizations, organizationReceivesTelemetry } from "./organization-capabilities.js";
+import {
+  changeOrganizationCapabilities,
+  listEnabledOrganizationCapabilities,
+  listTelemetryOrganizations,
+  organizationReceivesTelemetry,
+} from "./organization-capabilities.js";
 import { errorNotificationDeliveries, organizationCapabilities, type OrganizationCapability } from "./schema.js";
 import { groupErrorCandidates } from "../telemetry/error-issues.js";
 import { defaultErrorNotificationSettings } from "../telemetry/error-notifications.js";
@@ -15,13 +20,16 @@ const testUrl = process.env.TEST_ORGANIZATION_CAPABILITIES_DATABASE_URL;
 describe.skipIf(!testUrl)("organization capabilities (PostgreSQL)", () => {
   const workspaces = {
     automationsOnly: randomUUID(),
+    choosing: randomUUID(),
     signal: randomUUID(),
     signalOff: randomUUID(),
     telemetry: randomUUID(),
     warningsOnly: randomUUID(),
   };
+  const adminId = randomUUID();
   const grants: Array<[string, OrganizationCapability, boolean]> = [
     [workspaces.automationsOnly, "automations", true],
+    [workspaces.choosing, "onboarding", true],
     [workspaces.signal, "signal", true],
     [workspaces.signalOff, "signal", false],
     [workspaces.telemetry, "telemetry", true],
@@ -37,12 +45,14 @@ describe.skipIf(!testUrl)("organization capabilities (PostgreSQL)", () => {
     await getDatabase().insert(organization).values(
       Object.entries(workspaces).map(([name, id]) => ({ createdAt, id, name, slug: id })),
     );
+    await getDatabase().insert(user).values({ email: `${adminId}@example.com`, id: adminId, name: "Admin" });
     await getDatabase().insert(organizationCapabilities).values(
       grants.map(([organizationId, capability, enabled]) => ({ capability, enabled, organizationId })),
     );
   });
   afterAll(async () => {
     await getDatabase().delete(organization).where(inArray(organization.id, Object.values(workspaces)));
+    await getDatabase().delete(user).where(eq(user.id, adminId));
     await closeDatabase();
     vi.unstubAllEnvs();
   });
@@ -65,6 +75,21 @@ describe.skipIf(!testUrl)("organization capabilities (PostgreSQL)", () => {
     expect(receiving.warningIssues.has(workspaces.telemetry)).toBe(false);
     expect(receiving.warningIssues.has(workspaces.warningsOnly)).toBe(false);
     expect(receiving.organizationIds).not.toContain(workspaces.warningsOnly);
+  });
+
+  it("makes one of two concurrent changes decided from the same capabilities", async () => {
+    const change = (capability: OrganizationCapability) => changeOrganizationCapabilities({
+      changes: [{ capability, enabled: true }],
+      expected: ["onboarding"],
+      organizationId: workspaces.choosing,
+      updatedBy: adminId,
+    });
+
+    const made = await Promise.all([change("signal"), change("telemetry")]);
+
+    expect([...made].sort()).toEqual([false, true]);
+    expect((await listEnabledOrganizationCapabilities(workspaces.choosing)).sort())
+      .toEqual(["onboarding", made[0] ? "signal" : "telemetry"].sort());
   });
 
   it("groups a Signal workspace's errors without waking anything for them", async () => {

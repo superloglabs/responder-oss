@@ -919,6 +919,9 @@ export const organizationCapabilityValues = [
   // needs a card. Workspaces created through an MCP client's sign-in get
   // it; ingest is refused until the trial has started.
   "telemetry_payg",
+  // The workspace is new: it chooses Signal or Telemetry and sets it up. The
+  // application opens on that until setup is finished.
+  "onboarding",
 ] as const;
 
 export type OrganizationCapability = (typeof organizationCapabilityValues)[number];

@@ -32,7 +32,9 @@ export function SourceRows({ sources, actions, otelServices }: {
 // A source's own page under a list: its manage page once connected, and
 // the connect form until then or with `mode` "connect", to replace keys or
 // sign in again.
-export function SourcePage({ page, mode, actions, otel, organizationId, onChanged }: {
+export function SourcePage({ name, page, mode, actions, otel, organizationId, onChanged }: {
+  // What the list calls the source, when not by its usual name.
+  name?: string;
   page: ConnectPage;
   mode: string | undefined;
   actions: SourceActions;
@@ -47,7 +49,7 @@ export function SourcePage({ page, mode, actions, otel, organizationId, onChange
   const managed = mode !== "connect" && (page === "otel" ? Boolean(otel.count) || otel.failed : actions.accounts(page).length > 0);
   if (managed) {
     return <SignalManage page={page}
-      name={sourceName(page)}
+      name={name ?? sourceName(page)}
       integration={actions.summary(page)}
       onBack={() => navigate(listPath)}
       onReconnect={() => navigate(`${listPath}/${page}/connect`)}

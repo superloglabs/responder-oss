@@ -13,8 +13,8 @@ import {
   type PlatformRole,
 } from "../../../packages/core/src/db/superusers.js";
 import {
-  newOrganizationCapabilities,
   setOrganizationCapability,
+  startingOrganizationCapabilities,
 } from "../../../packages/core/src/db/organization-capabilities.js";
 import {
   recordSignupSource,
@@ -618,7 +618,7 @@ export async function grantNewOrganizationCapabilities(
   userId: string,
   configured = process.env.RESPONDER_NEW_ORGANIZATION_CAPABILITIES,
 ): Promise<void> {
-  for (const capability of newOrganizationCapabilities(configured)) {
+  for (const capability of startingOrganizationCapabilities(configured)) {
     try {
       await setOrganizationCapability({
         capability,
