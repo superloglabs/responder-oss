@@ -239,10 +239,14 @@ describe("OTLP JSON", () => {
 
     // A size below one still lets other work run, after every record.
     masked = 0;
-    maskedWhenOtherWorkRan = null;
-    setImmediate(() => { maskedWhenOtherWorkRan = masked; });
+    const maskedAtEachTurn: number[] = [];
+    const observe = () => {
+      maskedAtEachTurn.push(masked);
+      if (masked < logRecords.length) setImmediate(observe);
+    };
+    setImmediate(observe);
     await maskOtlpLogsJsonInTurns(payload, counting, 0);
-    expect(maskedWhenOtherWorkRan).toBe(1);
+    expect(maskedAtEachTurn).toEqual([1, 2, 3, 4, 5]);
     expect(logRecords.map((record) => record.body.stringValue)).toEqual(Array.from({ length: 5 }, () => "to [EMAIL]"));
   });
 
