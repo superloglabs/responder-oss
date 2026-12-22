@@ -127,7 +127,19 @@ export function patternProblem(pattern: string): string | null {
   }
 }
 
-export type LogMasker = OtlpValueRewriter;
+export type LogMasker = OtlpValueRewriter & {
+  // `text` in steps short enough to run other work between.
+  textSteps: (value: string) => Steps<string>;
+};
+
+// Work done one step at a time, so a caller can let other work run in between.
+type Steps<T = void> = Generator<void, T, undefined>;
+
+function finish<T>(steps: Steps<T>): T {
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
 
 type TextRule = {
   // A cheap test that skips the pattern when the text cannot match.
@@ -140,13 +152,15 @@ type TextRule = {
 
 type RE2Match = { end: number; group: (index: number) => string | null; start: number };
 
-function replaceMatches(text: string, rule: TextRule): string {
+// One match per step. A log line can be 1 MiB, with thousands of matches.
+function* replaceMatches(text: string, rule: TextRule): Steps<string> {
   if (rule.applies && !rule.applies(text)) return text;
   const matcher = rule.pattern.matcher(text);
   let out = "";
   let copiedUntil = 0;
   let replaced = false;
   while (matcher.find()) {
+    yield;
     const match: RE2Match = { end: matcher.end(), group: (index) => matcher.group(index), start: matcher.start() };
     // Inside text an earlier replacement already covered.
     if (match.start < copiedUntil) continue;
@@ -159,7 +173,8 @@ function replaceMatches(text: string, rule: TextRule): string {
   return replaced ? out + text.slice(copiedUntil) : text;
 }
 
-const hasDigitRun = /\d{4}/u;
+// Thirteen digits, the fewest in a card number, with or without separators.
+const hasCardDigits = /\d(?:[ -]?\d){12}/u;
 
 // Issuer prefixes of Visa, Mastercard, Amex, Diners, JCB, Discover and
 // UnionPay, so millisecond timestamps and other long numbers that happen to
@@ -208,6 +223,10 @@ const sensitiveKeyPart =
   "password|passwd|pwd|secret|token|apikey|api[._-]key|authorization|cookie|set[._-]cookie|private[._-]key|credentials?|access[._-]key";
 const sensitiveKeyPattern = new RegExp(`(?:^|[._\\-\\s])(?:${sensitiveKeyPart})(?:$|[._\\-\\s])`, "u");
 
+// Text without any of these words has no sensitive key. This check costs far
+// less than reading every key in the text.
+const sensitiveWord = /password|passwd|pwd|secret|token|api[._-]?key|authorization|cookie|private[._-]?key|credential|access[._-]?key/iu;
+
 export function isSensitiveKey(key: string): boolean {
   const normalized = key.replace(/([a-z0-9])([A-Z])/gu, "$1_$2").toLowerCase();
   return sensitiveKeyPattern.test(normalized);
@@ -224,7 +243,7 @@ function detectorRules(id: LogMaskingDetectorId): TextRule[] {
       }];
     case "credit_card":
       return [{
-        applies: (text) => hasDigitRun.test(text),
+        applies: (text) => hasCardDigits.test(text),
         pattern: RE2JS.compile("\\b\\d(?:[ -]?\\d){12,18}\\b"),
         replace: (match, text) => {
           // The run may carry trailing digit groups that are not part of the
@@ -303,7 +322,7 @@ function detectorRules(id: LogMaskingDetectorId): TextRule[] {
         // password=…, password: …, "password": "…" and ?password=… in text.
         // The value runs to the closing quote when quoted, else to the next
         // space or separator.
-        applies: (text) => text.includes("=") || text.includes(":"),
+        applies: (text) => (text.includes("=") || text.includes(":")) && sensitiveWord.test(text),
         pattern: RE2JS.compile("([A-Za-z_][\\w.-]*)[\"']?\\s*[:=]\\s*"),
         replace: (match, text) => {
           const key = match.group(1);
@@ -386,6 +405,14 @@ export function compileLogMasking(config: LogMaskingConfig): LogMasker | null {
     }
   }
   const sensitiveKeys = config.detectors.includes("sensitive_key");
+  function* textSteps(value: string): Steps<string> {
+    let masked = value;
+    for (const rule of textRules) {
+      masked = yield* replaceMatches(masked, rule);
+      yield;
+    }
+    return masked;
+  }
   return {
     attribute: (key) => {
       for (const rule of attributeRules) {
@@ -396,11 +423,8 @@ export function compileLogMasking(config: LogMaskingConfig): LogMasker | null {
       }
       return undefined;
     },
-    text: (value) => {
-      let masked = value;
-      for (const rule of textRules) masked = replaceMatches(masked, rule);
-      return masked;
-    },
+    text: (value) => finish(textSteps(value)),
+    textSteps,
   };
 }
 
@@ -430,37 +454,43 @@ class NestingError extends Error {}
 
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
 
+// The steps of a text replaced whole.
+function constantSteps(replacement: string): LogMasker["textSteps"] {
+  // eslint-disable-next-line require-yield
+  return function* () { return replacement; };
+}
+
 // A bytes value, base64 in OTLP JSON, masked like a string when it holds
 // UTF-8 text. Under a masked key it is replaced whole.
-function maskJsonBytes(value: string, text: (value: string) => string, whole: boolean): string {
-  if (whole) return Buffer.from(text("")).toString("base64");
+function* maskJsonBytes(value: string, text: LogMasker["textSteps"], whole: boolean): Steps<string> {
+  if (whole) return Buffer.from(yield* text("")).toString("base64");
   let decoded: string;
   try {
     decoded = strictUtf8.decode(Buffer.from(value, "base64"));
   } catch {
     return value;
   }
-  const next = text(decoded);
+  const next = yield* text(decoded);
   return next === decoded ? value : Buffer.from(next).toString("base64");
 }
 
-function maskJsonAnyValue(value: unknown, masker: LogMasker, text: (value: string) => string, depth: number, whole = false): void {
+function* maskJsonAnyValue(value: unknown, masker: LogMasker, text: LogMasker["textSteps"], depth: number, whole = false): Steps {
   if (depth > 64) throw new NestingError("Values are nested too deeply");
   const record = asRecord(value);
   if (!record) return;
   for (const key of ["stringValue", "string_value"]) {
-    if (typeof record[key] === "string") record[key] = text(record[key]);
+    if (typeof record[key] === "string") record[key] = yield* text(record[key]);
   }
   for (const key of ["bytesValue", "bytes_value"]) {
-    if (typeof record[key] === "string") record[key] = maskJsonBytes(record[key], text, whole);
+    if (typeof record[key] === "string") record[key] = yield* maskJsonBytes(record[key], text, whole);
   }
   for (const array of records(record, "arrayValue", "array_value")) {
-    for (const item of asArray(array.values)) maskJsonAnyValue(item, masker, text, depth + 1, whole);
+    for (const item of asArray(array.values)) yield* maskJsonAnyValue(item, masker, text, depth + 1, whole);
   }
-  for (const list of records(record, "kvlistValue", "kvlist_value")) maskJsonKeyValues(list.values, masker, text, depth + 1, whole);
+  for (const list of records(record, "kvlistValue", "kvlist_value")) yield* maskJsonKeyValues(list.values, masker, text, depth + 1, whole);
 }
 
-function maskJsonKeyValues(values: unknown, masker: LogMasker, text: (value: string) => string, depth: number, whole = false): void {
+function* maskJsonKeyValues(values: unknown, masker: LogMasker, text: LogMasker["textSteps"], depth: number, whole = false): Steps {
   for (const item of asArray(values)) {
     const keyValue = asRecord(item);
     if (!keyValue) continue;
@@ -468,28 +498,28 @@ function maskJsonKeyValues(values: unknown, masker: LogMasker, text: (value: str
     if (found?.scope === "value") {
       if (keyValue.value !== undefined) keyValue.value = { stringValue: found.replacement };
     } else if (found) {
-      maskJsonAnyValue(keyValue.value, masker, () => found.replacement, depth + 1, true);
+      yield* maskJsonAnyValue(keyValue.value, masker, constantSteps(found.replacement), depth + 1, true);
     } else {
-      maskJsonAnyValue(keyValue.value, masker, text, depth + 1, whole);
+      yield* maskJsonAnyValue(keyValue.value, masker, text, depth + 1, whole);
     }
   }
 }
 
-// Masks an OTLP logs request in its JSON form, in place, one log record per
-// step.
-function* maskOtlpLogsJsonSteps(payload: unknown, masker: LogMasker): Generator<void, void, undefined> {
-  const text = masker.text;
+// Masks an OTLP logs request in its JSON form, in place, one step at a
+// time.
+function* maskOtlpLogsJsonSteps(payload: unknown, masker: LogMasker): Steps {
+  const text = masker.textSteps;
   const request = asRecord(payload) ?? {};
   for (const resourceLogs of items(request, "resourceLogs", "resource_logs").map(asRecord)) {
     if (!resourceLogs) continue;
-    for (const resource of records(resourceLogs, "resource", "resource")) maskJsonKeyValues(resource.attributes, masker, text, 1);
+    for (const resource of records(resourceLogs, "resource", "resource")) yield* maskJsonKeyValues(resource.attributes, masker, text, 1);
     for (const scopeLogs of items(resourceLogs, "scopeLogs", "scope_logs").map(asRecord)) {
       if (!scopeLogs) continue;
-      for (const scope of records(scopeLogs, "scope", "scope")) maskJsonKeyValues(scope.attributes, masker, text, 1);
+      for (const scope of records(scopeLogs, "scope", "scope")) yield* maskJsonKeyValues(scope.attributes, masker, text, 1);
       for (const log of items(scopeLogs, "logRecords", "log_records").map(asRecord)) {
         if (!log) continue;
-        maskJsonAnyValue(log.body, masker, text, 1);
-        maskJsonKeyValues(log.attributes, masker, text, 1);
+        yield* maskJsonAnyValue(log.body, masker, text, 1);
+        yield* maskJsonKeyValues(log.attributes, masker, text, 1);
         yield;
       }
     }
@@ -498,27 +528,29 @@ function* maskOtlpLogsJsonSteps(payload: unknown, masker: LogMasker): Generator<
 
 // Masks an OTLP logs request in its JSON form, in place.
 export function maskOtlpLogsJson<T>(payload: T, masker: LogMasker): T {
-  const steps = maskOtlpLogsJsonSteps(payload, masker);
-  while (!steps.next().done) { /* one record per step */ }
+  finish(maskOtlpLogsJsonSteps(payload, masker));
   return payload;
 }
 
-// Log records masked between turns of the event loop. A Firehose batch holds
-// tens of thousands of records, and masking them in one turn held the API's
-// event loop for seconds, so health checks and other requests timed out.
-export const maskedRecordsPerTurn = 500;
+// How long masking holds the event loop before other work runs. A Firehose
+// batch holds tens of thousands of records of up to 1 MiB each, and masking
+// them takes seconds. In one turn that made health checks and other requests
+// time out, and new database connections fail. Turns are timed, not counted
+// in records, because a few large records take as long as thousands of small
+// ones.
+export const maskingTurnMs = 10;
 
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-// As maskOtlpLogsJson, but lets other work run between batches of records.
-export async function maskOtlpLogsJsonInTurns<T>(payload: T, masker: LogMasker, recordsPerTurn = maskedRecordsPerTurn): Promise<T> {
+// As maskOtlpLogsJson, but lets other work run between turns of about
+// `turnMs`.
+export async function maskOtlpLogsJsonInTurns<T>(payload: T, masker: LogMasker, turnMs = maskingTurnMs): Promise<T> {
   const steps = maskOtlpLogsJsonSteps(payload, masker);
-  let maskedThisTurn = 0;
+  let turnEnds = performance.now() + turnMs;
   while (!steps.next().done) {
-    maskedThisTurn += 1;
-    if (maskedThisTurn < recordsPerTurn) continue;
-    maskedThisTurn = 0;
+    if (performance.now() < turnEnds) continue;
     await nextTurn();
+    turnEnds = performance.now() + turnMs;
   }
   return payload;
 }
