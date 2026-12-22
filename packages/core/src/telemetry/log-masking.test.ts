@@ -55,6 +55,8 @@ describe("detectors", () => {
     const mask = masker({ detectors: ["credit_card"] });
     expect(mask.text("card 4242 4242 4242 4242 ok")).toBe("card [CARD] ok");
     expect(mask.text("card 4242-4242-4242-4242")).toBe("card [CARD]");
+    // Thirteen digits, the shortest card number.
+    expect(mask.text("card 4222222222222")).toBe("card [CARD]");
     expect(mask.text("order 4242424242424241")).toBe("order 4242424242424241");
     expect(mask.text("ts 1700000000000")).toBe("ts 1700000000000");
     // Passes the Luhn check but no card starts with 17.
@@ -97,6 +99,9 @@ describe("detectors", () => {
     expect(mask.text("/cb?code=1&client_secret=abc123&x=1")).toBe("/cb?code=1&client_secret=[REDACTED]&x=1");
     expect(mask.text('{"user":"bob","apiKey":"a b \\"c\\""}')).toBe('{"user":"bob","apiKey":"[REDACTED]"}');
     expect(mask.text("tokens_used: 12")).toBe("tokens_used: 12");
+    for (const key of ["passwd", "PWD", "clientSecret", "refresh-token", "apikey", "api.key", "API_KEY", "Authorization", "setCookie", "private-key", "privateKey", "credentials", "credential", "accessKey", "access_key"]) {
+      expect(mask.text(`a ${key}=abc123 b`)).toBe(`a ${key}=[REDACTED] b`);
+    }
   });
 
   it("recognizes sensitive attribute keys by their parts", () => {
@@ -224,30 +229,44 @@ describe("OTLP JSON", () => {
     expect(JSON.stringify(maskOtlpLogsJson(both, mask))).not.toMatch(/@example\.com/u);
   });
 
-  it("masks in batches of records and lets other work run between them", async () => {
-    const mask = compileLogMasking({ detectors: ["email"], rules: [] })!;
-    const logRecords = Array.from({ length: 5 }, (_, index) => ({ body: { stringValue: `to user${index}@example.com` } }));
-    const payload = { resourceLogs: [{ scopeLogs: [{ logRecords }] }] };
-    let masked = 0;
-    const counting = { ...mask, text: (value: string) => { masked += 1; return mask.text(value); } };
-    let maskedWhenOtherWorkRan: number | null = null;
-    setImmediate(() => { maskedWhenOtherWorkRan = masked; });
-
-    await maskOtlpLogsJsonInTurns(payload, counting, 2);
-
-    expect(maskedWhenOtherWorkRan).toBe(2);
-
-    // A size below one still lets other work run, after every record.
-    masked = 0;
-    const maskedAtEachTurn: number[] = [];
+  // How often other work ran while a payload was masked. A turn of 0 ms ends
+  // after every step, so the count does not depend on this machine's speed.
+  async function turnsWhileMasking(payload: unknown, mask: ReturnType<typeof masker>): Promise<number> {
+    let done = false;
+    let turns = 0;
     const observe = () => {
-      maskedAtEachTurn.push(masked);
-      if (masked < logRecords.length) setImmediate(observe);
+      if (done) return;
+      turns += 1;
+      setImmediate(observe);
     };
     setImmediate(observe);
-    await maskOtlpLogsJsonInTurns(payload, counting, 0);
-    expect(maskedAtEachTurn).toEqual([1, 2, 3, 4, 5]);
+    await maskOtlpLogsJsonInTurns(payload, mask, 0);
+    done = true;
+    return turns;
+  }
+
+  it("lets other work run between records", async () => {
+    const logRecords = Array.from({ length: 5 }, (_, index) => ({ body: { stringValue: `to user${index}@example.com` } }));
+
+    expect(await turnsWhileMasking({ resourceLogs: [{ scopeLogs: [{ logRecords }] }] }, masker({ detectors: ["email"] }))).toBeGreaterThanOrEqual(5);
+
     expect(logRecords.map((record) => record.body.stringValue)).toEqual(Array.from({ length: 5 }, () => "to [EMAIL]"));
+  });
+
+  // Lambda log lines reach 1 MiB, and masking one can take a second.
+  it("lets other work run inside one large body or attribute", async () => {
+    const mask = masker({ detectors: ["sensitive_key", "email"] });
+    const line = 'path="/items" password="hunter2" to=a@example.com ';
+    const masked = 'path="/items" password="[REDACTED]" to=[EMAIL] ';
+    const record = {
+      attributes: [{ key: "payload", value: { stringValue: line.repeat(50) } }],
+      body: { stringValue: line.repeat(50) },
+    };
+
+    expect(await turnsWhileMasking({ resourceLogs: [{ scopeLogs: [{ logRecords: [record] }] }] }, mask)).toBeGreaterThanOrEqual(200);
+
+    expect(record.body.stringValue).toBe(masked.repeat(50));
+    expect(record.attributes[0]!.value.stringValue).toBe(masked.repeat(50));
   });
 
   it("masks bytes values that hold text, and replaces them under a masked key", () => {
