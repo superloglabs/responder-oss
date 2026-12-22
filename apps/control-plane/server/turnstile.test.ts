@@ -40,6 +40,7 @@ describe("Turnstile check", () => {
       expect(await passesHumanCheck(token, { environment, fetchImpl })).toBe(false);
     }
     expect(fetchImpl).not.toHaveBeenCalled();
+    expect(console.warn).toHaveBeenLastCalledWith(expect.stringContaining("turnstile_check_refused"));
   });
 
   it("refuses a bad or used token", async () => {
@@ -52,6 +53,9 @@ describe("Turnstile check", () => {
     for (const other of [{ action: "login" }, { action: undefined }, { hostname: "evil.example" }, { hostname: "localhost" }, { hostname: undefined }]) {
       expect(await passesHumanCheck("token", { environment, fetchImpl: answers({ ...accepted, ...other }) })).toBe(false);
     }
+    expect(console.warn).toHaveBeenLastCalledWith(expect.stringContaining("turnstile_check_refused"));
+    const publicOnly = { ...environment, BETTER_AUTH_URL: undefined, RESPONDER_PUBLIC_URL: "https://superlog.example" };
+    expect(await passesHumanCheck("token", { environment: publicOnly, fetchImpl: answers(accepted) })).toBe(true);
     const nowhere = { ...environment, BETTER_AUTH_URL: undefined };
     expect(await passesHumanCheck("token", { environment: nowhere, fetchImpl: answers(accepted) })).toBe(false);
   });
@@ -59,7 +63,7 @@ describe("Turnstile check", () => {
   it("refuses sign-ups, and logs it, when Cloudflare cannot answer", async () => {
     const down = vi.fn<typeof fetch>(async () => { throw new Error("down"); });
     expect(await passesHumanCheck("token", { environment, fetchImpl: down })).toBe(false);
-    expect(console.error).toHaveBeenCalledOnce();
+    expect(console.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("turnstile_check_unavailable"));
     const failing = vi.fn<typeof fetch>(async () => Response.json(accepted, { status: 500 }));
     expect(await passesHumanCheck("token", { environment, fetchImpl: failing })).toBe(false);
   });

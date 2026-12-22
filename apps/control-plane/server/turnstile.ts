@@ -41,7 +41,10 @@ export async function passesHumanCheck(
   }: { environment?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch; remoteIp?: string | undefined } = {},
 ): Promise<boolean> {
   if (!turnstileSiteKey(environment)) return true;
-  if (typeof token !== "string" || !token || token.length > maxTokenLength) return false;
+  if (typeof token !== "string" || !token || token.length > maxTokenLength) {
+    console.warn(JSON.stringify({ event: "turnstile_check_refused", reason: "no_token" }));
+    return false;
+  }
   try {
     const response = await fetchImpl(siteverifyUrl, {
       body: JSON.stringify({

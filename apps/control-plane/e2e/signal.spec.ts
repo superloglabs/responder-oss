@@ -244,6 +244,9 @@ test("sets up Signal with the workspace's real connections and turns it on with 
   const signal = fakeSignal(30, { setUp: false });
   signal.billing.freeFindings = { count: 5, granted: false };
   await workspace(page, { signal });
+  await page.route("**/api/billing/account", (route) => route.fulfill({ json: {
+    account: { card: null, email: null, invoices: [] }, billingEnabled: true, canManage: true,
+  } }));
   await page.goto("/app");
   await expect(page).toHaveURL(/\/signal\/setup$/);
   const navigation = page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link");
@@ -316,6 +319,9 @@ test("gets the free findings from Billing without a card", async ({ page }) => {
   const signal = fakeSignal();
   signal.billing.freeFindings = { count: 5, granted: false };
   await workspace(page, { signal });
+  await page.route("**/api/billing/account", (route) => route.fulfill({ json: {
+    account: { card: null, email: null, invoices: [] }, billingEnabled: true, canManage: true,
+  } }));
   await page.goto("/settings/billing");
   await expect(page.getByText("No card needed.")).toBeVisible();
   await page.screenshot({ path: "test-results/signal-billing-free.png" });
