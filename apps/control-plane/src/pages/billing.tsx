@@ -79,7 +79,7 @@ export function BillingPage() {
           ) : null}
         </SettingsPage>
       </div>
-      {automations ? <AutomationBillingSection canManage={account?.canManage ?? true} /> : null}
+      {automations ? <AutomationBillingSection canManage={canManage} /> : null}
       {signal || telemetry ? (
         <div className="signal billingPage">
           <PaymentSection account={account} error={accountError} signal={signal} telemetry={telemetry} />

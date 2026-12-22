@@ -340,12 +340,13 @@ test("shows the plans while it checks who can change them", async ({ page }) => 
     account: { card: null, email: null, invoices: [] }, billingEnabled: true, canManage: await role,
   } }));
   await page.goto("/settings/billing");
-  const choose = page.getByRole("button", { name: /^Choose Pro/u });
+  const choose = page.getByRole("button", { name: /^Choose /u });
   const askAdmin = page.getByText("Ask a workspace admin to choose a plan.");
-  await expect(choose).toBeDisabled();
+  await expect(choose).toHaveCount(2);
+  for (const button of await choose.all()) await expect(button).toBeDisabled();
   await expect(askAdmin).toHaveCount(0);
   answer(true);
-  await expect(choose).toBeEnabled();
+  for (const button of await choose.all()) await expect(button).toBeEnabled();
 
   await page.route("**/api/billing/account", (route) => route.fulfill({ json: {
     account: { card: null, email: null, invoices: [] }, billingEnabled: true, canManage: false,
