@@ -370,6 +370,45 @@ describe("ingest requests in flight per workspace", () => {
   });
 });
 
+describe("Firehose log deliveries in flight per workspace", () => {
+  it("refuses a workspace's Firehose log delivery past its limit, and leaves metrics alone", async () => {
+    let held = 0;
+    const firehoseLogDeliveries = {
+      tryAcquire: vi.fn(() => {
+        if (held >= 1) return null;
+        held += 1;
+        return () => { held -= 1; };
+      }),
+    };
+    let finish!: () => void;
+    const forward = vi.fn(() => new Promise<Response>((resolve) => {
+      finish = () => resolve(new Response("{}", { status: 200 }));
+    }));
+    const { app } = routes({ firehoseLogDeliveries, forward });
+    const data = gzipSync(JSON.stringify({
+      logEvents: [{ id: "1", message: "ERROR boom", timestamp: 1 }],
+      logGroup: "/aws/lambda/checkout",
+      logStream: "s",
+      messageType: "DATA_MESSAGE",
+      owner: "123456789012",
+    })).toString("base64");
+    const deliver = (signal: string, records: Array<{ data: string }>) => app.request(`/aws/firehose/${signal}`, {
+      body: JSON.stringify({ records, requestId: "r" }),
+      headers: { "content-type": "application/json", "x-amz-firehose-access-key": token },
+      method: "POST",
+    });
+
+    const first = deliver("logs", [{ data }]);
+    await vi.waitFor(() => expect(forward).toHaveBeenCalledTimes(1));
+    expect((await deliver("logs", [{ data }])).status).toBe(503);
+    expect((await deliver("metrics", [])).status).toBe(200);
+
+    finish();
+    expect((await first).status).toBe(200);
+    expect(held).toBe(0);
+  });
+});
+
 describe("ingest key lookups", () => {
   it("shares one lookup among requests that miss the cache together", async () => {
     let finish!: (value: { keyId: string; lastUsedAt: null; organizationId: string }) => void;
@@ -537,6 +576,32 @@ describe("log masking at ingest", () => {
     for (const [, init] of vi.mocked(dependencies.forward).mock.calls) {
       expect((init!.headers as Headers).get("content-encoding")).toBe("gzip");
     }
+  });
+
+  it("masks Firehose CloudWatch Logs whose OTLP form is larger than the cap on received bodies", async () => {
+    const { app, dependencies } = routes({ logMasking: async () => masker });
+    // About 6 MB of events, which is over 16 MiB once converted to OTLP JSON.
+    const records = Array.from({ length: 10 }, (_, index) => ({
+      data: gzipSync(JSON.stringify({
+        logEvents: Array.from({ length: 10_000 }, (_, event) => ({ id: `${index}-${event}`, message: `login jane@example.com ${event}`, timestamp: 1 })),
+        logGroup: "/aws/lambda/checkout",
+        logStream: "s",
+        messageType: "DATA_MESSAGE",
+        owner: "123456789012",
+      })).toString("base64"),
+    }));
+
+    const response = await app.request("/aws/firehose/logs", {
+      body: gzipSync(JSON.stringify({ records, requestId: "body-id", timestamp: 1 })),
+      headers: { "content-encoding": "gzip", "content-type": "application/json", "x-amz-firehose-access-key": token },
+      method: "POST",
+    });
+
+    expect(response.status).toBe(200);
+    const body = vi.mocked(dependencies.forward).mock.calls[0]![1]!.body as string;
+    expect(body.length).toBeGreaterThan(16 * 1024 * 1024);
+    expect(body).not.toContain("jane@example.com");
+    expect(body).toContain("login [EMAIL] 9999");
   });
 
   it("answers 413 for logs too large to mask, compressed or not", async () => {

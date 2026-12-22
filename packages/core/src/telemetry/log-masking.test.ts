@@ -12,6 +12,7 @@ import {
   LogMaskingError,
   maskOtlpLogsBody,
   maskOtlpLogsJson,
+  maskOtlpLogsJsonInTurns,
   patternProblem,
 } from "./log-masking.js";
 import { OtlpProtobufError, rewriteOtlpLogsProtobuf } from "./otlp-logs-protobuf.js";
@@ -221,6 +222,21 @@ describe("OTLP JSON", () => {
       }],
     };
     expect(JSON.stringify(maskOtlpLogsJson(both, mask))).not.toMatch(/@example\.com/u);
+  });
+
+  it("masks in batches of records and lets other work run between them", async () => {
+    const mask = compileLogMasking({ detectors: ["email"], rules: [] })!;
+    const logRecords = Array.from({ length: 5 }, (_, index) => ({ body: { stringValue: `to user${index}@example.com` } }));
+    const payload = { resourceLogs: [{ scopeLogs: [{ logRecords }] }] };
+    let masked = 0;
+    const counting = { ...mask, text: (value: string) => { masked += 1; return mask.text(value); } };
+    let maskedWhenOtherWorkRan: number | null = null;
+    setImmediate(() => { maskedWhenOtherWorkRan = masked; });
+
+    await maskOtlpLogsJsonInTurns(payload, counting, 2);
+
+    expect(maskedWhenOtherWorkRan).toBe(2);
+    expect(logRecords.map((record) => record.body.stringValue)).toEqual(Array.from({ length: 5 }, () => "to [EMAIL]"));
   });
 
   it("masks bytes values that hold text, and replaces them under a masked key", () => {

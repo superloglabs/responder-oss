@@ -227,5 +227,15 @@ export async function cloudWatchLogsToOtlp(
   now: number = Date.now(),
 ): Promise<{ payload: OtlpLogsRequest; records: number; skipped: number }> {
   const { messages, skipped } = await decodeCloudWatchLogsRecords(request);
-  return { ...cloudWatchLogsMessagesToOtlp(messages, source, now), skipped };
+  // One message at a time, letting other work run between them: a batch can
+  // hold tens of thousands of events.
+  const payload: OtlpLogsRequest = { resourceLogs: [] };
+  let records = 0;
+  for (const message of messages) {
+    const converted = cloudWatchLogsMessagesToOtlp([message], source, now);
+    payload.resourceLogs.push(...converted.payload.resourceLogs);
+    records += converted.records;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  return { payload, records, skipped };
 }

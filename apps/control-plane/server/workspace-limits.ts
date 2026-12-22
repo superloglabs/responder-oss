@@ -204,3 +204,9 @@ export const workspaceOperations = createConcurrencyLimiter({ limit: 10, maxWait
 // Ingest requests one workspace has in flight in this process. Exporters retry
 // a refused batch.
 export const workspaceIngestRequests = createConcurrencyLimiter({ limit: 16, maxWaiting: 0, waitMs: 0 });
+
+// Firehose log deliveries one workspace has in flight in this process. Each
+// holds a 1 MiB batch of CloudWatch Logs, which is tens of thousands of
+// records and over 100 MiB once decoded, converted and masked. Firehose
+// retries a refused batch.
+export const workspaceFirehoseLogDeliveries = createConcurrencyLimiter({ limit: 2, maxWaiting: 0, waitMs: 0 });
