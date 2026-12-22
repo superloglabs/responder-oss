@@ -340,7 +340,7 @@ export function AppShell({
         </div>
         <div className="globalHeader__right" ref={menuRef}>
           {!workspace ? <ColorThemeToggle className="globalThemeToggle" /> : null}
-          {workspace && !guest && !options.signal && !shieldOnly ? <TelemetryCallCard /> : null}
+          {workspace && !guest && !options.signal && !options.telemetry && !shieldOnly ? <TelemetryCallCard /> : null}
           {workspace && !guest ? <SidebarUsageCard enabled={options.automations && !options.signal} /> : null}
           {guest ?? <div className="accountMenu">
             <button
