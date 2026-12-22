@@ -116,22 +116,23 @@ describe("evidence charts", () => {
 describe("Signal free and locked findings", () => {
   const billing = {
     enabled: true, plan: null, included: 0, overageAllowed: false, used: 0, remaining: 0, resetsAt: null, plans: [],
-    freeFindings: { count: 3, granted: false },
+    freeFindings: { count: 5, granted: false },
   };
   const pro = { id: "signal_pro", name: "Pro", price: 100, cancelsAtPeriodEnd: false };
 
   it("offers the free findings once, and not with a plan", () => {
     expect(canStartFreeFindings(billing)).toBe(true);
-    expect(canStartFreeFindings({ ...billing, freeFindings: { count: 3, granted: true } })).toBe(false);
+    expect(canStartFreeFindings({ ...billing, freeFindings: { count: 5, granted: true } })).toBe(false);
     expect(canStartFreeFindings({ ...billing, plan: pro })).toBe(false);
     expect(canStartFreeFindings({ ...billing, enabled: false })).toBe(false);
     // Servers that do not know free findings offer none.
     expect(canStartFreeFindings({ ...billing, freeFindings: undefined })).toBe(false);
   });
 
-  it("lets Signal be turned on with the free findings, until a plan replaces them", () => {
-    const granted = { ...billing, freeFindings: { count: 3, granted: true } };
-    expect(canTurnOnSignal(billing)).toBe(false);
+  it("lets Signal be turned on with the free findings, granted or not, until a plan replaces them", () => {
+    const granted = { ...billing, freeFindings: { count: 5, granted: true } };
+    expect(canTurnOnSignal(billing)).toBe(true);
+    expect(canTurnOnSignal({ ...billing, freeFindings: undefined })).toBe(false);
     expect(canTurnOnSignal(granted)).toBe(true);
     expect(onFreeFindings(granted)).toBe(true);
     expect(onFreeFindings({ ...granted, plan: pro })).toBe(false);

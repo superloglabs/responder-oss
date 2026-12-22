@@ -15,12 +15,14 @@ function setup(overrides: Partial<SignInRouteDependencies> = {}) {
   const dependencies: SignInRouteDependencies = {
     directory: () => null,
     findAccount: vi.fn(async () => null),
+    humanCheck: vi.fn(async () => true),
     invitedHere: vi.fn(async () => false),
     lookupLimiter: { take: () => ({ allowed: true }) },
     otherCellWorkspaces: vi.fn(async () => []),
     rejectDisposable: vi.fn(async () => undefined),
     sendLink: vi.fn(async () => undefined),
     signupLimiter: { take: () => ({ allowed: true }) },
+    turnstileSiteKey: () => null,
     ...overrides,
   };
   const app = createSignInRoutes({ origins: ["https://superlog.example"] }, dependencies);
@@ -67,6 +69,16 @@ describe("POST /sign-in/lookup", () => {
     expect(await (await post("/sign-in/lookup", { email: "ada@example.com" })).json()).toEqual({ method: "new" });
   });
 
+  it("gives the Turnstile site key only with answers that can lead to a sign-up", async () => {
+    const turnstileSiteKey = () => "site-key";
+    expect(await (await setup({ turnstileSiteKey }).post("/sign-in/lookup", { email: "ada@example.com" })).json())
+      .toEqual({ method: "new", turnstileSiteKey: "site-key" });
+    expect(await (await setup({ otherCellWorkspaces: vi.fn(async () => [{ cell: usCell }]), turnstileSiteKey }).post("/sign-in/lookup", { email: "ada@example.com" })).json())
+      .toEqual({ cell: usCell, method: "elsewhere", turnstileSiteKey: "site-key" });
+    expect(await (await setup({ findAccount: vi.fn(async () => ({ accounts: [] })), turnstileSiteKey }).post("/sign-in/lookup", { email: "ada@example.com" })).json())
+      .toEqual({ method: "link" });
+  });
+
   it("refuses bad addresses and too many lookups", async () => {
     expect((await setup().post("/sign-in/lookup", { email: "nope" })).status).toBe(400);
     const limited = setup({ lookupLimiter: { take: () => ({ allowed: false }) } });
@@ -98,6 +110,17 @@ describe("POST /sign-up/email-link", () => {
     const { dependencies, post } = setup();
     await post("/sign-up/email-link", { callbackURL: "https://evil.example/", email: "ada@example.com", newUserCallbackURL: "//evil.example" });
     expect(dependencies.sendLink).toHaveBeenCalledWith(expect.objectContaining({ callbackURL: "/", newUserCallbackURL: "/" }));
+  });
+
+  it("sends nothing when the human check fails", async () => {
+    const humanCheck = vi.fn(async () => false);
+    const { dependencies, post } = setup({ humanCheck });
+    const response = await post("/sign-up/email-link", { email: "ada@example.com", turnstileToken: "bad" });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ code: "HUMAN_CHECK_FAILED" });
+    expect(humanCheck).toHaveBeenCalledWith("bad", "unknown");
+    expect(dependencies.findAccount).not.toHaveBeenCalled();
+    expect(dependencies.sendLink).not.toHaveBeenCalled();
   });
 
   it("refuses disposable addresses before sending anything", async () => {

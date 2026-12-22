@@ -61,9 +61,11 @@ function fakeSignal(count = 30, options: { setUp?: boolean } = {}) {
       resetsAt: Date.parse("2026-12-01T00:00:00Z") as number | null,
       plans: signalPlans,
       includesRetention: false,
+      // Set by tests of the free findings; older servers leave it out.
+      freeFindings: undefined as undefined | { count: number; granted: boolean },
     },
     // Where checkout sends the member; null when the plan changes in place.
-    checkoutUrl: "/signal/setup/plan?checkout=success" as string | null,
+    checkoutUrl: "/settings/billing?checkout=success" as string | null,
     writes: [] as Array<{ method: string; path: string; body: unknown }>,
   };
   return state;
@@ -130,7 +132,10 @@ async function workspace(page: Page, options: { enabled?: boolean; signal?: Retu
         const { pagerdutySeverities, ...rest } = body as Record<string, unknown>;
         Object.assign(signal.settings, rest);
         if (Array.isArray(pagerdutySeverities)) signal.settings.pagerduty.severities = pagerdutySeverities as string[];
-        if (signal.settings.enabled) signal.settings.setupComplete = true;
+        if (signal.settings.enabled) {
+          signal.settings.setupComplete = true;
+          if (signal.billing.freeFindings && !signal.billing.plan) signal.billing.freeFindings.granted = true;
+        }
       }
       return route.fulfill({ json: signal.settings });
     }
@@ -164,6 +169,10 @@ async function workspace(page: Page, options: { enabled?: boolean; signal?: Retu
         return route.fulfill({ status: 503, json: { error: "Something went wrong." } });
       }
       return route.fulfill({ json: signal.billing });
+    }
+    if (path === "/billing/free-findings") {
+      signal.billing.freeFindings!.granted = true;
+      return route.fulfill({ json: { granted: true } });
     }
     if (path === "/billing/checkout") {
       // Stands in for Stripe: the plan is recorded and checkout returns.
@@ -231,8 +240,10 @@ test("shows only setup until it is complete, then the rest of Signal", async ({ 
   await expect(navigation).toHaveText(["Setup", "Settings"]);
 });
 
-test("sets up Signal with the workspace's real connections and turns it on after checkout", async ({ page }) => {
-  const signal = await workspace(page, { signal: fakeSignal(30, { setUp: false }) });
+test("sets up Signal with the workspace's real connections and turns it on with the free findings", async ({ page }) => {
+  const signal = fakeSignal(30, { setUp: false });
+  signal.billing.freeFindings = { count: 5, granted: false };
+  await workspace(page, { signal });
   await page.goto("/app");
   await expect(page).toHaveURL(/\/signal\/setup$/);
   const navigation = page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link");
@@ -265,24 +276,16 @@ test("sets up Signal with the workspace's real connections and turns it on after
   await expect(page.getByLabel("Findings channel")).toHaveValue("engineering");
   await next.click();
   await expect(page).toHaveURL(/\/signal\/setup\/context$/);
-  await expect(page.getByRole("button", { name: "Skip for now" })).toBeVisible();
+  await expect(page.getByText("Step 4 out of 4")).toBeVisible();
+  const turnOn = page.getByRole("button", { name: "Turn on Signal" });
+  await expect(turnOn).toBeEnabled();
   await page.getByRole("switch", { name: /Scan Slack to exclude known issues/u }).click();
   // On, it needs a channel to search.
-  await expect(next).toBeDisabled();
+  await expect(turnOn).toBeDisabled();
   await page.getByRole("checkbox", { name: "#incidents" }).check();
-  await expect(next).toBeEnabled();
+  await expect(turnOn).toBeEnabled();
   await page.screenshot({ path: "test-results/signal-context.png", animations: "disabled" });
-  await next.click();
-  await expect(page).toHaveURL(/\/signal\/setup\/plan$/);
-  await expect(page.getByRole("heading", { name: "Choose your plan" })).toBeVisible();
-  await expect(page.getByRole("article", { name: "Pro" })).toContainText("$100 / month");
-  await expect(page.getByRole("article", { name: "Pro" })).toContainText("50 findings included");
-  await expect(page.getByRole("article", { name: "Pro" })).toContainText("1 seat. Teammates need Max ($200)");
-  await expect(page.getByRole("article", { name: "Max" })).toContainText("$2.50 per extra finding");
-  await expect(page.getByRole("article", { name: "Max" })).toContainText("Unlimited seats: invite teammates");
-  await expect(page.getByRole("button", { name: "Turn on Signal" })).toHaveCount(0);
-  await page.screenshot({ path: "test-results/signal-plan.png" });
-  await page.getByRole("button", { name: "Choose Max ($200)" }).click();
+  await turnOn.click();
   await expect(page).toHaveURL(/\/signal\/findings$/);
   await expect(navigation).toHaveText(["Findings", "Usage", "Settings"]);
   expect(signal.settings).toMatchObject({
@@ -296,9 +299,29 @@ test("sets up Signal with the workspace's real connections and turns it on after
     dismissalCooldownHours: 24, skippedServices: [], notes: "", slackScan: { enabled: false, channels: [] }, retentionDays: null,
   });
   expect(signal.writes.map((write) => `${write.method} ${write.path}`)).toEqual([
-    "PUT /settings", "PUT /settings", "PUT /settings", "POST /billing/checkout", "PUT /settings",
+    "PUT /settings", "PUT /settings", "PUT /settings",
   ]);
-  expect(signal.writes[3]!.body).toEqual({ planId: "signal_max" });
+  await page.goto("/settings/billing");
+  await expect(page.getByRole("group", { name: "Free findings" })).toContainText("0 of 5 free findings used");
+});
+
+test("keeps Signal off until there is somewhere to post findings", async ({ page }) => {
+  await workspace(page, { signal: fakeSignal(30, { setUp: false }) });
+  await page.goto("/signal/setup/context");
+  await expect(page.getByText("Go back and choose where findings go.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Turn on Signal" })).toBeDisabled();
+});
+
+test("gets the free findings from Billing without a card", async ({ page }) => {
+  const signal = fakeSignal();
+  signal.billing.freeFindings = { count: 5, granted: false };
+  await workspace(page, { signal });
+  await page.goto("/settings/billing");
+  await expect(page.getByText("No card needed.")).toBeVisible();
+  await page.screenshot({ path: "test-results/signal-billing-free.png" });
+  await page.getByRole("button", { name: "Get free findings" }).click();
+  await expect(page.getByRole("group", { name: "Free findings" })).toContainText("0 of 5 free findings used");
+  await expect(page).toHaveURL(/\/settings\/billing$/u);
 });
 
 test("scrolls a long list of Slack channels", async ({ page }) => {
@@ -329,7 +352,7 @@ test("scrolls a long list of Slack channels", async ({ page }) => {
   await page.getByRole("checkbox", { name: "#team-40" }).check();
   await expect(page.getByText("1 selected")).toBeVisible();
   // The page itself does not grow with the list: the actions stay in view.
-  await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeInViewport();
+  await expect(page.getByRole("button", { name: "Turn on Signal" })).toBeInViewport();
 });
 
 test("shows the plans while it checks who can change them", async ({ page }) => {

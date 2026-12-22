@@ -3,6 +3,7 @@ import {
   markEmailVerified,
   revokeUserCredentials,
 } from "../../../packages/core/src/db/user-credentials.js";
+import { humanCheckErrorCode, humanCheckErrorMessage, passesHumanCheck } from "./turnstile.js";
 
 // Added to the confirmation link's return path when it is opened without
 // the session of the account it confirms.
@@ -89,6 +90,14 @@ export function isPasswordResetPage(value: unknown): boolean {
 }
 
 export const accountSecurityBeforeHook = createAuthMiddleware(async (ctx) => {
+  // The page signs people up with an emailed link, which has its own check.
+  // Without this one, a bot could make password accounts here instead.
+  if (ctx.path === "/sign-up/email") {
+    const passes = await passesHumanCheck(ctx.getHeader("x-captcha-response"), {
+      remoteIp: ctx.getHeader("x-responder-client-ip")?.split(",")[0]?.trim(),
+    });
+    if (!passes) throw new APIError("FORBIDDEN", { code: humanCheckErrorCode, message: humanCheckErrorMessage });
+  }
   // Asking for a reset link, and opening one, both name where the link
   // returns. Only the reset page is accepted.
   if (ctx.path === "/request-password-reset") {
