@@ -1,6 +1,7 @@
 import { brotliCompressSync, gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { compileLogMasking } from "../../../../packages/core/src/telemetry/log-masking.js";
+import { createConcurrencyLimiter } from "../workspace-limits.js";
 import { createIngestRoutes, type IngestRouteDependencies } from "./ingest-routes.js";
 
 const token = `sl_ingest_${"a".repeat(43)}`;
@@ -292,6 +293,39 @@ describe("CloudWatch Logs subscriptions through Superlog's Firehose stream", () 
     expect(calls.map(([, init]) => (init!.headers as Headers).get("x-superlog-project-id"))).toEqual([otherOrganizationId]);
   });
 
+  it("waits for one of the workspace's log delivery slots, so the shared batch is not sent again", async () => {
+    const firehoseLogDeliveries = createConcurrencyLimiter({ limit: 1, maxWaiting: 1, waitMs: 5_000 });
+    const release = firehoseLogDeliveries.tryAcquire(organizationId)!;
+    const acquire = vi.spyOn(firehoseLogDeliveries, "acquire");
+    const { app, dependencies } = subscriptionRoutes({ firehoseLogDeliveries });
+
+    const response = deliver(app, [{ data: message() }]);
+    await vi.waitFor(() => expect(acquire).toHaveBeenCalledWith(organizationId));
+    expect(dependencies.forward).not.toHaveBeenCalled();
+
+    release();
+    expect((await response).status).toBe(200);
+    expect(dependencies.forward).toHaveBeenCalledTimes(1);
+    expect(firehoseLogDeliveries.tryAcquire(organizationId)).not.toBeNull();
+  });
+
+  it("sends the other workspaces' logs and asks for a retry when one workspace gets no log delivery slot", async () => {
+    const firehoseLogDeliveries = createConcurrencyLimiter({ limit: 1, maxWaiting: 0, waitMs: 0 });
+    firehoseLogDeliveries.tryAcquire(organizationId);
+    const releaseInFlight = vi.fn();
+    const { app, dependencies } = subscriptionRoutes({ firehoseLogDeliveries, inFlight: { tryAcquire: () => releaseInFlight } });
+
+    const response = await deliver(app, [
+      { data: message() },
+      { data: message({ owner: "222233334444", subscriptionFilters: ["superlog-us-east-1"] }) },
+    ]);
+
+    expect(response.status).toBe(503);
+    const calls = vi.mocked(dependencies.forward).mock.calls;
+    expect(calls.map(([, init]) => (init!.headers as Headers).get("x-superlog-project-id"))).toEqual([otherOrganizationId]);
+    expect(releaseInFlight).toHaveBeenCalledTimes(2);
+  });
+
   it("drops accounts and regions without a subscription, and policies that are not Superlog's", async () => {
     const { app, dependencies } = subscriptionRoutes();
     const response = await deliver(app, [
@@ -367,6 +401,38 @@ describe("ingest requests in flight per workspace", () => {
     finish();
     expect((await first).status).toBe(200);
     expect(held).toBe(0);
+  });
+});
+
+describe("Firehose log deliveries in flight per workspace", () => {
+  it("refuses a workspace's Firehose log delivery past its limit, and leaves metrics alone", async () => {
+    const firehoseLogDeliveries = createConcurrencyLimiter({ limit: 1, maxWaiting: 0, waitMs: 0 });
+    let finish!: () => void;
+    const forward = vi.fn(() => new Promise<Response>((resolve) => {
+      finish = () => resolve(new Response("{}", { status: 200 }));
+    }));
+    const { app } = routes({ firehoseLogDeliveries, forward });
+    const data = gzipSync(JSON.stringify({
+      logEvents: [{ id: "1", message: "ERROR boom", timestamp: 1 }],
+      logGroup: "/aws/lambda/checkout",
+      logStream: "s",
+      messageType: "DATA_MESSAGE",
+      owner: "123456789012",
+    })).toString("base64");
+    const deliver = (signal: string, records: Array<{ data: string }>) => app.request(`/aws/firehose/${signal}`, {
+      body: JSON.stringify({ records, requestId: "r" }),
+      headers: { "content-type": "application/json", "x-amz-firehose-access-key": token },
+      method: "POST",
+    });
+
+    const first = deliver("logs", [{ data }]);
+    await vi.waitFor(() => expect(forward).toHaveBeenCalledTimes(1));
+    expect((await deliver("logs", [{ data }])).status).toBe(503);
+    expect((await deliver("metrics", [])).status).toBe(200);
+
+    finish();
+    expect((await first).status).toBe(200);
+    expect(firehoseLogDeliveries.tryAcquire(organizationId)).not.toBeNull();
   });
 });
 
@@ -537,6 +603,32 @@ describe("log masking at ingest", () => {
     for (const [, init] of vi.mocked(dependencies.forward).mock.calls) {
       expect((init!.headers as Headers).get("content-encoding")).toBe("gzip");
     }
+  });
+
+  it("masks Firehose CloudWatch Logs whose OTLP form is larger than the cap on received bodies", async () => {
+    const { app, dependencies } = routes({ logMasking: async () => masker });
+    // About 6 MB of events, which is over 16 MiB once converted to OTLP JSON.
+    const records = Array.from({ length: 10 }, (_, index) => ({
+      data: gzipSync(JSON.stringify({
+        logEvents: Array.from({ length: 10_000 }, (_, event) => ({ id: `${index}-${event}`, message: `login jane@example.com ${event}`, timestamp: 1 })),
+        logGroup: "/aws/lambda/checkout",
+        logStream: "s",
+        messageType: "DATA_MESSAGE",
+        owner: "123456789012",
+      })).toString("base64"),
+    }));
+
+    const response = await app.request("/aws/firehose/logs", {
+      body: gzipSync(JSON.stringify({ records, requestId: "body-id", timestamp: 1 })),
+      headers: { "content-encoding": "gzip", "content-type": "application/json", "x-amz-firehose-access-key": token },
+      method: "POST",
+    });
+
+    expect(response.status).toBe(200);
+    const body = vi.mocked(dependencies.forward).mock.calls[0]![1]!.body as string;
+    expect(body.length).toBeGreaterThan(16 * 1024 * 1024);
+    expect(body).not.toContain("jane@example.com");
+    expect(body).toContain("login [EMAIL] 9999");
   });
 
   it("answers 413 for logs too large to mask, compressed or not", async () => {

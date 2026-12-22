@@ -182,12 +182,13 @@ export async function decodeCloudWatchLogsRecords(
 }
 
 // OTLP logs for decoded messages. The account is each message's owner, or
-// the source's; the region is the source's.
-export function cloudWatchLogsMessagesToOtlp(
+// the source's; the region is the source's. Other work runs between messages:
+// a batch can hold tens of thousands of events.
+export async function cloudWatchLogsMessagesToOtlp(
   messages: CloudWatchLogsMessage[],
   source: { accountId: string; region: string } | null,
   now: number = Date.now(),
-): { payload: OtlpLogsRequest; records: number } {
+): Promise<{ payload: OtlpLogsRequest; records: number }> {
   const payload: OtlpLogsRequest = { resourceLogs: [] };
   let records = 0;
   for (const parsed of messages) {
@@ -217,6 +218,7 @@ export function cloudWatchLogsMessagesToOtlp(
       },
       scopeLogs: [{ logRecords, scope: { name: "aws.cloudwatch_logs" } }],
     });
+    await new Promise<void>((resolve) => setImmediate(resolve));
   }
   return { payload, records };
 }
@@ -227,5 +229,5 @@ export async function cloudWatchLogsToOtlp(
   now: number = Date.now(),
 ): Promise<{ payload: OtlpLogsRequest; records: number; skipped: number }> {
   const { messages, skipped } = await decodeCloudWatchLogsRecords(request);
-  return { ...cloudWatchLogsMessagesToOtlp(messages, source, now), skipped };
+  return { ...(await cloudWatchLogsMessagesToOtlp(messages, source, now)), skipped };
 }

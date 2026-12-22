@@ -204,3 +204,12 @@ export const workspaceOperations = createConcurrencyLimiter({ limit: 10, maxWait
 // Ingest requests one workspace has in flight in this process. Exporters retry
 // a refused batch.
 export const workspaceIngestRequests = createConcurrencyLimiter({ limit: 16, maxWaiting: 0, waitMs: 0 });
+
+// Firehose log deliveries one workspace has in flight in this process. Each
+// holds a 1 MiB batch of CloudWatch Logs, which is tens of thousands of
+// records and over 100 MiB once decoded, converted and masked. A workspace's
+// own stream takes a slot or is refused, and Firehose retries the batch. Our
+// shared stream waits for one, since refusing its batch resends the logs of
+// every workspace in it. Few may wait, because a waiting batch is already
+// decoded.
+export const workspaceFirehoseLogDeliveries = createConcurrencyLimiter({ limit: 2, maxWaiting: 2, waitMs: 10_000 });

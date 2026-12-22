@@ -475,8 +475,9 @@ function maskJsonKeyValues(values: unknown, masker: LogMasker, text: (value: str
   }
 }
 
-// Masks an OTLP logs request in its JSON form, in place.
-export function maskOtlpLogsJson<T>(payload: T, masker: LogMasker): T {
+// Masks an OTLP logs request in its JSON form, in place, one log record per
+// step.
+function* maskOtlpLogsJsonSteps(payload: unknown, masker: LogMasker): Generator<void, void, undefined> {
   const text = masker.text;
   const request = asRecord(payload) ?? {};
   for (const resourceLogs of items(request, "resourceLogs", "resource_logs").map(asRecord)) {
@@ -489,8 +490,35 @@ export function maskOtlpLogsJson<T>(payload: T, masker: LogMasker): T {
         if (!log) continue;
         maskJsonAnyValue(log.body, masker, text, 1);
         maskJsonKeyValues(log.attributes, masker, text, 1);
+        yield;
       }
     }
+  }
+}
+
+// Masks an OTLP logs request in its JSON form, in place.
+export function maskOtlpLogsJson<T>(payload: T, masker: LogMasker): T {
+  const steps = maskOtlpLogsJsonSteps(payload, masker);
+  while (!steps.next().done) { /* one record per step */ }
+  return payload;
+}
+
+// Log records masked between turns of the event loop. A Firehose batch holds
+// tens of thousands of records, and masking them in one turn held the API's
+// event loop for seconds, so health checks and other requests timed out.
+export const maskedRecordsPerTurn = 500;
+
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+// As maskOtlpLogsJson, but lets other work run between batches of records.
+export async function maskOtlpLogsJsonInTurns<T>(payload: T, masker: LogMasker, recordsPerTurn = maskedRecordsPerTurn): Promise<T> {
+  const steps = maskOtlpLogsJsonSteps(payload, masker);
+  let maskedThisTurn = 0;
+  while (!steps.next().done) {
+    maskedThisTurn += 1;
+    if (maskedThisTurn < recordsPerTurn) continue;
+    maskedThisTurn = 0;
+    await nextTurn();
   }
   return payload;
 }
@@ -535,7 +563,7 @@ export async function maskOtlpLogsBody(
   try {
     if (mediaType === "application/json") {
       const text = typeof bytes === "string" ? bytes : strictUtf8.decode(bytes);
-      return { body: JSON.stringify(maskOtlpLogsJson(JSON.parse(text) as unknown, masker)), contentType: input.contentType, receivedBytes };
+      return { body: JSON.stringify(await maskOtlpLogsJsonInTurns(JSON.parse(text) as unknown, masker)), contentType: input.contentType, receivedBytes };
     }
     if (mediaType === "application/x-protobuf" || mediaType === "application/protobuf") {
       const buffer = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;

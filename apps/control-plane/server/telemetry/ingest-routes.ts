@@ -15,7 +15,7 @@ import {
 } from "../../../../packages/core/src/billing/telemetry-billing.js";
 import { telemetryCollectorUrl } from "../../../../packages/core/src/telemetry/client.js";
 import { telemetryUsageMeter } from "../../../../packages/core/src/telemetry/usage-meter.js";
-import { type LogMasker, LogMaskingError, maskOtlpLogsBody } from "../../../../packages/core/src/telemetry/log-masking.js";
+import { type LogMasker, LogMaskingError, maskOtlpLogsBody, maskOtlpLogsJsonInTurns } from "../../../../packages/core/src/telemetry/log-masking.js";
 import { workspaceLogMasking } from "../../../../packages/core/src/telemetry/log-masking-lookup.js";
 import { findAwsLogSubscriptionWorkspace } from "../../../../packages/core/src/db/aws-log-subscriptions.js";
 import { regionFromAwsLogSubscriptionPolicyName } from "../../../../packages/core/src/integrations/aws-log-subscriptions.js";
@@ -38,7 +38,7 @@ import {
   sentryServicePattern,
 } from "../../../../packages/core/src/telemetry/sources/sentry-envelope.js";
 import { cellOrigin } from "../integrations/urls.js";
-import { workspaceIngestRequests } from "../workspace-limits.js";
+import { type createConcurrencyLimiter, WorkspaceBusyError, workspaceFirehoseLogDeliveries, workspaceIngestRequests } from "../workspace-limits.js";
 
 // OTLP over HTTP from applications, at /api/ingest/v1/{logs,traces,metrics}.
 // The key decides the workspace. Its organization ID is stamped as the
@@ -82,6 +82,8 @@ export type IngestRouteDependencies = {
   forward: typeof fetch;
   // Requests one workspace may have in flight; see workspace-limits.ts.
   inFlight?: { tryAcquire(organizationId: string): (() => void) | null };
+  // Firehose log deliveries one workspace may have in flight.
+  firehoseLogDeliveries?: Pick<ReturnType<typeof createConcurrencyLimiter>, "acquire" | "tryAcquire">;
   logSubscriptionWorkspace?: (awsAccountId: string, region: string) => Promise<string | null>;
   // The workspace's log masking, or null when it has none.
   logMasking?: (organizationId: string) => Promise<LogMasker | null>;
@@ -174,6 +176,7 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
   const logSubscriptionWorkspace = dependencies.logSubscriptionWorkspace ?? findAwsLogSubscriptionWorkspace;
   const cloudWatchLogsToken = dependencies.cloudWatchLogsToken ?? cloudWatchLogsIngestToken;
   const inFlight = dependencies.inFlight ?? workspaceIngestRequests;
+  const firehoseLogDeliveries = dependencies.firehoseLogDeliveries ?? workspaceFirehoseLogDeliveries;
   const billing = dependencies.billing ?? defaultBilling;
   const logMasking = dependencies.logMasking ?? workspaceLogMasking.masker;
 
@@ -249,12 +252,14 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
     collector: string;
     contentEncoding?: string | null;
     contentType: string;
+    // Logs already masked by forwardOtlpLogs.
+    masked?: boolean;
     organizationId: string;
     signal: string;
   }): Promise<Response | null> {
     let body: ArrayBuffer | Uint8Array | string = input.body;
     let contentEncoding = input.contentEncoding;
-    if (input.signal === "logs") {
+    if (input.signal === "logs" && !input.masked) {
       try {
         const masker = await logMasking(input.organizationId);
         if (masker) {
@@ -283,6 +288,35 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
       console.warn(JSON.stringify({ error: error instanceof Error ? error.message : String(error), event: "telemetry_ingest_forward_failed" }));
       return null;
     }
+  }
+
+  // OTLP JSON logs built here from CloudWatch Logs, masked as objects before
+  // they are serialized, so the body is not parsed again to mask it. The
+  // masked body is returned for metering.
+  async function forwardOtlpLogs(input: { collector: string; organizationId: string; payload: unknown }): Promise<{ body: string; response: Response | null }> {
+    let masker: LogMasker | null;
+    try {
+      masker = await logMasking(input.organizationId);
+    } catch (error) {
+      console.warn(JSON.stringify({
+        errorMessage: error instanceof Error ? error.message : String(error),
+        event: "telemetry_log_masking_failed",
+        organizationId: input.organizationId,
+      }));
+      return { body: "", response: null };
+    }
+    if (masker) {
+      try {
+        await maskOtlpLogsJsonInTurns(input.payload, masker);
+      } catch (error) {
+        // Refused rather than stored unmasked, as maskOtlpLogsBody does.
+        const message = error instanceof Error ? `Invalid OTLP logs: ${error.message}` : "Invalid OTLP logs";
+        return { body: "", response: Response.json({ error: message }, { status: 400 }) };
+      }
+    }
+    const body = JSON.stringify(input.payload);
+    const response = await forward({ body, collector: input.collector, contentType: "application/json", masked: true, organizationId: input.organizationId, signal: "logs" });
+    return { body, response };
   }
 
   // One Firehose delivery of CloudWatch metrics or logs, converted to OTLP and
@@ -315,10 +349,10 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
       } else {
         const logs = await cloudWatchLogsToOtlp(request, firehoseSource(sourceArn), dependencies.now());
         if (logs.records > 0) {
-          const body = JSON.stringify(logs.payload);
-          response = await forward({ body, collector, contentType: "application/json", organizationId: key.organizationId, signal });
+          const sent = await forwardOtlpLogs({ collector, organizationId: key.organizationId, payload: logs.payload });
+          response = sent.response;
           if (!response) return reply(503, "Telemetry ingest is unavailable", requestId);
-          if (response.ok) await meter(key.organizationId, signal, () => Buffer.byteLength(body));
+          if (response.ok) await meter(key.organizationId, signal, () => Buffer.byteLength(sent.body));
         }
       }
     } catch (error) {
@@ -502,9 +536,15 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
       // Firehose retries any answer other than 200.
       const release = inFlight.tryAcquire(key.organizationId);
       if (!release) return reply(503, busyBody.error);
+      const releaseLogs = signal === "logs" ? firehoseLogDeliveries.tryAcquire(key.organizationId) : () => undefined;
+      if (!releaseLogs) {
+        release();
+        return reply(503, busyBody.error);
+      }
       try {
         return await deliverFirehose(signal as "logs" | "metrics", collector, key, reply, headerRequestId, context.req.raw, context.req.header("x-amz-firehose-source-arn"));
       } finally {
+        releaseLogs();
         release();
       }
     })
@@ -549,8 +589,6 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
           dropped += group.messages.length;
           continue;
         }
-        const logs = cloudWatchLogsMessagesToOtlp(group.messages, { accountId: group.awsAccountId, region: group.region }, dependencies.now());
-        if (logs.records === 0) continue;
         // A workspace at its in-flight limit is retried with the whole batch;
         // the other workspaces' logs are still sent now.
         const release = inFlight.tryAcquire(organizationId);
@@ -558,14 +596,22 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
           busy = busyBody.error;
           continue;
         }
-        let response: Response | null;
-        const body = JSON.stringify(logs.payload);
+        let releaseLogs: (() => void) | null = null;
+        let sent: { body: string; response: Response | null };
         try {
-          response = await forward({ body, collector, contentType: "application/json", organizationId, signal: "logs" });
+          releaseLogs = await firehoseLogDeliveries.acquire(organizationId);
+          const logs = await cloudWatchLogsMessagesToOtlp(group.messages, { accountId: group.awsAccountId, region: group.region }, dependencies.now());
+          sent = await forwardOtlpLogs({ collector, organizationId, payload: logs.payload });
+        } catch (error) {
+          if (!(error instanceof WorkspaceBusyError)) throw error;
+          busy = busyBody.error;
+          continue;
         } finally {
+          releaseLogs?.();
           release();
         }
-        if (response?.ok) await meter(organizationId, "logs", () => Buffer.byteLength(body));
+        const response = sent.response;
+        if (response?.ok) await meter(organizationId, "logs", () => Buffer.byteLength(sent.body));
         if (!response || response.status >= 500 || response.status === 429) {
           busy = response ? `Telemetry ingest answered HTTP ${response.status}` : "Telemetry ingest is unavailable";
           continue;
