@@ -332,6 +332,29 @@ test("scrolls a long list of Slack channels", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeInViewport();
 });
 
+test("shows the plans while it checks who can change them", async ({ page }) => {
+  await workspace(page);
+  let answer!: (canManage: boolean) => void;
+  const role = new Promise<boolean>((resolve) => { answer = resolve; });
+  await page.route("**/api/billing/account", async (route) => route.fulfill({ json: {
+    account: { card: null, email: null, invoices: [] }, billingEnabled: true, canManage: await role,
+  } }));
+  await page.goto("/settings/billing");
+  const choose = page.getByRole("button", { name: /^Choose Pro/u });
+  const askAdmin = page.getByText("Ask a workspace admin to choose a plan.");
+  await expect(choose).toBeDisabled();
+  await expect(askAdmin).toHaveCount(0);
+  answer(true);
+  await expect(choose).toBeEnabled();
+
+  await page.route("**/api/billing/account", (route) => route.fulfill({ json: {
+    account: { card: null, email: null, invoices: [] }, billingEnabled: true, canManage: false,
+  } }));
+  await page.reload();
+  await expect(askAdmin).toBeVisible();
+  await expect(choose).toHaveCount(0);
+});
+
 test("shows the current plan and its findings", async ({ page }) => {
   const signal = fakeSignal();
   signal.settings.slack = { integrationAccountId: "slack-account", channelId: "C02" };

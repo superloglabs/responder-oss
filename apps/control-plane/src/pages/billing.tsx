@@ -63,14 +63,16 @@ export function BillingPage() {
     );
     return () => { current = false; };
   }, []);
-  // Members see the plans. Until the answer arrives, nothing can be changed.
-  const canManage = account?.canManage ?? false;
+  // Members see the plans, and nothing can be changed until the answer
+  // arrives. Without one the actions show, and the server refuses members.
+  const checking = !account && accountError === null;
+  const canManage = account?.canManage ?? !checking;
 
   return (
     <SettingsShell active="billing">
       <div className="signal billingPage">
         <SettingsPage description="Your plans, usage, card, and invoices." title="Billing">
-          {signal ? <SignalSection canManage={canManage} /> : null}
+          {signal ? <SignalSection canManage={canManage} checking={checking} /> : null}
           {telemetry ? <TelemetrySection canManage={canManage} /> : null}
           {!signal && !telemetry && onboarding ? (
             <p className="signalNote">Nothing to bill yet. Choose Signal or Telemetry to start.</p>
@@ -159,7 +161,7 @@ function Meter({ label, max, value }: { label: string; max: number; value: numbe
 
 const keepState = () => undefined;
 
-function SignalSection({ canManage }: { canManage: boolean }) {
+function SignalSection({ canManage, checking }: { canManage: boolean; checking: boolean }) {
   const { billing, busy, choose, reload, startFree, status } = useSignalBilling(keepState, "/settings/billing");
   const setup = useSignalSetupState(authClient.useSession().data?.session.activeOrganizationId, true);
   const title = "Signal";
@@ -247,8 +249,8 @@ function SignalSection({ canManage }: { canManage: boolean }) {
       ) : billing.included > 0 ? (
         <p className="signalNote">{billing.used} of {billing.included} findings used this month{ends ? `. Resets ${ends}` : ""}.</p>
       ) : null}
-      {canManage
-        ? <PlanCards billing={billing} choose={(chosen) => void choose(chosen)} disabled={busy !== null} />
+      {canManage || checking
+        ? <PlanCards billing={billing} choose={(chosen) => void choose(chosen)} disabled={checking || busy !== null} />
         : <p className="signalNote">Ask a workspace admin to choose a plan.</p>}
     </Section>
   );
