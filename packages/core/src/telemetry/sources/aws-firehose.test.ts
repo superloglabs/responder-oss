@@ -240,6 +240,22 @@ describe("Python tracebacks and Lambda failures", () => {
     expect(logs[0]).toMatchObject({ attributes: { "exception.type": "KeyError" }, severity: "ERROR" });
   });
 
+  it("leaves a traceback alone when the delivery ends before its exception", async () => {
+    const lines = ["2026-10-15 10:00:00 - app - ERROR - Run failed", ...traceback.slice(0, -1)];
+    const logs = await lambdaLogs(lines);
+
+    expect(logs.map((log) => log.body.trimEnd())).toEqual(lines);
+    expect(logs.map((log) => log.severity)).toEqual(["ERROR", ...traceback.slice(0, -1).map(() => "")]);
+    expect(logs.every((log) => !("exception.type" in log.attributes))).toBe(true);
+  });
+
+  it("keeps two failures with the same traceback as two errors", async () => {
+    const logs = await lambdaLogs([...traceback, ...traceback]);
+
+    expect(logs.map((log) => log.severity)).toEqual(["ERROR", "ERROR"]);
+    expect(issues(logs)).toMatchObject([{ eventCount: 2 }]);
+  });
+
   it("leaves lines alone when no stack follows the heading", async () => {
     const logs = await lambdaLogs(["Traceback (most recent call last):", "KeyError: 'order_id'", "Traceback (most recent call last):"]);
 
@@ -287,6 +303,7 @@ describe("Firehose helpers", () => {
     expect(logSeverity(`{"level":"error","pad":"${"x".repeat(70_000)}"}`)?.text).toBe("ERROR");
     expect(logSeverity("START RequestId: 1")).toBeUndefined();
     expect(logSeverity("2026-10-15 10:00:00,123 - app - ERROR - [a1] - run.py:4 - boom")?.text).toBe("ERROR");
+    expect(logSeverity("2026-10-15 10:00:00 - my application - Thread-1 (worker) - ERROR - boom")?.text).toBe("ERROR");
     expect(logSeverity("2026-10-15 10:00:00 | WARNING  | app.run:4 - slow")?.text).toBe("WARN");
     expect(logSeverity("2026-10-15 10:00:00 - app - INFO - last ERROR - none")?.text).toBe("INFO");
     expect(logSeverity("2026-10-15T10:00:00.000Z\ta-1\tERROR\tboom")?.text).toBe("ERROR");

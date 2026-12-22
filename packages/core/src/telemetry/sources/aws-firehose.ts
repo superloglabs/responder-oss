@@ -97,8 +97,10 @@ export function logSeverity(message: string): LogSeverity | undefined {
 const leadingLevel = /^(?:\S+\s+){0,3}?\[?(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL)\]?\b/u;
 // A time, then fields between dashes or bars, as Python's logging is often
 // set up to write: `2026-10-15 10:00:00,123 - app - ERROR - boom`.
+// A field is a few words, none of which starts with a dash, so there is one
+// way to split a line into fields.
 const delimitedLevel =
-  /^\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[\d.,]*(?:Z|[+-]\d{2}:?\d{2})?\]?(?:\s+[-|]\s+[^\s|]{1,200}){0,3}?\s+[-|]\s+\[?(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL)\]?\s*[-|:]/u;
+  /^\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[\d.,]*(?:Z|[+-]\d{2}:?\d{2})?\]?(?:\s+[-|]\s+[^\s|-][^\s|]*(?: [^\s|-][^\s|]*){0,4}){0,3}?\s+[-|]\s+\[?(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL)\]?\s*[-|:]/u;
 // Text a service prints rather than logs, whose words are not its own level:
 // a numbered source line, a Markdown table row, or a Markdown list item.
 const quotedText = /^(?:\d{1,7}\t|\|\s|[-*]\s)/u;
