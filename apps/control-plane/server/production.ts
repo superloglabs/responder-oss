@@ -1,6 +1,6 @@
-import { serve } from "@hono/node-server";
 import { cellDirectory } from "@responder/core/cells";
 import { loadResponderSecrets } from "@responder/core/secrets";
+import { closeApi, serveApi } from "./api-server.js";
 
 loadResponderSecrets();
 // Invalid regional cell configuration stops the server before it serves.
@@ -39,7 +39,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65_535) {
   throw new Error("PORT must be an integer between 1 and 65535");
 }
 
-const server = serve(
+const server = serveApi(
   {
     fetch: productionApp.fetch,
     hostname: process.env.HOST ?? "0.0.0.0",
@@ -71,7 +71,7 @@ async function shutdown(signal: NodeJS.Signals) {
   await stopScanScheduler();
   await stopAutomationScheduler();
   await stopAwsLogSubscriptionScheduler();
-  server.close(async (error) => {
+  closeApi(server, async (error) => {
     clearTimeout(timeout);
     if (error) {
       console.error(
