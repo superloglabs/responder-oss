@@ -1,11 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { passesHumanCheck, turnstileSiteKey } from "./turnstile.js";
 
-const environment = { TURNSTILE_SECRET_KEY: "secret", TURNSTILE_SITE_KEY: "site" } as NodeJS.ProcessEnv;
+const environment = {
+  BETTER_AUTH_URL: "https://superlog.example",
+  TURNSTILE_SECRET_KEY: "secret",
+  TURNSTILE_SITE_KEY: "site",
+} as NodeJS.ProcessEnv;
+const accepted = { action: "sign_up", hostname: "superlog.example", success: true };
 const answers = (body: unknown) => vi.fn<typeof fetch>(async () => Response.json(body));
 
 describe("Turnstile check", () => {
-  beforeEach(() => vi.spyOn(console, "error").mockImplementation(() => undefined));
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
   afterEach(() => vi.restoreAllMocks());
 
   it("is off unless both keys are set", async () => {
@@ -19,7 +27,7 @@ describe("Turnstile check", () => {
   });
 
   it("accepts a token Cloudflare accepts", async () => {
-    const fetchImpl = answers({ success: true });
+    const fetchImpl = answers(accepted);
     expect(await passesHumanCheck("token", { environment, fetchImpl, remoteIp: "203.0.113.7" })).toBe(true);
     const [url, init] = fetchImpl.mock.calls[0]!;
     expect(url).toBe("https://challenges.cloudflare.com/turnstile/v0/siteverify");
@@ -27,7 +35,7 @@ describe("Turnstile check", () => {
   });
 
   it("refuses a missing token without asking Cloudflare", async () => {
-    const fetchImpl = answers({ success: true });
+    const fetchImpl = answers(accepted);
     for (const token of [undefined, null, "", 7, "x".repeat(2049)]) {
       expect(await passesHumanCheck(token, { environment, fetchImpl })).toBe(false);
     }
@@ -40,11 +48,19 @@ describe("Turnstile check", () => {
     }
   });
 
-  it("lets sign-ups through, and logs it, when Cloudflare cannot answer", async () => {
-    const down = vi.fn<typeof fetch>(async () => { throw new Error("down"); });
-    for (const fetchImpl of [down, answers({ "error-codes": ["internal-error"], success: false }), answers({ "error-codes": ["invalid-input-secret"], success: false })]) {
-      expect(await passesHumanCheck("token", { environment, fetchImpl })).toBe(true);
+  it("refuses a token made for another action or site", async () => {
+    for (const other of [{ action: "login" }, { action: undefined }, { hostname: "evil.example" }, { hostname: "localhost" }, { hostname: undefined }]) {
+      expect(await passesHumanCheck("token", { environment, fetchImpl: answers({ ...accepted, ...other }) })).toBe(false);
     }
-    expect(console.error).toHaveBeenCalledTimes(3);
+    const nowhere = { ...environment, BETTER_AUTH_URL: undefined };
+    expect(await passesHumanCheck("token", { environment: nowhere, fetchImpl: answers(accepted) })).toBe(false);
+  });
+
+  it("refuses sign-ups, and logs it, when Cloudflare cannot answer", async () => {
+    const down = vi.fn<typeof fetch>(async () => { throw new Error("down"); });
+    expect(await passesHumanCheck("token", { environment, fetchImpl: down })).toBe(false);
+    expect(console.error).toHaveBeenCalledOnce();
+    const failing = vi.fn<typeof fetch>(async () => Response.json(accepted, { status: 500 }));
+    expect(await passesHumanCheck("token", { environment, fetchImpl: failing })).toBe(false);
   });
 });

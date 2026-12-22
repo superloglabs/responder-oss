@@ -3,12 +3,11 @@
 // sign-up; this asks Cloudflare whether the token is good.
 // https://developers.cloudflare.com/turnstile/get-started/server-side-validation/
 const siteverifyUrl = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
-const timeoutMs = 5_000;
+const timeoutMs = 10_000;
 const maxTokenLength = 2048;
 
-// Problems with the person's token, which a new check fixes. Any other
-// error, such as a wrong secret, is on our side or Cloudflare's.
-const tokenErrors = new Set(["missing-input-response", "invalid-input-response", "timeout-or-duplicate"]);
+// The action the browser's widget is made with (src/turnstile.ts).
+const signUpAction = "sign_up";
 
 export const humanCheckErrorCode = "HUMAN_CHECK_FAILED";
 export const humanCheckErrorMessage = "We could not confirm you are a person. Reload the page and try again.";
@@ -20,9 +19,19 @@ export function turnstileSiteKey(environment: NodeJS.ProcessEnv = process.env): 
   return siteKey && environment.TURNSTILE_SECRET_KEY?.trim() ? siteKey : null;
 }
 
-// Whether the sign-up may go on. A missing or refused token stops it. When
-// Cloudflare cannot answer, it goes on, so sign-up never depends on
-// Cloudflare being up.
+// The hostnames this deployment's sign-up page is served from.
+function pageHostnames(environment: NodeJS.ProcessEnv): Set<string> {
+  return new Set(
+    [environment.BETTER_AUTH_URL, environment.RESPONDER_PUBLIC_URL].flatMap((url) => {
+      const address = url?.trim();
+      return address && URL.canParse(address) ? [new URL(address).hostname] : [];
+    }),
+  );
+}
+
+// Whether the sign-up may go on: Cloudflare accepts the token, and it was
+// made for a sign-up on this deployment's page. Without an answer from
+// Cloudflare the sign-up is refused.
 export async function passesHumanCheck(
   token: unknown,
   {
@@ -44,16 +53,27 @@ export async function passesHumanCheck(
       method: "POST",
       signal: AbortSignal.timeout(timeoutMs),
     });
-    const result = (await response.json()) as { "error-codes"?: unknown; success?: unknown };
-    if (result.success === true) return true;
-    const codes = Array.isArray(result["error-codes"]) ? result["error-codes"].map(String) : [];
-    if (codes.some((code) => tokenErrors.has(code))) return false;
-    throw new Error(codes.join(", ") || `status ${response.status}`);
+    const result = (await response.json()) as {
+      action?: unknown; "error-codes"?: unknown; hostname?: unknown; success?: unknown;
+    };
+    if (
+      response.ok && result.success === true && result.action === signUpAction &&
+      typeof result.hostname === "string" && pageHostnames(environment).has(result.hostname)
+    ) return true;
+    // The reason shows a wrong secret or hostname, which refuses everyone.
+    console.warn(JSON.stringify({
+      action: result.action,
+      errorCodes: result["error-codes"],
+      event: "turnstile_check_refused",
+      hostname: result.hostname,
+      status: response.status,
+    }));
+    return false;
   } catch (error) {
     console.error(JSON.stringify({
       event: "turnstile_check_unavailable",
       reason: error instanceof Error ? error.message : "unknown",
     }));
-    return true;
+    return false;
   }
 }

@@ -66,7 +66,7 @@ test("explains a blocked Turnstile script and tries again", async ({ page }) => 
 
 test("signs up without the check where Turnstile is off", async ({ page }) => {
   const scripts: string[] = [];
-  page.on("request", (request) => { if (request.url().includes("challenges.cloudflare.com")) scripts.push(request.url()); });
+  page.on("request", (request) => { if (new URL(request.url()).hostname === "challenges.cloudflare.com") scripts.push(request.url()); });
   const requests = await signUpPage(page);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
