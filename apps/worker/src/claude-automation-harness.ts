@@ -152,12 +152,15 @@ export function buildClaudeAutomationCommand(
   const maxOutputTokens = outputLimit === undefined ? "" : ` CLAUDE_CODE_MAX_OUTPUT_TOKENS=${outputLimit}`;
   // Sandboxes run as root. IS_SANDBOX tells Claude Code the environment is
   // isolated so it accepts bypassPermissions there.
+  // Behind a base URL that is not Anthropic's, this version of Claude Code
+  // sends every connected tool's definition on each run. ENABLE_TOOL_SEARCH
+  // makes it load the definitions the run needs instead.
   return [
     "set -eu",
     `if [ -z "\${${modelBrokerTokenEnvironmentVariable}:-}" ]; then echo 'Model broker token is unavailable' >&2; exit 1; fi`,
     `trap ${shellQuote(`rm -f ${shellQuote(promptPath)}`)} EXIT`,
     harnessInvocation(
-      `ANTHROPIC_AUTH_TOKEN="$${modelBrokerTokenEnvironmentVariable}" ANTHROPIC_BASE_URL=${shellQuote(brokerBaseUrl)} CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1${maxOutputTokens} IS_SANDBOX=1 MCP_TOOL_TIMEOUT=${claudeMcpToolTimeoutMs} RESPONDER_AUTOMATION_CONTEXT_SERVERS=${shellQuote(JSON.stringify(contextServers))} RESPONDER_AUTOMATION_MODEL=${shellQuote(input.model.model)} RESPONDER_AUTOMATION_PROMPT_PATH=${shellQuote(promptPath)}${toolServer ? ` RESPONDER_AUTOMATION_TOOL_SERVER=${shellQuote(JSON.stringify(toolServer))}` : ""} RESPONDER_AUTOMATION_WORKSPACE=${shellQuote(workspacePath)} node ${shellQuote(runnerPath)}`,
+      `ANTHROPIC_AUTH_TOKEN="$${modelBrokerTokenEnvironmentVariable}" ANTHROPIC_BASE_URL=${shellQuote(brokerBaseUrl)} CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1${maxOutputTokens} ENABLE_TOOL_SEARCH=true IS_SANDBOX=1 MCP_TOOL_TIMEOUT=${claudeMcpToolTimeoutMs} RESPONDER_AUTOMATION_CONTEXT_SERVERS=${shellQuote(JSON.stringify(contextServers))} RESPONDER_AUTOMATION_MODEL=${shellQuote(input.model.model)} RESPONDER_AUTOMATION_PROMPT_PATH=${shellQuote(promptPath)}${toolServer ? ` RESPONDER_AUTOMATION_TOOL_SERVER=${shellQuote(JSON.stringify(toolServer))}` : ""} RESPONDER_AUTOMATION_WORKSPACE=${shellQuote(workspacePath)} node ${shellQuote(runnerPath)}`,
       input.eventsPath,
     ),
   ].join("\n");
