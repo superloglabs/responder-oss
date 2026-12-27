@@ -75,10 +75,11 @@ describe.skipIf(!testUrl)("account credentials (PostgreSQL)", () => {
 
   async function request(
     path: string,
-    init: { body?: unknown; cookie?: string; method?: string } = {},
+    init: { body?: unknown; clientIp?: string; cookie?: string; method?: string } = {},
   ): Promise<Response> {
     const headers = new Headers({ origin: baseURL });
     if (init.body !== undefined) headers.set("content-type", "application/json");
+    if (init.clientIp) headers.set("x-responder-client-ip", init.clientIp);
     if (init.cookie) headers.set("cookie", init.cookie);
     return auth.handler(
       new Request(new URL(path, baseURL), {
@@ -229,6 +230,64 @@ describe.skipIf(!testUrl)("account credentials (PostgreSQL)", () => {
       expect(response.status).toBe(200);
       expect(await liveCredentials(userId, apiKey)).toEqual(allRevoked);
       expect(await sessionCount(userId)).toBe(0);
+    });
+
+    describe("emails", () => {
+      let requests = 0;
+      // Every request comes from a different address.
+      async function askForReset(email: string): Promise<void> {
+        requests += 1;
+        const response = await request("/api/auth/request-password-reset", {
+          body: { email, redirectTo: "/reset-password" },
+          clientIp: `198.51.100.${requests}`,
+        });
+        // The answer is the same whether or not an email goes out.
+        expect(response.status).toBe(200);
+      }
+      const resetEmailsTo = (email: string) => sentEmails.filter((sent) => sent.to === email);
+      const liveTokens = async (userId: string) => {
+        const [row] = await query<{ count: number }>(
+          "select count(*)::int as count from verification where value = $1 and identifier like 'reset-password:%'",
+          [userId],
+        );
+        return row!.count;
+      };
+
+      it("sends one account five an hour and deletes the tokens it does not send", async () => {
+        const email = `reset-limit-${randomUUID()}@example.com`;
+        const other = `reset-other-${randomUUID()}@example.com`;
+        const { userId } = await signUp(email);
+        await signUp(other);
+
+        for (let sent = 1; sent <= 5; sent += 1) {
+          await askForReset(email);
+          await vi.waitFor(() => expect(resetEmailsTo(email)).toHaveLength(sent));
+        }
+        await askForReset(email);
+        await vi.waitFor(async () => expect(await liveTokens(userId)).toBe(5));
+        expect(resetEmailsTo(email)).toHaveLength(5);
+
+        await askForReset(other);
+        await vi.waitFor(() => expect(resetEmailsTo(other)).toHaveLength(1));
+
+        // An hour after the first email its token has expired, so one more
+        // goes out.
+        await query(
+          `update verification set expires_at = now() at time zone 'utc' - interval '1 minute'
+           where id = (select id from verification where value = $1 order by created_at limit 1)`,
+          [userId],
+        );
+        await askForReset(email);
+        await vi.waitFor(() => expect(resetEmailsTo(email)).toHaveLength(6));
+      });
+
+      it("sends no more than five when the requests arrive together", async () => {
+        const email = `reset-burst-${randomUUID()}@example.com`;
+        const { userId } = await signUp(email);
+        await Promise.all(Array.from({ length: 12 }, () => askForReset(email)));
+        await vi.waitFor(async () => expect(await liveTokens(userId)).toBe(5));
+        await vi.waitFor(() => expect(resetEmailsTo(email)).toHaveLength(5));
+      });
     });
 
     it("confirms the email, since only its owner receives the reset link", async () => {
