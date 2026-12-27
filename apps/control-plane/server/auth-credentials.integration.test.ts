@@ -231,6 +231,60 @@ describe.skipIf(!testUrl)("account credentials (PostgreSQL)", () => {
       expect(await sessionCount(userId)).toBe(0);
     });
 
+    describe("emails", () => {
+      async function askForReset(email: string): Promise<void> {
+        const response = await request("/api/auth/request-password-reset", {
+          body: { email, redirectTo: "/reset-password" },
+        });
+        // The answer is the same whether or not an email goes out.
+        expect(response.status).toBe(200);
+      }
+      const resetEmailsTo = (email: string) => sentEmails.filter((sent) => sent.to === email);
+      const liveTokens = async (userId: string) => {
+        const [row] = await query<{ count: number }>(
+          "select count(*)::int as count from verification where value = $1 and identifier like 'reset-password:%'",
+          [userId],
+        );
+        return row!.count;
+      };
+
+      it("sends one account five an hour and deletes the tokens it does not send", async () => {
+        const email = `reset-limit-${randomUUID()}@example.com`;
+        const other = `reset-other-${randomUUID()}@example.com`;
+        const { userId } = await signUp(email);
+        await signUp(other);
+
+        for (let sent = 1; sent <= 5; sent += 1) {
+          await askForReset(email);
+          await vi.waitFor(() => expect(resetEmailsTo(email)).toHaveLength(sent));
+        }
+        await askForReset(email);
+        await vi.waitFor(async () => expect(await liveTokens(userId)).toBe(5));
+        expect(resetEmailsTo(email)).toHaveLength(5);
+
+        await askForReset(other);
+        await vi.waitFor(() => expect(resetEmailsTo(other)).toHaveLength(1));
+
+        // An hour after the first email its token has expired, so one more
+        // goes out.
+        await query(
+          `update verification set expires_at = now() at time zone 'utc' - interval '1 minute'
+           where id = (select id from verification where value = $1 order by created_at limit 1)`,
+          [userId],
+        );
+        await askForReset(email);
+        await vi.waitFor(() => expect(resetEmailsTo(email)).toHaveLength(6));
+      });
+
+      it("sends no more than five when the requests arrive together", async () => {
+        const email = `reset-burst-${randomUUID()}@example.com`;
+        const { userId } = await signUp(email);
+        await Promise.all(Array.from({ length: 12 }, () => askForReset(email)));
+        await vi.waitFor(async () => expect(await liveTokens(userId)).toBe(5));
+        await vi.waitFor(() => expect(resetEmailsTo(email)).toHaveLength(5));
+      });
+    });
+
     it("confirms the email, since only its owner receives the reset link", async () => {
       const email = `reset-verify-${randomUUID()}@example.com`;
       const { userId } = await signUp(email);

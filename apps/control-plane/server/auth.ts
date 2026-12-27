@@ -16,6 +16,7 @@ import {
   setOrganizationCapability,
   startingOrganizationCapabilities,
 } from "../../../packages/core/src/db/organization-capabilities.js";
+import { keepPasswordResetToken } from "../../../packages/core/src/db/password-reset-tokens.js";
 import {
   recordSignupSource,
   signupSourceFromPageUrl,
@@ -544,6 +545,10 @@ export function createResponderAuth() {
   });
 }
 
+// Reset emails to one account, whoever asks for them. A reset token lives for
+// an hour, and keepPasswordResetToken counts live tokens.
+const passwordResetEmailsPerHour = 5;
+
 async function sendPasswordResetEmail(args: {
   email: string;
   token: string;
@@ -551,6 +556,15 @@ async function sendPasswordResetEmail(args: {
   userId: string;
 }): Promise<void> {
   try {
+    const keep = await keepPasswordResetToken({
+      limit: passwordResetEmailsPerHour,
+      token: args.token,
+      userId: args.userId,
+    });
+    if (!keep) {
+      console.warn(JSON.stringify({ event: "password_reset_email_rate_limited", userId: args.userId }));
+      return;
+    }
     const sent = await sendEmail({
       ...passwordResetEmailBody({ resetUrl: args.url }),
       idempotencyKey: `password-reset/${args.token}`,
