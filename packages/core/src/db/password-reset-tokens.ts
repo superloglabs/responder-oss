@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, like } from "drizzle-orm";
+import { and, count, eq, gt, like, sql } from "drizzle-orm";
 import { verification } from "./auth-schema.js";
 import { getDatabase } from "./client.js";
 
@@ -6,28 +6,33 @@ import { getDatabase } from "./client.js";
 // the user ID as the value, before it asks us to send the email.
 const identifierPrefix = "reset-password:";
 
-// Whether a new reset token is one of the user's `limit` oldest live tokens.
-// If it is not, the token is deleted, so it does not count against later
-// requests. Tokens are counted in the database, so all API tasks share the
-// limit, and it covers the period a token lives for.
+// Whether the user has at most `limit` live reset tokens, this one included.
+// If there are more, this token is deleted, so it does not count against later
+// requests. The lock makes requests for one user take turns, so tokens created
+// together cannot all be kept. Tokens are counted in the database, so all API
+// tasks share the limit, and it covers the period a token lives for.
 export async function keepPasswordResetToken(
   args: { limit: number; token: string; userId: string },
   now = new Date(),
 ): Promise<boolean> {
-  const identifier = `${identifierPrefix}${args.token}`;
-  const live = await getDatabase()
-    .select({ identifier: verification.identifier })
-    .from(verification)
-    .where(
-      and(
-        eq(verification.value, args.userId),
-        like(verification.identifier, `${identifierPrefix}%`),
-        gt(verification.expiresAt, now),
-      ),
-    )
-    .orderBy(asc(verification.createdAt), asc(verification.id))
-    .limit(args.limit);
-  if (live.some((row) => row.identifier === identifier)) return true;
-  await getDatabase().delete(verification).where(eq(verification.identifier, identifier));
-  return false;
+  return getDatabase().transaction(async (tx) => {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`password-reset:${args.userId}`}, 0))`,
+    );
+    const [live] = await tx
+      .select({ tokens: count() })
+      .from(verification)
+      .where(
+        and(
+          eq(verification.value, args.userId),
+          like(verification.identifier, `${identifierPrefix}%`),
+          gt(verification.expiresAt, now),
+        ),
+      );
+    if ((live?.tokens ?? 0) <= args.limit) return true;
+    await tx
+      .delete(verification)
+      .where(eq(verification.identifier, `${identifierPrefix}${args.token}`));
+    return false;
+  });
 }

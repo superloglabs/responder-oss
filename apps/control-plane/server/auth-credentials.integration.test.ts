@@ -75,10 +75,11 @@ describe.skipIf(!testUrl)("account credentials (PostgreSQL)", () => {
 
   async function request(
     path: string,
-    init: { body?: unknown; cookie?: string; method?: string } = {},
+    init: { body?: unknown; clientIp?: string; cookie?: string; method?: string } = {},
   ): Promise<Response> {
     const headers = new Headers({ origin: baseURL });
     if (init.body !== undefined) headers.set("content-type", "application/json");
+    if (init.clientIp) headers.set("x-responder-client-ip", init.clientIp);
     if (init.cookie) headers.set("cookie", init.cookie);
     return auth.handler(
       new Request(new URL(path, baseURL), {
@@ -232,9 +233,13 @@ describe.skipIf(!testUrl)("account credentials (PostgreSQL)", () => {
     });
 
     describe("emails", () => {
+      let requests = 0;
+      // Every request comes from a different address.
       async function askForReset(email: string): Promise<void> {
+        requests += 1;
         const response = await request("/api/auth/request-password-reset", {
           body: { email, redirectTo: "/reset-password" },
+          clientIp: `198.51.100.${requests}`,
         });
         // The answer is the same whether or not an email goes out.
         expect(response.status).toBe(200);
