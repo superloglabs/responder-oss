@@ -85,6 +85,12 @@ describe("usageRows", () => {
       ["Seats", "4 · unlimited", null],
     ]);
   });
+
+  it("shows no cost while a per-run plan is within what is included", () => {
+    const usage = [{ ...runBilling.usage[0]!, overageCost: 0, usage: 40 }];
+    const rows = usageRows(billing({ automations: automations({ runBilling: { ...runBilling, usage } }) }));
+    expect(rows.map(({ cost, text }) => [text, cost])).toEqual([["40 of 100", null]]);
+  });
 });
 
 describe("plan facts", () => {
@@ -105,7 +111,8 @@ describe("plan facts", () => {
 
   it("says what happens when the included usage runs out", () => {
     expect(limitNote(automations())).toContain("your own API key");
-    expect(limitNote(automations({ creditOverageAllowed: true }))).toContain("billed at the end");
+    expect(limitNote(automations({ creditOverageAllowed: true }))).toMatch(/billed at the end.*machine hours run out, new runs wait/u);
+    expect(limitNote(automations({ creditOverageAllowed: true, machineHours: null }))).toBe("Usage past what is included is billed at the end of the period.");
     expect(limitNote(automations({ machineHours: null, sandboxTimeBilled: true }))).toContain("new runs wait");
   });
 });

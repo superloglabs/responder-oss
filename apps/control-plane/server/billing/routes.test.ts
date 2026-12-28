@@ -101,10 +101,20 @@ describe("billing routes", () => {
     });
   });
 
-  it("lets a workspace on the free automation plan invite", async () => {
+  it("lets a workspace the extension has no answer for invite", async () => {
     signIn();
-    mocks.organizationUsesUsageBilling.mockResolvedValue(true);
-    mocks.getAutomationBillingSummary.mockResolvedValue({ includesTeammates: false });
+    expect(await (await app.request("/api/billing/seats")).json()).toEqual({
+      needsTeamPlan: false,
+      extensionOffer: null,
+    });
+    expect(mocks.getAutomationBillingSummary).not.toHaveBeenCalled();
+  });
+
+  it("lets an Automations Team plan invite without usage billing", async () => {
+    signIn();
+    mocks.extensionSeats.mockResolvedValue({ includesTeammates: false, offer: null });
+    mocks.organizationHasCapability.mockImplementation(async (_id: string, capability: string) => capability === "automations");
+    mocks.getAutomationBillingSummary.mockResolvedValue({ includesTeammates: true });
     expect(await (await app.request("/api/billing/seats")).json()).toEqual({
       needsTeamPlan: false,
       extensionOffer: null,

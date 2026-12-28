@@ -288,3 +288,19 @@ test("charts usage by automation and tag mode", async ({ page }) => {
   await expect(page.getByRole("radio", { name: "Machine hours" })).toHaveAttribute("aria-checked", "true");
   await expect(page.getByRole("radio", { name: "Machine hours" })).toBeFocused();
 });
+
+test("keeps the usage range controls when a range cannot be loaded", async ({ page }) => {
+  await mockWorkspace(page, billing({ usageBased: true }));
+  await page.route("**/api/billing/usage?**", (route) =>
+    new URL(route.request().url()).searchParams.get("days") === "30"
+      ? route.fulfill({ json: { error: "Usage is unavailable." }, status: 502 })
+      : route.fulfill({ json: usageHistory }));
+  await page.goto("/settings/billing");
+  await page.getByRole("button", { exact: true, name: "Reject All" }).click();
+
+  const usage = page.getByRole("group", { name: "Usage by source" });
+  await expect(usage.getByRole("alert")).toBeVisible();
+  await usage.getByRole("radio", { name: /7/u }).click();
+  await expect(usage.locator(".usageChart__legend")).toBeVisible();
+  await expect(usage.getByRole("alert")).toHaveCount(0);
+});

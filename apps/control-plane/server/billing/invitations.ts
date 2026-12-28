@@ -23,14 +23,17 @@ export interface WorkspaceSeats {
 
 export interface WorkspaceSeatsDependencies {
   getSummary: (organizationId: string) => Promise<Pick<AutomationBillingSummary, "includesTeammates">>;
-  usesUsageBilling: (organizationId: string) => Promise<boolean>;
+  // Whether the workspace can have an Automations plan.
+  hasAutomationsPlan: (organizationId: string) => Promise<boolean>;
   extensionSeats: (organizationId: string) => Promise<ExtensionSeats>;
   hasUnlimitedSeats: (organizationId: string) => Promise<boolean>;
 }
 
 const defaultDependencies: WorkspaceSeatsDependencies = {
   getSummary: getAutomationBillingSummary,
-  usesUsageBilling: organizationUsesUsageBilling,
+  hasAutomationsPlan: async (organizationId) =>
+    await organizationUsesUsageBilling(organizationId) ||
+    await organizationHasCapability(organizationId, "automations"),
   extensionSeats: (organizationId) => extensionSeats(organizationId),
   hasUnlimitedSeats: (organizationId) => organizationHasCapability(organizationId, "unlimited_seats"),
 };
@@ -50,7 +53,7 @@ export async function workspaceSeats(
   const extension = await dependencies.extensionSeats(organizationId);
   if (extension.includesTeammates !== false) return unlimited;
   if (
-    await dependencies.usesUsageBilling(organizationId) &&
+    await dependencies.hasAutomationsPlan(organizationId) &&
     (await dependencies.getSummary(organizationId)).includesTeammates
   ) return unlimited;
   return { needsTeamPlan: true, extensionOffer: extension.offer };

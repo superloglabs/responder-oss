@@ -12,7 +12,7 @@ const signalTeam = { planId: "signal_max", name: "Team", price: 200, included: 1
 
 function dependencies(options: {
   includesTeammates: boolean;
-  usageBased: boolean;
+  automations: boolean;
   extension?: ExtensionSeats;
   unlimitedSeats?: boolean;
 }) {
@@ -20,7 +20,7 @@ function dependencies(options: {
     getSummary: vi.fn(async () => ({
       includesTeammates: options.includesTeammates,
     }) as AutomationBillingSummary),
-    usesUsageBilling: vi.fn(async () => options.usageBased),
+    hasAutomationsPlan: vi.fn(async () => options.automations),
     extensionSeats: vi.fn(async () => options.extension ?? { includesTeammates: null, offer: null }),
     hasUnlimitedSeats: vi.fn(async () => options.unlimitedSeats ?? false),
   };
@@ -30,8 +30,8 @@ describe("workspaceSeats", () => {
   it("offers the extension's Team to a workspace on its one-seat plan", async () => {
     const pro = { includesTeammates: false, offer: signalTeam };
     for (const workspace of [
-      dependencies({ includesTeammates: true, usageBased: false, extension: pro }),
-      dependencies({ includesTeammates: false, usageBased: true, extension: pro }),
+      dependencies({ includesTeammates: true, automations: false, extension: pro }),
+      dependencies({ includesTeammates: false, automations: true, extension: pro }),
     ]) {
       expect(await workspaceSeats("organization-1", workspace)).toEqual({
         needsTeamPlan: true,
@@ -43,19 +43,19 @@ describe("workspaceSeats", () => {
   it("lets any plan with teammates invite", async () => {
     expect(await workspaceSeats("organization-1", dependencies({
       includesTeammates: false,
-      usageBased: true,
+      automations: true,
       extension: { includesTeammates: true, offer: null },
     }))).toEqual({ needsTeamPlan: false, extensionOffer: null });
     // An automation Team plan bought while it was sold.
     expect(await workspaceSeats("organization-1", dependencies({
       includesTeammates: true,
-      usageBased: true,
+      automations: true,
       extension: { includesTeammates: false, offer: signalTeam },
     }))).toEqual({ needsTeamPlan: false, extensionOffer: null });
   });
 
   it("does not limit a workspace without the extension, whatever its automation plan", async () => {
-    const workspace = dependencies({ includesTeammates: false, usageBased: true });
+    const workspace = dependencies({ includesTeammates: false, automations: true });
     expect(await workspaceSeats("organization-1", workspace)).toEqual({
       needsTeamPlan: false,
       extensionOffer: null,
@@ -66,7 +66,7 @@ describe("workspaceSeats", () => {
   it("never limits a workspace given unlimited seats", async () => {
     const workspace = dependencies({
       includesTeammates: false,
-      usageBased: true,
+      automations: true,
       extension: { includesTeammates: false, offer: signalTeam },
       unlimitedSeats: true,
     });
@@ -86,7 +86,7 @@ describe("assertWorkspaceCanInvite", () => {
   it("allows an invitation from a workspace on a free or Pro automation plan", async () => {
     await expect(assertWorkspaceCanInvite(
       "organization-1",
-      dependencies({ includesTeammates: false, usageBased: true }),
+      dependencies({ includesTeammates: false, automations: true }),
     )).resolves.toBeUndefined();
   });
 
@@ -96,7 +96,7 @@ describe("assertWorkspaceCanInvite", () => {
       "organization-1",
       dependencies({
         includesTeammates: true,
-        usageBased: false,
+        automations: false,
         extension: { includesTeammates: false, offer: signalTeam },
       }),
     ).catch((error: unknown) => error);
@@ -106,7 +106,7 @@ describe("assertWorkspaceCanInvite", () => {
 
   it("allows the invitation when the extension cannot answer", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const workspace = dependencies({ includesTeammates: false, usageBased: true });
+    const workspace = dependencies({ includesTeammates: false, automations: true });
     workspace.extensionSeats.mockRejectedValue(new Error("Extension unavailable"));
 
     await expect(assertWorkspaceCanInvite("organization-1", workspace)).resolves.toBeUndefined();
@@ -117,7 +117,7 @@ describe("assertWorkspaceCanInvite", () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const workspace = dependencies({
       includesTeammates: false,
-      usageBased: true,
+      automations: true,
       extension: { includesTeammates: false, offer: signalTeam },
     });
     workspace.getSummary.mockRejectedValue(new Error("Autumn unavailable"));

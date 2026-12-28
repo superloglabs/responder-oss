@@ -1037,6 +1037,7 @@ export async function processAutomationRun(
       responderModels: !credentialId,
     });
     const machinesUseCredit = access.machinesUseCredit;
+    const ownKeyHelps = !machinesUseCredit && !access.runBilling;
     if (!access.allowed) {
       // If the lookup fails, the notice names only automation runs rather
       // than not going out.
@@ -1048,7 +1049,7 @@ export async function processAutomationRun(
         })).catch((error: unknown) => {
         console.error("Unable to send billing limit notifications", error);
       });
-      throw new AutomationAllowanceExhaustedError(access.exhausted, machinesUseCredit);
+      throw new AutomationAllowanceExhaustedError(access.exhausted, ownKeyHelps);
     }
     // A workspace that pays per run runs only the model its plan provides.
     // The automation names the plan's model, and the plan names the model and
@@ -1427,7 +1428,7 @@ export async function processAutomationRun(
                 organizationId: run.organizationId,
                 runId: run.runId,
               }).catch(() => false);
-            if (allowanceExhausted) throw new AutomationAllowanceExhaustedError("usage_credit", machinesUseCredit);
+            if (allowanceExhausted) throw new AutomationAllowanceExhaustedError("usage_credit", ownKeyHelps);
           }
           throw error;
         }
@@ -1785,13 +1786,15 @@ async function withRetries<T>(attempt: () => Promise<T>, delaysMs: number[]): Pr
 }
 
 class AutomationAllowanceExhaustedError extends Error {
-  constructor(exhausted: "machine_hours" | "usage_credit" | null, machinesUseCredit: boolean) {
+  // The workspace's own model key helps only when the usage credit pays for
+  // models and nothing else.
+  constructor(exhausted: "machine_hours" | "usage_credit" | null, ownKeyHelps: boolean) {
     super(
       exhausted === "machine_hours"
-        ? "The machine hours for this billing period are used up. Billing settings show when they reset."
-        : machinesUseCredit
-          ? "The usage allowance for this billing period is used up. Billing settings show when it resets."
-          : "The automation usage allowance is used up. Connect your own model key to keep running automations.",
+        ? "The machine hours for this billing period are used up. See your usage in billing settings."
+        : ownKeyHelps
+          ? "The automation usage allowance is used up. Connect your own model key to keep running automations."
+          : "The usage allowance for this billing period is used up. See your usage in billing settings.",
     );
     this.name = "AutomationAllowanceExhaustedError";
   }

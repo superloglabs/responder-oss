@@ -30,8 +30,8 @@ export class UsageAllowanceExhaustedError extends Error {
   constructor(exhausted: "machine_hours" | "usage_credit" | null = "usage_credit") {
     super(
       exhausted === "machine_hours"
-        ? "The machine hours for this billing period are used up. Billing settings show when they reset."
-        : "The usage allowance for this workspace is used up. Billing settings show when it resets.",
+        ? "The machine hours for this billing period are used up. See your usage in billing settings."
+        : "The usage allowance for this workspace is used up. See your usage in billing settings.",
     );
     this.name = "UsageAllowanceExhaustedError";
   }

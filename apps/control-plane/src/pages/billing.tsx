@@ -85,7 +85,7 @@ export function BillingPage() {
           {!signal && !telemetry && onboarding ? (
             <p className="signalNote">Nothing to bill yet. Choose Signal or Telemetry to start.</p>
           ) : null}
-          {signal || telemetry || (automations && hasPaid(account)) ? (
+          {signal || telemetry || (automations && (hasPaid(account) || accountError !== null)) ? (
             <PaymentSection account={account} error={accountError} signal={signal} telemetry={telemetry} />
           ) : null}
         </SettingsPage>

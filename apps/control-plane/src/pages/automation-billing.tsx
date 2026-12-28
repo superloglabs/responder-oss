@@ -45,17 +45,19 @@ function UsageRows({ rows }: { rows: UsageRow[] }) {
       {rows.map((row) => (
         <li key={row.label}>
           <strong>{row.label}</strong>
-          <span
-            aria-label={`${row.label} used`}
-            aria-valuemax={row.included}
-            aria-valuemin={0}
-            aria-valuenow={Math.min(row.used, row.included)}
-            aria-valuetext={row.text}
-            className="billingSignals__bar"
-            role="meter"
-          >
-            <span style={{ width: `${row.included > 0 ? Math.min(100, (row.used / row.included) * 100) : 0}%` }} />
-          </span>
+          {row.included > 0 ? (
+            <span
+              aria-label={`${row.label} used`}
+              aria-valuemax={row.included}
+              aria-valuemin={0}
+              aria-valuenow={Math.min(row.used, row.included)}
+              aria-valuetext={row.text}
+              className="billingSignals__bar"
+              role="meter"
+            >
+              <span style={{ width: `${Math.min(100, (row.used / row.included) * 100)}%` }} />
+            </span>
+          ) : <span className="billingSignals__noBar" />}
           <span className="billingSignals__bytes">{row.text}</span>
           {row.cost ? <span className="billingSignals__cost">{row.cost}</span> : null}
         </li>
@@ -76,20 +78,22 @@ function UsageBySource() {
   const [changed, setChanged] = useState(false);
   const [metric, setMetric] = useState<UsageMetric>("machineHours");
   const { error, history, loading } = useUsageHistory(loadUsage, days);
-  if (error) return <p className="signalError" role="alert">{error}</p>;
-  if (!history || (!changed && history.points.length === 0)) return null;
+  if (!error && (!history || (!changed && history.points.length === 0))) return null;
   return (
     <div aria-busy={loading} aria-label="Usage by source" className="billingSources" role="group">
       <div className="billingSources__controls">
         <UsageChoiceGroup label="Metric" onChange={setMetric} options={usageMetricOptions} value={metric} />
         <UsageRangeControl onChange={(value) => { setChanged(true); setDays(value); }} value={days} />
       </div>
-      <UsageChart
-        chart={usageChart(history, metric)}
-        label={`${usageMetricLabels[metric]} per day by source`}
-        legend
-        metric={metric}
-      />
+      {error ? <p className="signalError" role="alert">{error}</p> : null}
+      {history && !error ? (
+        <UsageChart
+          chart={usageChart(history, metric)}
+          label={`${usageMetricLabels[metric]} per day by source`}
+          legend
+          metric={metric}
+        />
+      ) : null}
     </div>
   );
 }

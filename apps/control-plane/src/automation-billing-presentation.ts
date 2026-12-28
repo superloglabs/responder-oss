@@ -134,7 +134,7 @@ export function usageRows(summary: BillingSummary): UsageRow[] {
       }
       return {
         ...row(label, item.usage, item.included, count),
-        cost: item.price === null ? null : dollars(item.overageCost),
+        cost: item.price !== null && item.usage > item.included ? dollars(item.overageCost) : null,
       };
     })];
   }
@@ -197,7 +197,11 @@ export function limitNote(summary: AutomationBillingSummary): string {
   if (summary.runBilling) {
     return `Automations run on the ${summary.runBilling.modelName} model, with model usage and machine time included.`;
   }
-  if (summary.creditOverageAllowed) return "Usage past what is included is billed at the end of the period.";
+  if (summary.creditOverageAllowed) {
+    return summary.machineHours && !summary.machineHours.overageAllowed
+      ? "Usage past the credit is billed at the end of the period. When the machine hours run out, new runs wait until they reset."
+      : "Usage past what is included is billed at the end of the period.";
+  }
   if (summary.sandboxTimeBilled) return "When the credit runs out, new runs wait until it resets.";
   return "When the credit runs out, runs on your own API key or ChatGPT subscription keep working.";
 }
