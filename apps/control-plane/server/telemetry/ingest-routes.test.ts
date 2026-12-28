@@ -605,6 +605,66 @@ describe("log masking at ingest", () => {
     }
   });
 
+  // The collector refuses bodies over 20 MiB. Firehose resent a delivery that
+  // became larger than that for an hour, and held later ones back.
+  describe("a Firehose delivery whose OTLP form is larger than the collector takes", () => {
+    const collectorLimit = 20 * 1024 * 1024;
+    const deliver = (app: ReturnType<typeof routes>["app"]) => {
+      const records = Array.from({ length: 24 }, (_, index) => ({
+        data: gzipSync(JSON.stringify({
+          logEvents: [{ id: String(index), message: "x".repeat(1_000_000), timestamp: 1 }],
+          logGroup: "/aws/lambda/api",
+          logStream: "s",
+          messageType: "DATA_MESSAGE",
+          owner: "123456789012",
+        })).toString("base64"),
+      }));
+      return app.request("/aws/firehose/logs", {
+        body: JSON.stringify({ records, requestId: "req-1" }),
+        headers: { "content-type": "application/json", "x-amz-firehose-access-key": token },
+        method: "POST",
+      });
+    };
+    const billing = () => ({ allowed: async () => true, metered: async () => true, record: vi.fn() });
+
+    it("arrives in parts, each log once, and is metered whole", async () => {
+      const usage = billing();
+      const bodies: string[] = [];
+      const { app } = routes({
+        billing: usage,
+        forward: vi.fn<typeof fetch>(async (_url, init) => {
+          const body = init!.body as string;
+          if (Buffer.byteLength(body) > collectorLimit) return new Response("http: request body too large", { status: 400 });
+          bodies.push(body);
+          return new Response("{}");
+        }),
+      });
+
+      expect((await deliver(app)).status).toBe(200);
+
+      expect(bodies.length).toBeGreaterThan(1);
+      const ids = bodies.join("").match(/"aws\.log\.event\.id","value":\{"stringValue":"\d+"/gu)!.map((match) => Number(/\d+/u.exec(match)![0]));
+      expect(ids).toEqual(Array.from({ length: 24 }, (_, index) => index));
+      expect(usage.record).toHaveBeenCalledExactlyOnceWith(organizationId, "logs", bodies.reduce((total, body) => total + Buffer.byteLength(body), 0));
+    });
+
+    it("is resent when the collector is busy for a later part, and is not metered", async () => {
+      const usage = billing();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const forward = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(new Response("{}"))
+        .mockResolvedValue(new Response("busy", { status: 503 }));
+      const { app } = routes({ billing: usage, forward });
+
+      expect((await deliver(app)).status).toBe(503);
+
+      expect(forward).toHaveBeenCalledTimes(2);
+      expect(usage.record).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(JSON.stringify({ event: "aws_firehose_delivery_rejected", organizationId, signal: "logs", status: 503 }));
+      warn.mockRestore();
+    });
+  });
+
   it("masks Firehose CloudWatch Logs whose OTLP form is larger than the cap on received bodies", async () => {
     const { app, dependencies } = routes({ logMasking: async () => masker });
     // About 6 MB of events, which is over 16 MiB once converted to OTLP JSON.
@@ -625,7 +685,7 @@ describe("log masking at ingest", () => {
     });
 
     expect(response.status).toBe(200);
-    const body = vi.mocked(dependencies.forward).mock.calls[0]![1]!.body as string;
+    const body = vi.mocked(dependencies.forward).mock.calls.map(([, init]) => init!.body as string).join("");
     expect(body.length).toBeGreaterThan(16 * 1024 * 1024);
     expect(body).not.toContain("jane@example.com");
     expect(body).toContain("login [EMAIL] 9999");

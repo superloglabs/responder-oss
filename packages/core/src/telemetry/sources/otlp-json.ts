@@ -29,6 +29,48 @@ export type OtlpLogsRequest = {
   }>;
 };
 
+// The largest logs request sent to the collector, which refuses bodies over
+// 20 MiB. A Firehose delivery of a few hundred KB can become more than that.
+export const maxOtlpLogsBodyBytes = 8 * 1024 * 1024;
+
+// The JSON bodies that carry a logs request, in order, each at most
+// `maxBytes` unless a single record is larger.
+export function* otlpLogsBodies(request: OtlpLogsRequest, maxBytes = maxOtlpLogsBodyBytes): Generator<string, void, undefined> {
+  const start = '{"resourceLogs":[';
+  const end = "]}";
+  let groups: string[] = [];
+  let bytes = start.length + end.length;
+  const finish = () => {
+    const body = `${start}${groups.join(",")}${end}`;
+    groups = [];
+    bytes = start.length + end.length;
+    return body;
+  };
+  for (const { resource, scopeLogs } of request.resourceLogs) {
+    for (const { logRecords, scope } of scopeLogs) {
+      const groupStart = `{"resource":${JSON.stringify(resource)},"scopeLogs":[{"scope":${JSON.stringify(scope)},"logRecords":[`;
+      const groupEnd = "]}]}";
+      const groupBytes = Buffer.byteLength(groupStart) + groupEnd.length + 1;
+      let records: string[] = [];
+      for (const logRecord of logRecords) {
+        const record = JSON.stringify(logRecord);
+        const recordBytes = Buffer.byteLength(record) + 1;
+        const added = recordBytes + (records.length === 0 ? groupBytes : 0);
+        if (bytes + added > maxBytes && (groups.length > 0 || records.length > 0)) {
+          if (records.length > 0) groups.push(`${groupStart}${records.join(",")}${groupEnd}`);
+          records = [];
+          yield finish();
+        }
+        if (records.length === 0) bytes += groupBytes;
+        records.push(record);
+        bytes += recordBytes;
+      }
+      if (records.length > 0) groups.push(`${groupStart}${records.join(",")}${groupEnd}`);
+    }
+  }
+  if (groups.length > 0) yield finish();
+}
+
 export type OtlpSpan = {
   attributes: OtlpKeyValue[];
   endTimeUnixNano: string;

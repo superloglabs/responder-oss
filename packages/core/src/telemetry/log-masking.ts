@@ -485,7 +485,10 @@ function* maskJsonAnyValue(value: unknown, masker: LogMasker, text: LogMasker["t
     if (typeof record[key] === "string") record[key] = yield* maskJsonBytes(record[key], text, whole);
   }
   for (const array of records(record, "arrayValue", "array_value")) {
-    for (const item of asArray(array.values)) yield* maskJsonAnyValue(item, masker, text, depth + 1, whole);
+    for (const item of asArray(array.values)) {
+      yield* maskJsonAnyValue(item, masker, text, depth + 1, whole);
+      yield;
+    }
   }
   for (const list of records(record, "kvlistValue", "kvlist_value")) yield* maskJsonKeyValues(list.values, masker, text, depth + 1, whole);
 }
@@ -502,6 +505,7 @@ function* maskJsonKeyValues(values: unknown, masker: LogMasker, text: LogMasker[
     } else {
       yield* maskJsonAnyValue(keyValue.value, masker, text, depth + 1, whole);
     }
+    yield;
   }
 }
 

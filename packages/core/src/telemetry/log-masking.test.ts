@@ -240,8 +240,11 @@ describe("OTLP JSON", () => {
       setImmediate(observe);
     };
     setImmediate(observe);
-    await maskOtlpLogsJsonInTurns(payload, mask, 0);
-    done = true;
+    try {
+      await maskOtlpLogsJsonInTurns(payload, mask, 0);
+    } finally {
+      done = true;
+    }
     return turns;
   }
 
@@ -267,6 +270,14 @@ describe("OTLP JSON", () => {
 
     expect(record.body.stringValue).toBe(masked.repeat(50));
     expect(record.attributes[0]!.value.stringValue).toBe(masked.repeat(50));
+  });
+
+  it("lets other work run inside a large list under a masked key", async () => {
+    const values = Array.from({ length: 200 }, (_, index) => ({ intValue: String(index) }));
+    const attributes = [{ key: "password", value: { arrayValue: { values } } }];
+
+    expect(await turnsWhileMasking({ resourceLogs: [{ scopeLogs: [{ logRecords: [{ attributes }] }] }] }, masker({ detectors: ["sensitive_key"] })))
+      .toBeGreaterThanOrEqual(200);
   });
 
   it("masks bytes values that hold text, and replaces them under a masked key", () => {

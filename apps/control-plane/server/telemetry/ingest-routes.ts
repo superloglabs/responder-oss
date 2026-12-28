@@ -28,6 +28,7 @@ import {
   firehoseSource,
   metricStreamRequest,
 } from "../../../../packages/core/src/telemetry/sources/aws-firehose.js";
+import { otlpLogsBodies, type OtlpLogsRequest } from "../../../../packages/core/src/telemetry/sources/otlp-json.js";
 import { parseVercelLogs, vercelLogsToOtlp } from "../../../../packages/core/src/telemetry/sources/vercel-logs.js";
 import {
   ingestKeyFromSentryKey,
@@ -291,9 +292,12 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
   }
 
   // OTLP JSON logs built here from CloudWatch Logs, masked as objects before
-  // they are serialized, so the body is not parsed again to mask it. The
-  // masked body is returned for metering.
-  async function forwardOtlpLogs(input: { collector: string; organizationId: string; payload: unknown }): Promise<{ body: string; response: Response | null }> {
+  // they are serialized, so the body is not parsed again to mask it. They are
+  // sent in parts the collector accepts, one after another, up to the first
+  // one it does not take; its answer is returned, with the masked bytes for
+  // metering. Firehose then resends the whole delivery, so the parts before
+  // it can arrive twice.
+  async function forwardOtlpLogs(input: { collector: string; organizationId: string; payload: OtlpLogsRequest }): Promise<{ bytes: number; response: Response | null }> {
     let masker: LogMasker | null;
     try {
       masker = await logMasking(input.organizationId);
@@ -303,7 +307,7 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
         event: "telemetry_log_masking_failed",
         organizationId: input.organizationId,
       }));
-      return { body: "", response: null };
+      return { bytes: 0, response: null };
     }
     if (masker) {
       try {
@@ -311,12 +315,17 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
       } catch (error) {
         // Refused rather than stored unmasked, as maskOtlpLogsBody does.
         const message = error instanceof Error ? `Invalid OTLP logs: ${error.message}` : "Invalid OTLP logs";
-        return { body: "", response: Response.json({ error: message }, { status: 400 }) };
+        return { bytes: 0, response: Response.json({ error: message }, { status: 400 }) };
       }
     }
-    const body = JSON.stringify(input.payload);
-    const response = await forward({ body, collector: input.collector, contentType: "application/json", masked: true, organizationId: input.organizationId, signal: "logs" });
-    return { body, response };
+    let bytes = 0;
+    let response: Response | null = null;
+    for (const body of otlpLogsBodies(input.payload)) {
+      response = await forward({ body, collector: input.collector, contentType: "application/json", masked: true, organizationId: input.organizationId, signal: "logs" });
+      if (!response?.ok) break;
+      bytes += Buffer.byteLength(body);
+    }
+    return { bytes, response };
   }
 
   // One Firehose delivery of CloudWatch metrics or logs, converted to OTLP and
@@ -352,14 +361,16 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
           const sent = await forwardOtlpLogs({ collector, organizationId: key.organizationId, payload: logs.payload });
           response = sent.response;
           if (!response) return reply(503, "Telemetry ingest is unavailable", requestId);
-          if (response.ok) await meter(key.organizationId, signal, () => Buffer.byteLength(sent.body));
+          if (response.ok) await meter(key.organizationId, signal, () => sent.bytes);
         }
       }
     } catch (error) {
       return reply(400, error instanceof Error ? error.message : "Invalid Firehose records", requestId);
     }
     // A rejected payload will not succeed on retry; a busy collector will.
+    // Firehose resends both, and holds later deliveries back meanwhile.
     if (response && !response.ok) {
+      console.warn(JSON.stringify({ event: "aws_firehose_delivery_rejected", organizationId: key.organizationId, signal, status: response.status }));
       return response.status >= 500 || response.status === 429
         ? reply(503, `Telemetry ingest answered HTTP ${response.status}`, requestId)
         : reply(400, `Telemetry ingest rejected the records with HTTP ${response.status}`, requestId);
@@ -597,7 +608,7 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
           continue;
         }
         let releaseLogs: (() => void) | null = null;
-        let sent: { body: string; response: Response | null };
+        let sent: { bytes: number; response: Response | null };
         try {
           releaseLogs = await firehoseLogDeliveries.acquire(organizationId);
           const logs = await cloudWatchLogsMessagesToOtlp(group.messages, { accountId: group.awsAccountId, region: group.region }, dependencies.now());
@@ -611,7 +622,7 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
           release();
         }
         const response = sent.response;
-        if (response?.ok) await meter(organizationId, "logs", () => Buffer.byteLength(sent.body));
+        if (response?.ok) await meter(organizationId, "logs", () => sent.bytes);
         if (!response || response.status >= 500 || response.status === 429) {
           busy = response ? `Telemetry ingest answered HTTP ${response.status}` : "Telemetry ingest is unavailable";
           continue;
