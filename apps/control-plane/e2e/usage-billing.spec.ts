@@ -130,12 +130,12 @@ test("shows only the usage allowance to a usage-billed workspace", async ({ page
   await mockWorkspace(page, billing({ usageBased: true }));
   await page.goto("/settings/billing");
 
-  await expect(page.getByRole("heading", { exact: true, name: "Usage" })).toBeVisible();
-  await expect(page.getByText("Included usage this month")).toBeVisible();
-  await expect(page.getByText(/Covers model usage and sandbox time/u)).toBeVisible();
-  await expect(page.getByText("Monthly investigations")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Enable pay as you go" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Upgrade plan" })).toBeVisible();
+  const section = page.getByRole("region", { name: "Automations" });
+  await expect(section.getByText("$20 of usage a month")).toBeVisible();
+  await expect(section.getByRole("meter", { name: "Usage credit used" })).toHaveAttribute("aria-valuetext", "$7.50 of $20.00");
+  await expect(section.getByText(/\$5\.25 on AI models, \$2\.25 on machine time/u)).toBeVisible();
+  await expect(section.getByRole("meter", { name: "Investigations used" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /upgrade|turn on/iu })).toHaveCount(0);
 });
 
 test("shows usage credit and machine hours on plans that include machine hours", async ({ page }) => {
@@ -146,55 +146,40 @@ test("shows usage credit and machine hours on plans that include machine hours",
   }));
   await page.goto("/settings/billing");
 
-  await expect(page.getByText("Usage credit", { exact: true })).toBeVisible();
-  await expect(page.getByText("$4.00 of $5.00 remains. One-time credit.", { exact: false })).toBeVisible();
-  await expect(page.locator(".billingMeter").getByText("Machine hours", { exact: true })).toBeVisible();
-  await expect(page.getByText(/1\.5 h of 2\.0 h remain/u)).toBeVisible();
-  await expect(page.locator(".billingBreakdown")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Upgrade plan" })).toBeVisible();
+  const section = page.getByRole("region", { name: "Automations" });
+  await expect(section.getByText("$5 of usage credit once and 2 machine hours a month")).toBeVisible();
+  await expect(section.getByRole("meter", { name: "Usage credit used" })).toHaveAttribute("aria-valuetext", "$1.00 of $5.00");
+  await expect(section.getByRole("meter", { name: "Machine hours used" })).toHaveAttribute("aria-valuetext", "0.5 of 2 h");
+  await expect(page.getByRole("button", { name: /upgrade/iu })).toHaveCount(0);
 });
 
-test("compares plans and opens checkout for the chosen plan", async ({ page }) => {
-  await mockWorkspace(page, billing({ machineHours: machineHours(1.5), usageBased: true }));
-  let requestedPlan: unknown = null;
+test("lets a paid plan be cancelled but not bought", async ({ page }) => {
+  const summary = billing({ machineHours: machineHours(1.5), payAsYouGo: true, usageBased: true });
+  Object.assign(summary.automations, { paid: true, planId: "responder_plan_pro", planName: "Pro", planPrice: 100 });
+  await mockWorkspace(page, summary);
+  const requested: unknown[] = [];
   await page.route("**/api/billing/automations/plan", async (route) => {
-    requestedPlan = (route.request().postDataJSON() as { planId?: unknown }).planId;
-    await route.fulfill({ json: { url: "/settings/billing?status=automation-plan" } });
+    const { planId } = route.request().postDataJSON() as { planId?: unknown };
+    requested.push(planId);
+    summary.automations.cancelsAtPeriodEnd = planId === "free";
+    await route.fulfill({ json: { url: null } });
   });
-  page.on("dialog", (dialog) => void dialog.accept());
-  await page.goto("/settings/billing");
-
-  await page.getByRole("button", { name: "Upgrade plan" }).click();
-  const plans = page.getByRole("dialog", { name: "Choose a plan" });
-  await expect(plans).toBeVisible();
-  await expect(plans.getByRole("button", { name: "Close plans" })).toBeFocused();
-
-  await expect(plans.getByRole("article", { name: "Free" })).toHaveCount(0);
-  const pro = plans.getByRole("article", { name: "Pro" });
-  await expect(plans.getByRole("article", { name: "Team" }).getByText("Recommended")).toBeVisible();
-  await expect(pro.getByText("Recommended")).toHaveCount(0);
-  await expect(pro.getByText("Everything in Free, plus")).toBeVisible();
-  await expect(pro.getByRole("listitem").filter({ hasText: "Machine hours" })).toContainText("50 hrs / mo");
-
-  await expect(plans.getByRole("table", { name: "Plan comparison" })).toHaveCount(0);
-  await plans.getByRole("button", { name: "Compare all features" }).click();
-  await expect(plans.getByRole("table", { name: "Plan comparison" })).toContainText("2 hrs / mo");
-
-  await pro.getByRole("button", { name: "Upgrade to Pro" }).click();
-  await expect.poll(() => requestedPlan).toBe("responder_plan_pro");
-  await expect(page.getByText("Automation plan updated.")).toBeVisible();
-});
-
-test("closes the plan dialog opened from a link", async ({ page }) => {
-  await mockWorkspace(page, billing({ machineHours: machineHours(1.5), usageBased: true }));
   await page.goto("/settings/billing#plans");
+  // The cookie banner covers part of the page.
+  await page.getByRole("button", { exact: true, name: "Reject All" }).click();
 
-  const plans = page.getByRole("dialog", { name: "Choose a plan" });
-  await expect(plans).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(plans).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Upgrade plan" })).toBeFocused();
-  expect(new URL(page.url()).hash).toBe("");
+  const section = page.getByRole("region", { name: "Automations" });
+  await expect(section.getByText("$100 / month · $100 of usage credit and 50 machine hours")).toBeVisible();
+  await expect(page.getByRole("button", { name: /upgrade|change plan/iu })).toHaveCount(0);
+  await expect(section.getByText(/no longer sold/u)).toBeVisible();
+
+  await section.getByRole("button", { name: "Cancel plan" }).click();
+  expect(requested).toEqual([]);
+  await section.getByRole("button", { name: "Confirm cancellation" }).click();
+  await expect(section.getByText("Keep Automations Pro")).toBeVisible();
+  await section.getByRole("button", { name: "Keep plan" }).click();
+  await expect(section.getByRole("button", { name: "Cancel plan" })).toBeVisible();
+  expect(requested).toEqual(["free", "resume"]);
 });
 
 test("warns a workspace when its machine hours are used up", async ({ page }) => {
@@ -204,53 +189,53 @@ test("warns a workspace when its machine hours are used up", async ({ page }) =>
   await expect(page.getByRole("status").filter({ hasText: "Machine hours used up" })).toBeVisible();
 });
 
-test("splits used allowance into inference and sandbox compute", async ({ page }) => {
-  await mockWorkspace(page, billing({ usageBased: true }));
-  await page.goto("/settings/billing");
-
-  const breakdown = page.locator(".billingBreakdown");
-  await expect(breakdown.getByText("AI inference")).toBeVisible();
-  await expect(breakdown.getByText("$5.25")).toBeVisible();
-  await expect(breakdown.getByText("Sandbox compute")).toBeVisible();
-  await expect(breakdown.getByText("$2.25")).toBeVisible();
-  // $7.50 of $20 is 37.5% of the bar, split 70/30.
-  const inference = await page.locator(".billingProgress__segment--inference").evaluate(
-    (element) => (element as HTMLElement).style.width,
-  );
-  const sandbox = await page.locator(".billingProgress__segment--sandbox").evaluate(
-    (element) => (element as HTMLElement).style.width,
-  );
-  expect(Number.parseFloat(inference)).toBeCloseTo(26.25);
-  expect(Number.parseFloat(sandbox)).toBeCloseTo(11.25);
-});
-
-test("keeps billing management for a usage-billed workspace with a payment method", async ({ page }) => {
+test("shows the card and invoices of a workspace that pays for automations", async ({ page }) => {
   await mockWorkspace(page, billing({ payAsYouGo: true, usageBased: true }));
+  await page.route("**/api/billing/account", (route) => route.fulfill({
+    json: {
+      account: {
+        card: { brand: "visa", last4: "4242" },
+        email: "ada@example.com",
+        invoices: [{ createdAt: Date.now(), currency: "usd", id: "in_1", product: "Automations Pro", status: "paid", total: 100, url: null }],
+      },
+      billingEnabled: true,
+      canManage: true,
+    },
+  }));
   let portalOpened = false;
   await page.route("**/api/billing/portal", async (route) => {
     portalOpened = true;
     await route.fulfill({ json: { url: "/settings/billing?status=portal" } });
   });
   await page.goto("/settings/billing");
+  // The cookie banner covers part of the page.
+  await page.getByRole("button", { exact: true, name: "Reject All" }).click();
 
-  await page.getByRole("button", { name: "Manage billing" }).click();
+  const payment = page.getByRole("region", { name: "Payment" });
+  await expect(payment.getByText("Automations Pro")).toBeVisible();
+  await payment.getByRole("button", { name: "Manage" }).click();
   await expect.poll(() => portalOpened).toBe(true);
 });
 
-test("offers no billing management before a usage-billed workspace pays", async ({ page }) => {
+test("shows no payment section before a workspace with only automations pays", async ({ page }) => {
   await mockWorkspace(page, billing({ usageBased: true }));
+  await page.route("**/api/billing/account", (route) => route.fulfill({
+    json: { account: { card: null, email: null, invoices: [] }, billingEnabled: true, canManage: true },
+  }));
   await page.goto("/settings/billing");
 
-  await expect(page.getByRole("heading", { exact: true, name: "Usage" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Manage billing" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Automations" }).getByRole("meter").first()).toBeVisible();
+  await expect(page.getByRole("region", { name: "Payment" })).toHaveCount(0);
 });
 
 test("keeps investigation credits for other workspaces", async ({ page }) => {
   await mockWorkspace(page, billing({ usageBased: false }));
   await page.goto("/settings/billing");
 
-  await expect(page.getByText("Monthly investigations")).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Automations" })).toBeVisible();
+  const section = page.getByRole("region", { name: "Automations" });
+  await expect(section.getByRole("meter", { name: "Investigations used" })).toHaveAttribute("aria-valuetext", "0 of 50");
+  await expect(section.getByText("Pay as you go for investigations")).toBeVisible();
+  await expect(section.getByRole("button", { name: "Turn on" })).toBeVisible();
 });
 
 test("warns a usage-billed workspace when its allowance is used", async ({ page }) => {
@@ -258,10 +243,15 @@ test("warns a usage-billed workspace when its allowance is used", async ({ page 
   await page.goto("/automations");
 
   await expect(page.getByRole("status").filter({ hasText: "Usage limit reached" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Upgrade plan" })).toHaveAttribute(
-    "href",
-    "/settings/billing#plans",
-  );
+  await expect(page.getByRole("link", { name: "See usage" })).toHaveAttribute("href", "/settings/billing");
+});
+
+test("points to model settings when only the usage credit is used up", async ({ page }) => {
+  await mockWorkspace(page, billing({ machineHours: machineHours(1.5), remaining: 0, usageBased: true }));
+  await page.goto("/automations");
+
+  await expect(page.getByRole("status").filter({ hasText: "Usage credit used up" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Add your own model" })).toHaveAttribute("href", "/settings/models");
 });
 
 test("shows no banner while a paid plan bills usage past its allowance", async ({ page }) => {
@@ -281,15 +271,15 @@ test("shows no banner while a paid plan bills usage past its allowance", async (
 test("charts usage by automation and tag mode", async ({ page }) => {
   await mockWorkspace(page, billing({ usageBased: true }));
   await page.goto("/settings/billing");
+  // The cookie banner covers part of the page.
+  await page.getByRole("button", { exact: true, name: "Reject All" }).click();
 
-  await expect(page.getByRole("heading", { name: "Usage by source" })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Usage by source" })).toBeVisible();
   const legend = page.locator(".usageChart__legend");
   await expect(legend.getByRole("listitem")).toHaveText(["Sentry triage3 h", "Tag mode0.5 h"]);
-  await expect(page.getByText("Machine hours, last 30 days")).toBeVisible();
 
   await page.getByRole("radio", { name: "AI usage" }).click();
   await expect(legend.getByRole("listitem")).toHaveText(["Sentry triage$1.50", "Tag mode$2.25", "Pull requests$0.50"]);
-  await expect(page.locator(".billingUsageHistory header strong")).toHaveText("$4.25");
 
   await page.locator(".usageChart__column").nth(2).hover();
   await expect(page.locator(".usageChart__tooltip")).toContainText("Tag mode$2.25");
@@ -297,4 +287,37 @@ test("charts usage by automation and tag mode", async ({ page }) => {
   await page.getByRole("radio", { name: "AI usage" }).press("ArrowLeft");
   await expect(page.getByRole("radio", { name: "Machine hours" })).toHaveAttribute("aria-checked", "true");
   await expect(page.getByRole("radio", { name: "Machine hours" })).toBeFocused();
+});
+
+test("keeps the usage range controls when a range cannot be loaded", async ({ page }) => {
+  await mockWorkspace(page, billing({ usageBased: true }));
+  await page.route("**/api/billing/usage?**", (route) =>
+    new URL(route.request().url()).searchParams.get("days") === "30"
+      ? route.fulfill({ json: { error: "Usage is unavailable." }, status: 502 })
+      : route.fulfill({ json: usageHistory }));
+  await page.goto("/settings/billing");
+  await page.getByRole("button", { exact: true, name: "Reject All" }).click();
+
+  const usage = page.getByRole("group", { name: "Usage by source" });
+  await expect(usage.getByRole("alert")).toBeVisible();
+  await usage.getByRole("radio", { name: /7/u }).click();
+  await expect(usage.locator(".usageChart__legend")).toBeVisible();
+  await expect(usage.getByRole("alert")).toHaveCount(0);
+});
+
+test("fits usage with a cost on a narrow screen", async ({ page }) => {
+  await page.setViewportSize({ height: 800, width: 320 });
+  await mockWorkspace(page, {
+    ...billing({ payAsYouGo: true, usageBased: false }),
+    included: 1050,
+    remaining: 0,
+    usage: 1060,
+  });
+  await page.goto("/settings/billing");
+
+  const row = page.getByRole("listitem").filter({ hasText: "Investigations" });
+  await expect(row).toContainText("1,060 of 1,050$15.00");
+  const cut = await row.evaluate((element) =>
+    [element, ...element.children].filter((part) => part.scrollWidth > part.clientWidth).length);
+  expect(cut).toBe(0);
 });

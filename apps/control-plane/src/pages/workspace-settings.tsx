@@ -16,11 +16,8 @@ import { handoffLabel, handoffTargets, type HandoffTarget } from "@responder/cor
 import { codingAgentMarks } from "../coding-agent-marks";
 import {
   extensionTeamPlanDescription,
-  teamPlanDescription,
   teamPlanRequiredCode,
-  teammatePlan,
   type ExtensionTeamPlan,
-  type TeamPlan,
   type WorkspaceSeats,
 } from "./workspace-settings-presentation";
 
@@ -74,10 +71,6 @@ function invitationUrl(invitationId: string): string {
   return `${window.location.origin}/invite/${invitationId}`;
 }
 
-interface WorkspaceBilling {
-  automations: { plans: TeamPlan[] } | null;
-}
-
 async function fetchWorkspaceSeats(): Promise<WorkspaceSeats | null> {
   const response = await fetch("/api/billing/seats");
   return response.ok ? ((await response.json()) as WorkspaceSeats) : null;
@@ -108,7 +101,6 @@ export function WorkspaceSettingsPage() {
   const [inviteOpen, setInviteOpen] = useState(false);
   const [latestInvitation, setLatestInvitation] = useState<string | null>(null);
   const [needsTeamPlan, setNeedsTeamPlan] = useState(false);
-  const [teamPlan, setTeamPlan] = useState<TeamPlan | null>(null);
   const [extensionTeamPlan, setExtensionTeamPlan] = useState<ExtensionTeamPlan | null>(null);
 
   function showSeats(seats: WorkspaceSeats) {
@@ -124,18 +116,8 @@ export function WorkspaceSettingsPage() {
     void fetchWorkspaceSeats()
       .then((seats) => { if (active && seats) showSeats(seats); })
       .catch(() => undefined);
-    // Signal workspaces have no automation plans to offer.
-    if (!signal) {
-      void fetch("/api/billing")
-        .then(async (response) =>
-          response.ok ? ((await response.json()) as WorkspaceBilling) : null)
-        .then((billing) => {
-          if (active && billing) setTeamPlan(teammatePlan(billing));
-        })
-        .catch(() => undefined);
-    }
     return () => { active = false; };
-  }, [signal, isAdmin, organizationId]);
+  }, [isAdmin, organizationId]);
 
   async function invite(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -400,10 +382,10 @@ export function WorkspaceSettingsPage() {
               )) : null}
               {!isAdmin ? null : needsTeamPlan ? (
                 <SettingsRow
-                  description={extensionTeamPlan ? extensionTeamPlanDescription(extensionTeamPlan) : teamPlanDescription(teamPlan)}
+                  description={extensionTeamPlanDescription(extensionTeamPlan)}
                   label="Invite teammates"
                 >
-                  <Link className="dsButton dsButton--secondary" to={extensionTeamPlan ? "/settings/billing" : "/settings/billing#plans"}>
+                  <Link className="dsButton dsButton--secondary" to="/settings/billing">
                     See plans in Billing
                   </Link>
                 </SettingsRow>

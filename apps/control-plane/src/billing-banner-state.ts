@@ -21,7 +21,9 @@ export interface BillingBannerSummary {
 
 // Shown only while new work is paused. Usage past an allowance that the plan
 // bills for is expected and shows nothing.
-export type BillingBannerKind = "investigations" | "machine_hours" | "usage";
+// "credit" is a plan with machine hours whose credit ran out: only work on
+// Superlog models stops.
+export type BillingBannerKind = "credit" | "investigations" | "machine_hours" | "usage";
 
 // New work needs at least one cent of credit and a minute of machine time,
 // unless the plan bills usage past them.
@@ -48,6 +50,6 @@ export function billingBanner(summary: BillingBannerSummary): BillingBannerKind 
     return "machine_hours";
   }
   return !usage.creditOverageAllowed && !usage.creditUnlimited && usage.remaining < minimumCreditDollars
-    ? "usage"
+    ? machineHours ? "credit" : "usage"
     : null;
 }

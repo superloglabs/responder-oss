@@ -100,18 +100,3 @@
   font-size: 12px;
   line-height: 16px;
 }
-
-.billingUsageHistory {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  min-height: 0;
-}
-
-.billingUsageHistory__toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}

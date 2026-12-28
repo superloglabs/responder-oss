@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeftIcon, ArrowRightIcon, CheckIcon, CpuIcon, KeyIcon, SparkleIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowRightIcon, CheckIcon } from "@phosphor-icons/react";
 import { fetchAutomationCredentials } from "../automations-api";
 import { AutomationSubscriptionConnect } from "../components/automation-subscription-connect";
 import { DatadogConnectionDialog } from "../components/datadog-site-dialog";
@@ -12,27 +12,19 @@ import { providerDisplayName, type ProviderGlyphId } from "../components/provide
 import { useIntegrationConnect } from "../components/use-integration-connect";
 import { useOrganizationCapabilities } from "../organization-capabilities";
 import { homePath } from "../primary-navigation";
-import { planCatalog } from "../plan-catalog";
 import { useDocumentTitle } from "../use-document-title";
-import { automationModelProviders } from "../../../../packages/core/src/automations/model-providers";
 import { automationTemplateCategoryLabels } from "./automation-templates";
 import {
   connectedProviders,
-  formatPlanPrice,
   onboardingAlertSources,
   onboardingPath,
-  onboardingPlanCards,
   onboardingStepFromPath,
   onboardingStepStages,
   onboardingSteps,
-  planBillingState,
-  planChangeConfirmation,
   recommendedTemplates,
   returnedConnectionError,
-  type BillingPlanSummary,
   type OnboardingProvider,
   type OnboardingStep,
-  type PlanBillingState,
 } from "./onboarding-presentation";
 
 interface OnboardingIntegration {
@@ -43,30 +35,14 @@ interface OnboardingIntegration {
   state: string;
 }
 
-interface OnboardingBilling {
-  automations: (BillingPlanSummary & { configured: boolean; planName: string }) | null;
-  enabled: boolean;
-  payAsYouGo: boolean;
-}
-
 async function fetchIntegrations(signal?: AbortSignal): Promise<OnboardingIntegration[]> {
   const response = await fetch("/api/integrations", { signal });
   if (!response.ok) throw new Error("Unable to load integrations");
   return ((await response.json()) as { integrations: OnboardingIntegration[] }).integrations;
 }
 
-// Installations that cannot change plans offer only the Codex connection on
-// the usage step.
-async function fetchPlanBilling(): Promise<PlanBillingState<OnboardingBilling>> {
-  const response = await fetch("/api/billing").catch(() => null);
-  const billing = response?.ok
-    ? (await response.json().catch(() => null)) as OnboardingBilling | null
-    : null;
-  return planBillingState(billing);
-}
-
 // Guided setup for a new workspace: connect code and alert sources, choose
-// a plan, then start an automation from a template that fits what is
+// how automations run, then start an automation from a template that fits what is
 // connected. The workspace step runs before the workspace exists, in the
 // authentication gate.
 export function OnboardingPage() {
@@ -75,18 +51,12 @@ export function OnboardingPage() {
   const navigate = useNavigate();
   const { step: stepParameter } = useParams();
   const [integrations, setIntegrations] = useState<OnboardingIntegration[] | null>(null);
-  const [billing, setBilling] = useState<PlanBillingState<OnboardingBilling> | undefined>(undefined);
-  const [retryingBilling, setRetryingBilling] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    void Promise.all([fetchIntegrations(), fetchPlanBilling()])
-      .then(([loadedIntegrations, loadedBilling]) => {
-        if (!active) return;
-        setIntegrations(loadedIntegrations);
-        setBilling(loadedBilling);
-      })
+    void fetchIntegrations()
+      .then((loaded) => { if (active) setIntegrations(loaded); })
       .catch((cause: unknown) => {
         if (active) setError(cause instanceof Error ? cause.message : "Unable to load setup");
       });
@@ -132,7 +102,7 @@ export function OnboardingPage() {
     );
   }
 
-  if (!integrations || billing === undefined) return <OnboardingLoading step={step} />;
+  if (!integrations) return <OnboardingLoading step={step} />;
 
   if (step === "code") {
     const github = integrations.find((integration) => integration.id === "github");
@@ -210,42 +180,6 @@ export function OnboardingPage() {
     );
   }
 
-  if (step === "usage" && billing.kind === "plans" && billing.billing.automations) {
-    const { automations, payAsYouGo } = billing.billing;
-    return (
-      <OnboardingFrame footer={secondaryActions} step={step} steps={steps}>
-        <PlanStep
-          // A saved payment method is charged without a checkout page.
-          chargesSavedMethod={payAsYouGo || automations.paid}
-          onContinue={goNext}
-          returnTo={next ? onboardingPath(next) : finish}
-          summary={automations}
-        />
-      </OnboardingFrame>
-    );
-  }
-
-  if (step === "usage" && billing.kind === "error") {
-    async function retryBilling() {
-      setRetryingBilling(true);
-      setBilling(await fetchPlanBilling());
-      setRetryingBilling(false);
-    }
-    return (
-      <OnboardingFrame footer={secondaryActions} step={step} steps={steps}>
-        <div className="onboarding__intro">
-          <h1>Choose your plan</h1>
-          <p>Plans could not be loaded. Try again, or skip setup and choose a plan later in Billing.</p>
-        </div>
-        <div>
-          <button className="onboarding__button" disabled={retryingBilling} onClick={() => void retryBilling()} type="button">
-            {retryingBilling ? "Loading plans…" : "Try again"}
-          </button>
-        </div>
-      </OnboardingFrame>
-    );
-  }
-
   if (step === "usage") {
     return (
       <OnboardingFrame
@@ -260,7 +194,7 @@ export function OnboardingPage() {
           <h1>Choose how automations run</h1>
           <p>If you pay for ChatGPT, automations on the Codex harness can run on that plan. You can also add API keys in <Link to="/settings/models">Models settings</Link>.</p>
         </div>
-        <CodexConnection billing={false} />
+        <CodexConnection />
       </OnboardingFrame>
     );
   }
@@ -407,106 +341,11 @@ function ConnectTile({ integration, onConnected, provider }: {
   );
 }
 
-function PlanStep({ chargesSavedMethod, onContinue, returnTo, summary }: {
-  chargesSavedMethod: boolean;
-  onContinue: () => void;
-  returnTo: string;
-  summary: BillingPlanSummary;
-}) {
-  const cards = onboardingPlanCards(summary, planCatalog);
-  const [changingPlan, setChangingPlan] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  async function choosePlan(plan: { id: string; name: string; price: number }) {
-    if (chargesSavedMethod && !window.confirm(planChangeConfirmation(plan, summary.planPrice))) return;
-    setError(null);
-    setChangingPlan(plan.id);
-    try {
-      const response = await fetch("/api/billing/automations/plan", {
-        body: JSON.stringify({ planId: plan.id, returnTo }),
-        headers: { "content-type": "application/json" },
-        method: "POST",
-      });
-      const body = (await response.json().catch(() => ({}))) as { error?: string; url?: string | null };
-      if (!response.ok) throw new Error(body.error ?? "Unable to change the plan");
-      if (body.url) {
-        window.location.assign(body.url);
-        return;
-      }
-      onContinue();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to change the plan");
-      setChangingPlan(null);
-    }
-  }
-
-  return (
-    <>
-      <div className="onboarding__intro">
-        <h1>Choose your plan</h1>
-        <p>What you pay comes back as AI usage{cards.some((card) => card.machineHours !== null) ? ". Machine time is included on top." : "."}</p>
-      </div>
-      {error ? <p className="onboarding__error" role="alert">{error}</p> : null}
-      <div className="onboarding__plans">
-        {cards.map((card) => (
-          <article className={`onboardingPlan${card.recommended ? " isRecommended" : ""}`} key={card.id}>
-            <header>
-              <h2>{card.name}</h2>
-              {card.current ? <span className="onboardingPlan__badge">Current plan</span> : null}
-              {card.recommended ? <span className="onboardingPlan__badge onboardingPlan__badge--accent">Recommended</span> : null}
-            </header>
-            <p className="onboardingPlan__price">{formatPlanPrice(card.price)}{card.price > 0 ? <small>/mo</small> : null}</p>
-            {card.audience ? <p className="onboardingPlan__audience">{card.audience}</p> : null}
-            <ul>
-              <li><SparkleIcon aria-hidden="true" className="onboardingPlan__credit" size={14} weight="fill" /><span><strong>{formatPlanPrice(card.credit)}</strong> AI usage {card.creditRenews ? "a month" : "to try"}</span></li>
-              {card.machineHours !== null ? <li><CpuIcon aria-hidden="true" size={14} /><span><strong>{card.machineHours} h</strong> machine time a month</span></li> : null}
-              {card.highlights.map((highlight) => <li key={highlight}><CheckIcon aria-hidden="true" size={14} /><span>{highlight}</span></li>)}
-            </ul>
-            {card.current ? (
-              <button className="onboarding__button" disabled={changingPlan !== null} onClick={onContinue} type="button">Continue on {card.name}</button>
-            ) : (
-              <button
-                className={card.recommended ? "onboarding__primary" : "onboarding__button"}
-                disabled={changingPlan !== null}
-                onClick={() => void choosePlan(card)}
-                type="button"
-              >
-                {changingPlan === card.id ? "Opening checkout…" : `Get ${card.name}`}
-              </button>
-            )}
-          </article>
-        ))}
-      </div>
-      <CodexConnection billing />
-      <ApiKeyNote />
-    </>
-  );
-}
-
 const providerList = new Intl.ListFormat("en", { type: "conjunction" });
 
-const modelProviderNames = new Intl.ListFormat("en", { type: "disjunction" })
-  .format(automationModelProviders.map((provider) => provider.name));
-
-// API keys are added in Models settings after setup, on any plan.
-function ApiKeyNote() {
-  return (
-    <div className="onboardingConnection">
-      <span className="onboardingConnection__logo"><KeyIcon aria-hidden="true" size={20} /></span>
-      <span className="onboardingConnection__body">
-        <strong>Use your own API keys</strong>
-        <small>
-          On any plan, you can add an {modelProviderNames} API key later in Settings → Models.
-          Automations that use that provider then run on your key. The provider bills you directly, and that usage does not count toward your AI usage credit.
-        </small>
-      </span>
-    </div>
-  );
-}
-
-// A ChatGPT subscription runs Codex automations on that plan instead of the
-// usage credit or an API key.
-function CodexConnection({ billing }: { billing: boolean }) {
+// A ChatGPT subscription runs Codex automations on that plan instead of an
+// API key.
+function CodexConnection() {
   const [state, setState] = useState<"loading" | "connected" | "idle" | "connecting">("loading");
   useEffect(() => {
     let active = true;
@@ -528,10 +367,8 @@ function CodexConnection({ billing }: { billing: boolean }) {
       <div className="onboardingCodex__row">
         <span className="onboardingConnection__logo"><OpenAiMark /></span>
         <span className="onboardingConnection__body">
-          <strong>Connect Codex{billing ? <span className="onboardingPlan__badge">Saves credit</span> : null}</strong>
-          <small>{billing
-            ? "Already pay for ChatGPT? Automations on the Codex harness run on your ChatGPT plan, so your credit goes further."
-            : "Automations on the Codex harness run on your ChatGPT plan instead of an API key."}</small>
+          <strong>Connect Codex</strong>
+          <small>Automations on the Codex harness run on your ChatGPT plan instead of an API key.</small>
         </span>
         {action}
       </div>

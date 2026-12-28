@@ -32,7 +32,9 @@ describe("billingBanner", () => {
   });
 
   it("shows a banner when a balance without overage is used up", () => {
-    expect(billingBanner(usageSummary({ remaining: 0 }))).toBe("usage");
+    expect(billingBanner(usageSummary({ remaining: 0 }))).toBe("credit");
+    // Sandbox time comes from the credit too, so all work stops.
+    expect(billingBanner(usageSummary({ machineHours: null, remaining: 0 }))).toBe("usage");
     expect(billingBanner(usageSummary({
       machineHours: { overageAllowed: false, remaining: 0 },
     }))).toBe("machine_hours");
@@ -55,7 +57,7 @@ describe("billingBanner", () => {
     expect(billingBanner(usageSummary({
       machineHours: { overageAllowed: true, remaining: 0 },
       remaining: 0,
-    }))).toBe("usage");
+    }))).toBe("credit");
   });
 
   it("shows nothing for unlimited balances", () => {

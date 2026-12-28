@@ -36,8 +36,14 @@
 .billingSignals strong { width: 88px; flex-shrink: 0; color: #202020; font-weight: 600; }
 .billingSignals__bar { flex: 1; height: 6px; border-radius: 999px; overflow: hidden; background: #e6e6e6; }
 .billingSignals__bar span { display: block; height: 100%; background: var(--signal-chart); }
+.billingSignals__noBar { flex: 1; }
 .billingSignals__bytes { width: 80px; flex-shrink: 0; color: #666; text-align: right; }
 .billingSignals__cost { width: 64px; flex-shrink: 0; color: #202020; font-weight: 600; text-align: right; }
+.billingSignals--usage strong { width: 112px; }
+.billingSignals--usage .billingSignals__bytes { width: 128px; }
+.billingSources { display: flex; flex-direction: column; gap: 20px; padding: 20px 0; }
+.billingSources[aria-busy="true"] { opacity: .6; }
+.billingSources__controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .signal .billingCancel { color: #b33d43; }
 .billingLimit { display: flex; flex-shrink: 0; align-items: center; gap: 8px; }
 .billingLimit input { width: 120px; height: 28px; padding: 0 8px; border: 0; border-radius: 4px; background: #fff; box-shadow: 0 0 0 .5px #00000024, inset 0 1px 1px #0000000d; color: #202020; font: 400 13px/20px var(--ds-font-sans); }
@@ -52,8 +58,10 @@
 .signal a.dsButton { text-decoration: none; }
 @media (max-width: 600px) {
   .billingStart, .signal .billingSection__head { flex-wrap: wrap; }
-  .billingSignals__bar { display: none; }
-  .billingSignals strong { flex: 1; }
+  .billingSignals__bar, .billingSignals__noBar { display: none; }
+  .billingSignals strong { flex: 1; min-width: 0; }
+  .billingSignals--usage li { gap: 8px; }
+  .billingSignals--usage .billingSignals__bytes, .billingSignals--usage .billingSignals__cost { width: auto; }
   .billingInvoices li { grid-template-columns: minmax(0, 1fr) auto 32px; padding: 8px 0; }
   .billingInvoices__product, .billingInvoices__status { display: none; }
 }

@@ -2557,6 +2557,33 @@ describe("automation run processor", () => {
     }));
   });
 
+  it("does not suggest a model key when the workspace pays per run", async () => {
+    vi.stubEnv("DAYTONA_API_KEY", "sandbox-key");
+    vi.stubEnv("RESPONDER_PUBLIC_URL", "https://responder.example");
+    const deps = dependencies();
+    deps.claimRun.mockResolvedValue(claimedRun());
+    deps.selectCredential.mockResolvedValue(null);
+    deps.checkAllowance.mockResolvedValue({
+      allowed: false,
+      exhausted: "usage_credit",
+      machinesUseCredit: false,
+      nextResetAt: null,
+      runBilling: { customerId: "per-run", featureId: "run", modelName: "Sonnet" },
+    });
+
+    await processAutomationRun("job-1", {
+      kind: "automation_run",
+      queuedAt: "2026-09-22T19:00:00.000Z",
+      runId,
+    }, process.env, deps);
+
+    expect(deps.setStatus).toHaveBeenCalledWith(expect.objectContaining({
+      failureCategory: "usage_limit_reached",
+      failureMessage: "The usage allowance for this billing period is used up. See your usage in billing settings.",
+      status: "failed",
+    }));
+  });
+
   it("stops an organization-funded run before the sandbox when machine hours are used up", async () => {
     vi.stubEnv("DAYTONA_API_KEY", "sandbox-key");
     vi.stubEnv("RESPONDER_PUBLIC_URL", "https://responder.example");

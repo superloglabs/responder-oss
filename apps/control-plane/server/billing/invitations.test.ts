@@ -4,7 +4,6 @@ import type { AutomationBillingSummary } from "../../../../packages/core/src/bil
 import type { ExtensionSeats } from "../extensions.js";
 import {
   assertWorkspaceCanInvite,
-  invitationsNeedTeamPlan,
   TEAM_PLAN_REQUIRED,
   workspaceSeats,
 } from "./invitations.js";
@@ -13,7 +12,7 @@ const signalTeam = { planId: "signal_max", name: "Team", price: 200, included: 1
 
 function dependencies(options: {
   includesTeammates: boolean;
-  usageBased: boolean;
+  automations: boolean;
   extension?: ExtensionSeats;
   unlimitedSeats?: boolean;
 }) {
@@ -21,7 +20,7 @@ function dependencies(options: {
     getSummary: vi.fn(async () => ({
       includesTeammates: options.includesTeammates,
     }) as AutomationBillingSummary),
-    usesUsageBilling: vi.fn(async () => options.usageBased),
+    hasAutomationsPlan: vi.fn(async () => options.automations),
     extensionSeats: vi.fn(async () => options.extension ?? { includesTeammates: null, offer: null }),
     hasUnlimitedSeats: vi.fn(async () => options.unlimitedSeats ?? false),
   };
@@ -31,8 +30,8 @@ describe("workspaceSeats", () => {
   it("offers the extension's Team to a workspace on its one-seat plan", async () => {
     const pro = { includesTeammates: false, offer: signalTeam };
     for (const workspace of [
-      dependencies({ includesTeammates: true, usageBased: false, extension: pro }),
-      dependencies({ includesTeammates: false, usageBased: true, extension: pro }),
+      dependencies({ includesTeammates: true, automations: false, extension: pro }),
+      dependencies({ includesTeammates: false, automations: true, extension: pro }),
     ]) {
       expect(await workspaceSeats("organization-1", workspace)).toEqual({
         needsTeamPlan: true,
@@ -44,27 +43,30 @@ describe("workspaceSeats", () => {
   it("lets any plan with teammates invite", async () => {
     expect(await workspaceSeats("organization-1", dependencies({
       includesTeammates: false,
-      usageBased: true,
+      automations: true,
       extension: { includesTeammates: true, offer: null },
     }))).toEqual({ needsTeamPlan: false, extensionOffer: null });
+    // An automation Team plan bought while it was sold.
     expect(await workspaceSeats("organization-1", dependencies({
       includesTeammates: true,
-      usageBased: true,
+      automations: true,
       extension: { includesTeammates: false, offer: signalTeam },
     }))).toEqual({ needsTeamPlan: false, extensionOffer: null });
   });
 
-  it("offers the automation Team when only the automation plan limits", async () => {
-    expect(await workspaceSeats("organization-1", dependencies({
-      includesTeammates: false,
-      usageBased: true,
-    }))).toEqual({ needsTeamPlan: true, extensionOffer: null });
+  it("does not limit a workspace without the extension, whatever its automation plan", async () => {
+    const workspace = dependencies({ includesTeammates: false, automations: true });
+    expect(await workspaceSeats("organization-1", workspace)).toEqual({
+      needsTeamPlan: false,
+      extensionOffer: null,
+    });
+    expect(workspace.getSummary).not.toHaveBeenCalled();
   });
 
   it("never limits a workspace given unlimited seats", async () => {
     const workspace = dependencies({
       includesTeammates: false,
-      usageBased: true,
+      automations: true,
       extension: { includesTeammates: false, offer: signalTeam },
       unlimitedSeats: true,
     });
@@ -76,59 +78,16 @@ describe("workspaceSeats", () => {
   });
 });
 
-describe("invitationsNeedTeamPlan", () => {
-  it("needs Team on a usage-billed plan without teammates", () => {
-    expect(invitationsNeedTeamPlan({
-      automations: { includesTeammates: false },
-      usageBased: true,
-    })).toBe(true);
-  });
-
-  it("does not limit Team, investigation billing, or a missing summary", () => {
-    expect(invitationsNeedTeamPlan({
-      automations: { includesTeammates: true },
-      usageBased: true,
-    })).toBe(false);
-    expect(invitationsNeedTeamPlan({
-      automations: { includesTeammates: false },
-      usageBased: false,
-    })).toBe(false);
-    expect(invitationsNeedTeamPlan({ automations: null, usageBased: true })).toBe(false);
-  });
-});
-
 describe("assertWorkspaceCanInvite", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("refuses an invitation from a workspace on Free or Pro", async () => {
-    vi.spyOn(console, "info").mockImplementation(() => undefined);
-
-    const refusal = await assertWorkspaceCanInvite(
-      "organization-1",
-      dependencies({ includesTeammates: false, usageBased: true }),
-    ).catch((error: unknown) => error);
-
-    expect(refusal).toBeInstanceOf(APIError);
-    expect(refusal).toMatchObject({
-      body: { code: TEAM_PLAN_REQUIRED },
-      status: "FORBIDDEN",
-    });
-  });
-
-  it("allows an invitation from a workspace on Team", async () => {
+  it("allows an invitation from a workspace on a free or Pro automation plan", async () => {
     await expect(assertWorkspaceCanInvite(
       "organization-1",
-      dependencies({ includesTeammates: true, usageBased: true }),
+      dependencies({ includesTeammates: false, automations: true }),
     )).resolves.toBeUndefined();
-  });
-
-  it("does not check the plan of a workspace on investigation billing", async () => {
-    const workspace = dependencies({ includesTeammates: false, usageBased: false });
-
-    await expect(assertWorkspaceCanInvite("organization-1", workspace)).resolves.toBeUndefined();
-    expect(workspace.getSummary).not.toHaveBeenCalled();
   });
 
   it("refuses an invitation from a workspace on the extension's one-seat plan", async () => {
@@ -137,16 +96,17 @@ describe("assertWorkspaceCanInvite", () => {
       "organization-1",
       dependencies({
         includesTeammates: true,
-        usageBased: false,
+        automations: false,
         extension: { includesTeammates: false, offer: signalTeam },
       }),
     ).catch((error: unknown) => error);
-    expect(refusal).toMatchObject({ body: { code: TEAM_PLAN_REQUIRED } });
+    expect(refusal).toBeInstanceOf(APIError);
+    expect(refusal).toMatchObject({ body: { code: TEAM_PLAN_REQUIRED }, status: "FORBIDDEN" });
   });
 
   it("allows the invitation when the extension cannot answer", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const workspace = dependencies({ includesTeammates: false, usageBased: true });
+    const workspace = dependencies({ includesTeammates: false, automations: true });
     workspace.extensionSeats.mockRejectedValue(new Error("Extension unavailable"));
 
     await expect(assertWorkspaceCanInvite("organization-1", workspace)).resolves.toBeUndefined();
@@ -155,7 +115,11 @@ describe("assertWorkspaceCanInvite", () => {
 
   it("allows the invitation when billing cannot be read", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const workspace = dependencies({ includesTeammates: false, usageBased: true });
+    const workspace = dependencies({
+      includesTeammates: false,
+      automations: true,
+      extension: { includesTeammates: false, offer: signalTeam },
+    });
     workspace.getSummary.mockRejectedValue(new Error("Autumn unavailable"));
 
     await expect(assertWorkspaceCanInvite("organization-1", workspace)).resolves.toBeUndefined();

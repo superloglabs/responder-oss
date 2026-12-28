@@ -1,14 +1,11 @@
 import {
-  automationPlanIncludesTeammates,
   cancelAutomationPlan,
-  changeAutomationPlan,
   resumeAutomationPlan,
   createBillingPortal,
   billingIsEnabled,
   createPayAsYouGoCheckout,
   getAutomationBillingSummary,
   getBillingSummary,
-  isAutomationPaidPlanId,
 } from "../../../../packages/core/src/billing/autumn.js";
 import {
   organizationUsesUsageBilling,
@@ -22,10 +19,8 @@ import {
 } from "../../../../packages/core/src/db/usage-history.js";
 import { sandboxTimeIsBilled } from "../../../../packages/core/src/billing/usage-charges.js";
 import { organizationHasCapability } from "../../../../packages/core/src/db/organization-capabilities.js";
-import { countWorkspacePeople } from "../../../../packages/core/src/db/organizations.js";
-import { needsTeamPlans, plansForWorkspace } from "../../../../packages/core/src/billing/team-plans.js";
 import { Hono } from "hono";
-import { invitationsNeedTeamPlan, workspaceSeats } from "./invitations.js";
+import { workspaceSeats } from "./invitations.js";
 import { createRateLimiter } from "../rate-limit.js";
 import { getActiveTenant, type ActiveTenantResult } from "../tenant.js";
 
@@ -43,14 +38,6 @@ function appUrl(requestUrl: string, path: string): string {
     ? new URL(configuredOrigin).origin
     : new URL(requestUrl).origin;
   return new URL(path, origin).toString();
-}
-
-// Onboarding continues at its next step after checkout. Other plan changes
-// return to the billing page.
-function planChangeReturnPath(value: unknown): string {
-  return typeof value === "string" && /^\/onboarding\/[a-z]+$/.test(value)
-    ? value
-    : "/settings/billing?status=automation-plan";
 }
 
 function customerData(user: { email: string; name: string }) {
@@ -76,27 +63,18 @@ async function loadBillingSummary(tenant: ActiveTenant) {
           })
         : null,
   ]);
-  // The page still shows the allowance if the breakdown cannot load, and
-  // every plan if people cannot be counted. Changing the plan checks again.
-  const [breakdown, people] = automations
-    ? await Promise.all([
-      getUsageBreakdown(tenant.organizationId, usagePeriodStart(automations))
-        .catch((error: unknown) => {
-          console.error("Unable to load usage breakdown", error);
-          return null;
-        }),
-      countWorkspacePeople(tenant.organizationId)
-        .catch((error: unknown) => {
-          console.error("Unable to count workspace people", error);
-          return 1;
-        }),
-    ])
-    : [null, 1];
+  // The page still shows the allowance if the breakdown cannot load.
+  const breakdown = automations
+    ? await getUsageBreakdown(tenant.organizationId, usagePeriodStart(automations))
+      .catch((error: unknown) => {
+        console.error("Unable to load usage breakdown", error);
+        return null;
+      })
+    : null;
   return {
     ...summary,
     automations: automations && {
       ...automations,
-      plans: plansForWorkspace(automations.plans, people, automations.paid ? automations.planId : null),
       breakdown: breakdown && {
         inference: breakdown.inferenceMicros / 1_000_000,
         sandbox: breakdown.sandboxMicros / 1_000_000,
@@ -104,7 +82,6 @@ async function loadBillingSummary(tenant: ActiveTenant) {
       // Plans with machine hours meter sandbox time there instead.
       sandboxTimeBilled: sandboxTimeIsBilled() && automations.machineHours === null,
     },
-    invitationsNeedTeamPlan: invitationsNeedTeamPlan({ automations, usageBased }),
     usageBased,
   };
 }
@@ -259,6 +236,8 @@ export const billingRoutes = new Hono<{ Variables: { tenant: ActiveTenant } }>()
       return context.json({ error: "Unable to start billing checkout" }, 502);
     }
   })
+  // Automation plans are no longer sold. A workspace that has one can cancel
+  // it, or keep it after cancelling.
   .post("/automations/plan", async (context) => {
     const tenant = context.get("tenant");
     const [automationsEnabled, usageBased] = await Promise.all([
@@ -268,37 +247,18 @@ export const billingRoutes = new Hono<{ Variables: { tenant: ActiveTenant } }>()
     if (!automationsEnabled && !usageBased) {
       return context.json({ error: "Not found" }, 404);
     }
-    const body = (await context.req.json().catch(() => null)) as
-      | { planId?: unknown; returnTo?: unknown }
-      | null;
+    const body = (await context.req.json().catch(() => null)) as { planId?: unknown } | null;
     const planId = body?.planId;
-    if (planId !== "free" && planId !== "resume" && !isAutomationPaidPlanId(planId)) {
-      return context.json({ error: "Unknown automation plan" }, 400);
-    }
-    if (
-      isAutomationPaidPlanId(planId) &&
-      !automationPlanIncludesTeammates(planId) &&
-      needsTeamPlans(await countWorkspacePeople(tenant.organizationId))
-    ) {
-      return context.json({ error: "This workspace has teammates, so it needs a plan that includes them." }, 400);
+    if (planId !== "free" && planId !== "resume") {
+      return context.json({ error: "Automation plans are no longer sold" }, 400);
     }
 
     try {
-      if (planId === "free" || planId === "resume") {
-        await (planId === "free" ? cancelAutomationPlan : resumeAutomationPlan)(
-          tenant.organizationId,
-        );
-        summaries.delete(tenant.organizationId);
-        return context.json({ url: null });
-      }
-      const result = await changeAutomationPlan(
+      await (planId === "free" ? cancelAutomationPlan : resumeAutomationPlan)(
         tenant.organizationId,
-        planId,
-        appUrl(context.req.url, planChangeReturnPath(body?.returnTo)),
-        customerData(tenant.user),
       );
       summaries.delete(tenant.organizationId);
-      return context.json(result);
+      return context.json({ url: null });
     } catch (error) {
       console.error("Unable to change automation plan", error);
       return context.json({ error: "Unable to change the automation plan" }, 502);

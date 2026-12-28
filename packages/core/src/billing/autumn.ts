@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { Autumn, type Customer } from "autumn-js";
 import { usesPlanModel } from "../automations/config.js";
 import { getRunBillingAccount, type RunBillingAccount } from "../db/run-billing-accounts.js";
-import { businessCheckoutSessionParams } from "./checkout.js";
 import { sandboxTimeIsBilled } from "./usage-charges.js";
 
 export const INVESTIGATIONS_FEATURE_ID = "responder_investigations";
@@ -299,6 +298,7 @@ export async function createBillingPortal(
 export const AUTOMATION_INFERENCE_FEATURE_ID = "responder_automation_inference";
 export const MACHINE_HOURS_FEATURE_ID = "responder_machine_hours";
 export const AUTOMATION_FREE_PLAN_ID = "responder_plan_free";
+// No longer sold. Workspaces that have one keep it until they cancel it.
 export const AUTOMATION_PAID_PLANS = [
   { id: "responder_plan_pro", included: 100, machineHours: 50, name: "Pro", price: 100 },
   { id: "responder_plan_team", included: 200, machineHours: 500, name: "Team", price: 200 },
@@ -343,11 +343,6 @@ function automationPlan(planId: AutomationPlanId) {
   return automationPlans.find((plan) => plan.id === planId) ?? automationPlans[0]!;
 }
 
-// Paid plans a workspace can switch to.
-export function isAutomationPaidPlanId(value: unknown): value is AutomationPaidPlanId {
-  return AUTOMATION_PAID_PLANS.some((plan) => plan.id === value);
-}
-
 // Free and Pro have one seat. Team, and the $200 plan from before it, let a
 // workspace invite teammates.
 const teammatePlanIds: ReadonlySet<AutomationPlanId> = new Set([
@@ -390,6 +385,7 @@ export interface AutomationBillingSummary {
   planId: AutomationPlanId;
   planName: string;
   planPrice: number;
+  // What each paid plan includes, to describe the one a workspace has.
   plans: Array<{
     id: AutomationPaidPlanId;
     included: number;
@@ -865,7 +861,7 @@ export async function automationModelRefusal(
     return planModel ? "This workspace's plan does not provide a model. Choose a model." : null;
   }
   if (planModel) return null;
-  return `This workspace's plan runs automations on the ${account.modelName} model. Choose it, or move to Pro or Team in billing settings to use other models.`;
+  return `This workspace's plan runs automations on the ${account.modelName} model. Choose it, or contact support to use other models.`;
 }
 
 // Counts one run against the per-run account. The run ID is the idempotency
@@ -1021,25 +1017,6 @@ export async function trackAutomationInferenceUsage(input: {
     organizationId: input.organizationId,
     properties: { model: input.model, runId: input.runId },
   });
-}
-
-export async function changeAutomationPlan(
-  organizationId: string,
-  planId: AutomationPaidPlanId,
-  successUrl: string,
-  data?: BillingCustomerData,
-): Promise<{ url: string | null }> {
-  if (!billingIsEnabled()) throw new Error("Billing is disabled");
-  const client = requireAutumnClient();
-  await ensureAutomationPlan(client, organizationId, data);
-  const result = await client.billing.attach({
-    customerId: organizationId,
-    planId,
-    redirectMode: "if_required",
-    successUrl,
-    checkoutSessionParams: businessCheckoutSessionParams,
-  });
-  return { url: result.paymentUrl ?? null };
 }
 
 // Paid automation plans end at the close of the billing period. The next
