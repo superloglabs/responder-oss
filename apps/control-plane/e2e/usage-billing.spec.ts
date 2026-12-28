@@ -304,3 +304,20 @@ test("keeps the usage range controls when a range cannot be loaded", async ({ pa
   await expect(usage.locator(".usageChart__legend")).toBeVisible();
   await expect(usage.getByRole("alert")).toHaveCount(0);
 });
+
+test("fits usage with a cost on a narrow screen", async ({ page }) => {
+  await page.setViewportSize({ height: 800, width: 320 });
+  await mockWorkspace(page, {
+    ...billing({ payAsYouGo: true, usageBased: false }),
+    included: 1050,
+    remaining: 0,
+    usage: 1060,
+  });
+  await page.goto("/settings/billing");
+
+  const row = page.getByRole("listitem").filter({ hasText: "Investigations" });
+  await expect(row).toContainText("1,060 of 1,050$15.00");
+  const cut = await row.evaluate((element) =>
+    [element, ...element.children].filter((part) => part.scrollWidth > part.clientWidth).length);
+  expect(cut).toBe(0);
+});

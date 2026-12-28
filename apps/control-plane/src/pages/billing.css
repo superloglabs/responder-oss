@@ -60,7 +60,8 @@
   .billingStart, .signal .billingSection__head { flex-wrap: wrap; }
   .billingSignals__bar, .billingSignals__noBar { display: none; }
   .billingSignals strong { flex: 1; min-width: 0; }
-  .billingSignals--usage .billingSignals__bytes { width: auto; }
+  .billingSignals--usage li { gap: 8px; }
+  .billingSignals--usage .billingSignals__bytes, .billingSignals--usage .billingSignals__cost { width: auto; }
   .billingInvoices li { grid-template-columns: minmax(0, 1fr) auto 32px; padding: 8px 0; }
   .billingInvoices__product, .billingInvoices__status { display: none; }
 }
