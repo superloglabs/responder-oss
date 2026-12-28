@@ -643,6 +643,7 @@ describe("log masking at ingest", () => {
       expect((await deliver(app)).status).toBe(200);
 
       expect(bodies.length).toBeGreaterThan(1);
+      for (const body of bodies) expect(Buffer.byteLength(body)).toBeLessThanOrEqual(8 * 1024 * 1024);
       const ids = bodies.join("").match(/"aws\.log\.event\.id","value":\{"stringValue":"\d+"/gu)!.map((match) => Number(/\d+/u.exec(match)![0]));
       expect(ids).toEqual(Array.from({ length: 24 }, (_, index) => index));
       expect(usage.record).toHaveBeenCalledExactlyOnceWith(organizationId, "logs", bodies.reduce((total, body) => total + Buffer.byteLength(body), 0));
