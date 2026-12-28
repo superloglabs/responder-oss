@@ -1056,7 +1056,7 @@ export async function processAutomationRun(
     runBilling = access.runBilling ?? null;
     if (runBilling && stored) {
       throw new AutomationHarnessError(
-        `This workspace's plan runs automations on the ${runBilling.modelName} model. Choose it in the automation, or move to Pro or Team in billing settings to use other models.`,
+        `This workspace's plan runs automations on the ${runBilling.modelName} model. Choose it in the automation, or contact support to use other models.`,
         "",
         true,
       );
@@ -1788,10 +1788,10 @@ class AutomationAllowanceExhaustedError extends Error {
   constructor(exhausted: "machine_hours" | "usage_credit" | null, machinesUseCredit: boolean) {
     super(
       exhausted === "machine_hours"
-        ? "The machine hours for this billing period are used up. Upgrade the plan in billing settings to keep running automations."
+        ? "The machine hours for this billing period are used up. Billing settings show when they reset."
         : machinesUseCredit
-          ? "The usage allowance for this billing period is used up. Upgrade the plan in billing settings to keep running automations."
-          : "The automation usage allowance for this billing period is used up. Upgrade the plan in billing settings or connect your own model key.",
+          ? "The usage allowance for this billing period is used up. Billing settings show when it resets."
+          : "The automation usage allowance is used up. Connect your own model key to keep running automations.",
     );
     this.name = "AutomationAllowanceExhaustedError";
   }

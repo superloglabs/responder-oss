@@ -15,19 +15,9 @@ import {
 // Team instead.
 export const TEAM_PLAN_REQUIRED = "TEAM_PLAN_REQUIRED";
 
-// Free and Pro have one seat. Workspaces on investigation billing, and
-// deployments without billing, are not limited.
-export function invitationsNeedTeamPlan(billing: {
-  automations: Pick<AutomationBillingSummary, "includesTeammates"> | null;
-  usageBased: boolean;
-}): boolean {
-  return billing.usageBased && billing.automations?.includesTeammates === false;
-}
-
 export interface WorkspaceSeats {
   needsTeamPlan: boolean;
-  // Set when the extension's plan limits the workspace, so the app offers
-  // the extension's Team plan rather than the automation plans.
+  // The extension's Team plan, which is the only one with teammates on sale.
   extensionOffer: ExtensionTeamPlanOffer | null;
 }
 
@@ -47,30 +37,23 @@ const defaultDependencies: WorkspaceSeatsDependencies = {
 
 const unlimited: WorkspaceSeats = { needsTeamPlan: false, extensionOffer: null };
 
-// Whether a workspace needs a Team plan to invite teammates. The automation
-// plan, on usage billing, and the extension's plan each answer. Any plan with
-// teammates is enough; a workspace needs Team only when a plan limits it and
-// none includes teammates. Workspaces given unlimited seats by hand are never
-// limited. Throws when a plan cannot be read.
+// Whether a workspace needs a Team plan to invite teammates. Only the
+// extension's plan, such as Signal's, limits seats: a workspace that does not
+// use the extension invites anyone. An automation Team plan bought while it
+// was sold still includes teammates. Workspaces given unlimited seats by hand
+// are never limited. Throws when a plan cannot be read.
 export async function workspaceSeats(
   organizationId: string,
   dependencies: WorkspaceSeatsDependencies = defaultDependencies,
 ): Promise<WorkspaceSeats> {
   if (await dependencies.hasUnlimitedSeats(organizationId)) return unlimited;
-  const usageBased = await dependencies.usesUsageBilling(organizationId);
-  const [automations, extension] = await Promise.all([
-    usageBased ? dependencies.getSummary(organizationId) : null,
-    dependencies.extensionSeats(organizationId),
-  ]);
-  const answers = [
-    automations ? automations.includesTeammates : null,
-    extension.includesTeammates,
-  ];
-  if (!answers.includes(false) || answers.includes(true)) return unlimited;
-  return {
-    needsTeamPlan: true,
-    extensionOffer: extension.includesTeammates === false ? extension.offer : null,
-  };
+  const extension = await dependencies.extensionSeats(organizationId);
+  if (extension.includesTeammates !== false) return unlimited;
+  if (
+    await dependencies.usesUsageBilling(organizationId) &&
+    (await dependencies.getSummary(organizationId)).includesTeammates
+  ) return unlimited;
+  return { needsTeamPlan: true, extensionOffer: extension.offer };
 }
 
 // Runs before an invitation is created. Members who already joined stay, and

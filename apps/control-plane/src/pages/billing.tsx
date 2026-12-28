@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { authClient } from "../auth-client";
 import { type BillingAccount, fetchBillingAccount, openBillingPortal } from "../billing-account-api";
@@ -40,9 +40,16 @@ import {
   recentMonths,
 } from "../workspace-home-presentation";
 import { AutomationBillingSection } from "./automation-billing";
+import { CancelRow, Meter, Section } from "./billing-parts";
 import "../signal/signal.css";
 import "./workspace-home.css";
 import "./billing.css";
+
+// Automations have nothing to buy, so a workspace with only those sees its
+// card and invoices once it has some.
+function hasPaid(loaded: BillingAccount | null): boolean {
+  return Boolean(loaded?.account && (loaded.account.card || loaded.account.invoices.length > 0));
+}
 
 // Every plan of the workspace, and the card and invoices they share. A
 // workspace sees the products it has.
@@ -74,88 +81,16 @@ export function BillingPage() {
         <SettingsPage description="Your plans, usage, card, and invoices." title="Billing">
           {signal ? <SignalSection canManage={canManage} checking={checking} /> : null}
           {telemetry ? <TelemetrySection canManage={canManage} /> : null}
+          {automations ? <AutomationBillingSection canManage={canManage} /> : null}
           {!signal && !telemetry && onboarding ? (
             <p className="signalNote">Nothing to bill yet. Choose Signal or Telemetry to start.</p>
           ) : null}
+          {signal || telemetry || (automations && hasPaid(account)) ? (
+            <PaymentSection account={account} error={accountError} signal={signal} telemetry={telemetry} />
+          ) : null}
         </SettingsPage>
       </div>
-      {automations ? <AutomationBillingSection canManage={canManage} /> : null}
-      {signal || telemetry ? (
-        <div className="signal billingPage">
-          <PaymentSection account={account} error={accountError} signal={signal} telemetry={telemetry} />
-        </div>
-      ) : null}
     </SettingsShell>
-  );
-}
-
-function Section({ action, children, description, title }: {
-  action?: ReactNode;
-  children: ReactNode;
-  description?: string;
-  title: string;
-}) {
-  return (
-    <section aria-label={title} className="signalSettingsGroup">
-      <div className="billingSection__head">
-        <div><h3>{title}</h3>{description ? <p>{description}</p> : null}</div>
-        {action}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-// A row that ends or keeps a plan. Ending asks once more in place.
-function CancelRow({ action, canceling, description, keepLabel, label, onCancel, onKeep }: {
-  action: string;
-  // Whether the plan is already set to end.
-  canceling: boolean;
-  description: string;
-  keepLabel: string;
-  label: string;
-  onCancel: () => Promise<unknown>;
-  onKeep: () => Promise<unknown>;
-}) {
-  const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  async function run(change: () => Promise<unknown>) {
-    setBusy(true);
-    setError(null);
-    try {
-      await change();
-      setConfirming(false);
-    } catch (cause) {
-      setError(failureMessage(cause, "Could not change the plan."));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <SettingsRow
-      description={error ? <span className="signalError" role="alert">{error}</span> : description}
-      label={canceling ? keepLabel : label}
-    >
-      {canceling ? (
-        <Button disabled={busy} onClick={() => void run(onKeep)}>{busy ? "Saving…" : "Keep plan"}</Button>
-      ) : confirming ? (
-        <span className="signalRowActions">
-          <Button disabled={busy} onClick={() => setConfirming(false)}>Keep it</Button>
-          <Button disabled={busy} onClick={() => void run(onCancel)} variant="danger">{busy ? "Canceling…" : "Confirm cancellation"}</Button>
-        </span>
-      ) : (
-        <Button className="billingCancel" onClick={() => setConfirming(true)}>{action}</Button>
-      )}
-    </SettingsRow>
-  );
-}
-
-function Meter({ label, max, value }: { label: string; max: number; value: number }) {
-  return (
-    <div aria-label={label} aria-valuemax={max} aria-valuemin={0} aria-valuenow={Math.min(value, max)} className="signalMeter" role="meter">
-      <span style={{ width: `${max > 0 ? Math.min(100, (value / max) * 100) : 0}%` }} />
-    </div>
   );
 }
 

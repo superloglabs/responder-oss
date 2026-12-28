@@ -33,9 +33,8 @@ const plans = [
   { id: "responder_plan_team", included: 200, includesTeammates: true, machineHours: 500, name: "Team", price: 200 },
 ];
 
-// A workspace on Pro, or on Team when invitations do not need it.
-function billing(invitationsNeedTeamPlan: boolean) {
-  const plan = invitationsNeedTeamPlan ? plans[0] : plans[1];
+// A workspace on an automation plan from while they were sold.
+function billing(plan: (typeof plans)[number]) {
   return {
     automations: {
       allowance: plan.included,
@@ -67,7 +66,6 @@ function billing(invitationsNeedTeamPlan: boolean) {
     configured: true,
     enabled: true,
     included: 50,
-    invitationsNeedTeamPlan,
     nextResetAt: null,
     overagePrice: 1.5,
     payAsYouGo: true,
@@ -87,7 +85,7 @@ async function mockWorkspace(
   },
 ) {
   // Each read of the seats takes the next answer, then keeps the last.
-  const seats = options.seats ?? [{ needsTeamPlan: options.billing.invitationsNeedTeamPlan, extensionOffer: null }];
+  const seats = options.seats ?? [{ needsTeamPlan: false, extensionOffer: null }];
   let seatReads = 0;
   await page.route("**/api/auth/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -134,25 +132,8 @@ async function mockWorkspace(
     route.fulfill({ json: { days: [], points: [], sources: {} } }));
 }
 
-test("offers Team instead of the invite form on a plan with one seat", async ({ page }) => {
-  await mockWorkspace(page, { billing: billing(true) });
-  await page.goto("/settings/workspace");
-
-  await expect(page.getByText(
-    "Your plan includes one seat. Team includes unlimited seats, $200 of usage credit and 500 machine hours each month, for $200 / month.",
-  )).toBeVisible();
-  await expect(page.getByRole("button", { exact: true, name: "Invite" })).toHaveCount(0);
-
-  await page.getByRole("link", { name: "See plans in Billing" }).click();
-
-  const choosePlan = page.getByRole("dialog", { name: "Choose a plan" });
-  await expect(choosePlan).toBeVisible();
-  await expect(choosePlan.getByRole("article", { name: "Team" }).getByText("Recommended")).toBeVisible();
-  await expect(choosePlan.getByRole("button", { name: "Upgrade to Team" })).toBeVisible();
-});
-
-test("keeps the invite form on a plan with teammates", async ({ page }) => {
-  await mockWorkspace(page, { billing: billing(false) });
+test("shows the invite form to a workspace without Signal on any automation plan", async ({ page }) => {
+  await mockWorkspace(page, { billing: billing(plans[0]) });
   await page.goto("/settings/workspace");
 
   await page.getByRole("button", { exact: true, name: "Invite" }).click();
@@ -163,7 +144,7 @@ test("keeps the invite form on a plan with teammates", async ({ page }) => {
 test("sends a Signal workspace on Pro to Billing for Team", async ({ page }) => {
   const team = { planId: "signal_max", name: "Team", price: 200, included: 100 };
   await mockWorkspace(page, {
-    billing: billing(false),
+    billing: billing(plans[1]),
     capabilities: ["signal"],
     seats: [{ needsTeamPlan: true, extensionOffer: team }],
   });
@@ -176,7 +157,7 @@ test("sends a Signal workspace on Pro to Billing for Team", async ({ page }) => 
 
 test("offers Team when the server refuses an invitation for the plan", async ({ page }) => {
   await mockWorkspace(page, {
-    billing: billing(false),
+    billing: billing(plans[1]),
     invitation: {
       body: { code: "TEAM_PLAN_REQUIRED", message: "Inviting teammates needs the Team plan." },
       status: 403,

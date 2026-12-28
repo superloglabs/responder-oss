@@ -11,13 +11,13 @@ describe("billing limit notifications", () => {
     );
   });
 
-  it("tells a usage-billed workspace to upgrade its plan", () => {
+  it("links a usage-billed workspace to its usage", () => {
     expect(billingLimitEmail("Acme", {
       balance: "machine_hours",
       investigations: true,
       modelRunsOnly: false,
     }, "https://responder.example/settings/billing").text).toBe(
-      "Workspace: Acme\n\nSuperlog has paused new investigations and automation runs because this workspace used its included machine hours for this billing period. Work already in progress finishes, and new work resumes when the allowance resets.\n\nUpgrade the plan to resume now: https://responder.example/settings/billing",
+      "Workspace: Acme\n\nSuperlog has paused new investigations and automation runs because this workspace used its included machine hours for this billing period. Work already in progress finishes, and new work resumes when the allowance resets.\n\nSee your usage: https://responder.example/settings/billing",
     );
   });
 
@@ -27,7 +27,7 @@ describe("billing limit notifications", () => {
       investigations: false,
       modelRunsOnly: true,
     }, null).text).toBe(
-      "Workspace: Acme\n\nSuperlog has paused new automation runs that use Superlog's models because this workspace used its included usage credit for this billing period. Work already in progress finishes, and new work resumes when the allowance resets.\n\nUpgrade the plan in Superlog Billing to resume now.",
+      "Workspace: Acme\n\nSuperlog has paused new automation runs that use Superlog's models because this workspace used its included usage credit for this billing period. Work already in progress finishes, and new work resumes when the allowance resets.\n\nSee your usage in Superlog Billing.",
     );
   });
 
@@ -56,10 +56,10 @@ describe("billing limit notifications", () => {
     expect(email.subject).toBe("Superlog paused new work in <Acme>");
     expect(email.html).toContain("<strong>&lt;Acme&gt;</strong>");
     expect(email.html).toContain(
-      '<a href="https://responder.example/settings/billing">Upgrade the plan</a>',
+      '<a href="https://responder.example/settings/billing">See your usage</a>',
     );
     expect(email.text).toContain(
-      "Upgrade the plan to resume now: https://responder.example/settings/billing",
+      "See your usage: https://responder.example/settings/billing",
     );
   });
 

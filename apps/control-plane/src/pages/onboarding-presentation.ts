@@ -1,5 +1,4 @@
 import { automationTemplates, type AutomationTemplate } from "./automation-templates";
-import type { PlanCatalog } from "../plan-comparison";
 import { connectionErrorDetail } from "../connection-errors";
 
 export type OnboardingStep = "workspace" | "code" | "alerts" | "usage" | "templates";
@@ -12,8 +11,7 @@ export const onboardingStepLabels: Record<OnboardingStep, string> = {
   workspace: "Workspace",
 };
 
-// Every installation lists the same steps. The usage step offers plans only
-// where billing can change them.
+// Every installation lists the same steps.
 export const onboardingSteps: readonly OnboardingStep[] = ["workspace", "code", "alerts", "usage", "templates"];
 
 export type OnboardingStage = "alert" | "cause" | "fix";
@@ -64,14 +62,6 @@ export function returnedConnectionError(search: string, provider: string): strin
 
 export function formatPlanPrice(value: number): string {
   return Number.isInteger(value) ? `$${value}` : `$${value.toFixed(2)}`;
-}
-
-// Upgrades charge a saved payment method now; cheaper plans start when the
-// billing period ends.
-export function planChangeConfirmation(plan: { name: string; price: number }, currentPrice: number): string {
-  return plan.price > currentPrice
-    ? `Switch to ${plan.name} (${formatPlanPrice(plan.price)} / month) now? A saved payment method is charged immediately, prorated for this period.`
-    : `Switch to ${plan.name} (${formatPlanPrice(plan.price)} / month) at the end of this billing period?`;
 }
 
 // Integrations offered on the alerts step, grouped by what they tell the
@@ -166,83 +156,4 @@ export function recommendedTemplates(connected: readonly string[], limit = 3): T
   return [...first, ...rest]
     .slice(0, limit)
     .map(({ missing, providers, template }) => ({ missing, providers, template }));
-}
-
-export type PlanBillingState<Billing> =
-  | { billing: Billing; kind: "plans" }
-  | { kind: "error" }
-  | { kind: "none" };
-
-// Reads the billing response for the usage step. A failed request is an
-// error to retry, not an installation without plans.
-export function planBillingState<Billing extends { automations: { configured: boolean } | null; enabled: boolean }>(
-  billing: Billing | null,
-): PlanBillingState<Billing> {
-  if (!billing) return { kind: "error" };
-  return billing.enabled && billing.automations?.configured ? { billing, kind: "plans" } : { kind: "none" };
-}
-
-export interface BillingPlanSummary {
-  allowance: number;
-  machineHours: { granted: number } | null;
-  nextResetAt: number | null;
-  paid: boolean;
-  planId: string;
-  planPrice: number;
-  plans: Array<{ id: string; included: number; machineHours: number; name: string; price: number }>;
-}
-
-export interface OnboardingPlanCard {
-  // Who the plan is for, from the plan catalog.
-  audience: string | null;
-  // Usage credit in dollars and whether it renews each month.
-  credit: number;
-  creditRenews: boolean;
-  current: boolean;
-  // What else the plan includes, from the plan catalog.
-  highlights: readonly string[];
-  id: string;
-  machineHours: number | null;
-  name: string;
-  price: number;
-  recommended: boolean;
-}
-
-// The free plan is listed only while it is the current plan, because its
-// credit is known only from the current summary. The cheapest paid plan is
-// recommended to a free workspace. The catalog describes each plan the way
-// the pricing page does.
-export function onboardingPlanCards(summary: BillingPlanSummary, catalog: PlanCatalog): OnboardingPlanCard[] {
-  const described = (id: string) => {
-    const plan = catalog.plans.find((candidate) => candidate.billingPlanId === id);
-    return { audience: plan?.audience ?? null, highlights: plan?.highlights ?? [] };
-  };
-  const paidPlans = [...summary.plans].sort((left, right) => left.price - right.price);
-  const free: OnboardingPlanCard[] = summary.paid
-    ? []
-    : [{
-        credit: summary.allowance,
-        creditRenews: summary.nextResetAt !== null,
-        current: true,
-        ...described("free"),
-        id: "free",
-        machineHours: summary.machineHours?.granted ?? null,
-        name: "Free",
-        price: 0,
-        recommended: false,
-      }];
-  return [
-    ...free,
-    ...paidPlans.map((plan, index) => ({
-      credit: plan.included,
-      creditRenews: true,
-      current: summary.paid && plan.id === summary.planId,
-      ...described(plan.id),
-      id: plan.id,
-      machineHours: summary.machineHours ? plan.machineHours : null,
-      name: plan.name,
-      price: plan.price,
-      recommended: !summary.paid && index === 0,
-    })),
-  ];
 }

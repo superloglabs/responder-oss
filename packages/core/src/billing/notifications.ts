@@ -46,8 +46,8 @@ function limitSentence(usage: UsageLimit | null): string {
 function limitAction(usageBased: boolean, url: string | null): string {
   if (usageBased) {
     return url
-      ? `Upgrade the plan to resume now: ${url}`
-      : "Upgrade the plan in Superlog Billing to resume now.";
+      ? `See your usage: ${url}`
+      : "See your usage in Superlog Billing.";
   }
   return url
     ? `Enable pay as you go ($1.50 per investigation) to resume: ${url}`
@@ -63,7 +63,7 @@ export function billingLimitEmail(
   const usageBased = usage !== null;
   const sentence = limitSentence(usage);
   const action = url
-    ? `<p><a href="${escapeHtml(url)}">${usageBased ? "Upgrade the plan" : "Enable pay as you go"}</a></p>`
+    ? `<p><a href="${escapeHtml(url)}">${usageBased ? "See your usage" : "Enable pay as you go"}</a></p>`
     : `<p>${escapeHtml(limitAction(usageBased, null))}</p>`;
   return {
     html: `<p>Workspace: <strong>${escapeHtml(organizationName)}</strong></p>

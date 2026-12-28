@@ -9,8 +9,13 @@ import { Alert } from "../design-system";
 
 const REFRESH_INTERVAL_MS = 60_000;
 
-// Upgrade actions open the plan comparison on the billing page.
 const bannerCopy: Record<BillingBannerKind, { action: string; body: string; path: string; title: string }> = {
+  credit: {
+    action: "Add your own model",
+    body: "New work on Superlog models is paused. Automations that run on your own API key or ChatGPT subscription keep working.",
+    path: "/settings/models",
+    title: "Usage credit used up",
+  },
   investigations: {
     action: "Enable billing",
     path: "/settings/billing",
@@ -18,15 +23,15 @@ const bannerCopy: Record<BillingBannerKind, { action: string; body: string; path
     title: "Monthly limit reached",
   },
   machine_hours: {
-    action: "Upgrade plan",
-    body: "New investigations and runs are paused until your hours reset or the plan is upgraded.",
-    path: "/settings/billing#plans",
+    action: "See usage",
+    body: "New investigations and runs are paused until your hours reset.",
+    path: "/settings/billing",
     title: "Machine hours used up",
   },
   usage: {
-    action: "Upgrade plan",
-    body: "New investigations and runs are paused until your allowance resets or the plan is upgraded.",
-    path: "/settings/billing#plans",
+    action: "See usage",
+    body: "New investigations and runs are paused until your allowance resets.",
+    path: "/settings/billing",
     title: "Usage limit reached",
   },
 };

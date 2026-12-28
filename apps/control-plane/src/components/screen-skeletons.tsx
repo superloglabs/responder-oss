@@ -457,24 +457,6 @@ export function IntegrationSettingsSkeleton() {
   );
 }
 
-export function BillingSkeleton() {
-  return (
-    <LoadingRegion className="screenSkeleton screenSkeleton--billing" label="Loading billing…">
-      <section className="billingGrid">
-        {Array.from({ length: 2 }, (_, index) => (
-          <article className="screenSkeleton__billingCard" key={index}>
-            <Skeleton className="screenSkeleton__cardTitle" style={{ width: index === 0 ? "180px" : "92px" }} />
-            <Skeleton className="screenSkeleton__billingValue" style={{ width: index === 0 ? "68px" : "148px" }} />
-            <Skeleton style={{ width: "88%" }} />
-            <Skeleton style={{ width: "64%" }} />
-            {index === 1 ? <Skeleton className="screenSkeleton__button" /> : null}
-          </article>
-        ))}
-      </section>
-    </LoadingRegion>
-  );
-}
-
 export function MemberListSkeleton() {
   return (
     <LoadingRegion className="screenSkeleton screenSkeleton--members" label="Loading members…">

@@ -230,7 +230,7 @@ describe("sandbox image build", () => {
     expect(dependencies.fail).toHaveBeenCalledWith(
       organizationId,
       sandboxImageKey(settings, base),
-      "The machine hours for this billing period are used up. Upgrade the plan in billing settings to continue.",
+      "The machine hours for this billing period are used up. Billing settings show when they reset.",
       "",
     );
   });
