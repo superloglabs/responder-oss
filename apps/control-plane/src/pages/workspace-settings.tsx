@@ -463,7 +463,7 @@ export function WorkspaceSettingsPage() {
 const productDetails: Record<WorkspaceProduct, { name: string; off: string; on: string }> = {
   signal: {
     name: "Signal",
-    off: "Scans your logs and finds bugs other tools miss. 3 free findings, then from $100 per month.",
+    off: "Scans your logs and finds bugs other tools miss. 5 free findings, then from $100 per month.",
     on: "Scans your logs and finds bugs other tools miss.",
   },
   telemetry: {

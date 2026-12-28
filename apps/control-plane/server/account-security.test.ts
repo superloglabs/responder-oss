@@ -1,6 +1,9 @@
+import { BetterAuthClientErrorProcessor } from "@responder/core/observability/opentelemetry";
+import { SpanStatusCode, trace } from "@opentelemetry/api";
+import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   accountSecurityBeforeHook,
   bannedSessionUserId,
@@ -125,6 +128,46 @@ describe("password reset links", () => {
     expect(signedUp.status).toBe(200);
     return auth;
   }
+
+  it("refuses a password sign-up without a Turnstile token where the check is on", async () => {
+    vi.stubEnv("TURNSTILE_SITE_KEY", "site");
+    vi.stubEnv("TURNSTILE_SECRET_KEY", "secret");
+    try {
+      const signUp = { email: "ada@example.com", name: "Ada", password: "correct horse battery" };
+      const response = await resetAuth().request("/sign-up/email", signUp);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ code: "HUMAN_CHECK_FAILED" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps a refused sign-up out of the spans' exceptions", async () => {
+    vi.stubEnv("TURNSTILE_SITE_KEY", "site");
+    vi.stubEnv("TURNSTILE_SECRET_KEY", "secret");
+    const exporter = new InMemorySpanExporter();
+    trace.setGlobalTracerProvider(
+      new BasicTracerProvider({
+        spanProcessors: [new BetterAuthClientErrorProcessor(), new SimpleSpanProcessor(exporter)],
+      }),
+    );
+    try {
+      const { request } = resetAuth();
+      // Better Auth loads the OpenTelemetry API during its first request.
+      await request("/ok");
+      exporter.reset();
+      const signUp = { email: "ada@example.com", name: "Ada", password: "correct horse battery" };
+      expect((await request("/sign-up/email", signUp)).status).toBe(403);
+      const spans = exporter.getFinishedSpans();
+      const hook = spans.find((span) => span.name === "hook before /sign-up/email user");
+      expect(hook?.attributes["http.response.status_code"]).toBe(403);
+      expect(spans.flatMap((span) => span.events)).toEqual([]);
+      expect(spans.filter((span) => span.status.code === SpanStatusCode.ERROR)).toEqual([]);
+    } finally {
+      trace.disable();
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("sends a link that returns to the reset page", async () => {
     const { request, sent } = await withAccount();

@@ -19,7 +19,7 @@ const choices: Array<{ action: string; description: string; product: WorkspacePr
     action: "Set up Signal",
     description: "Already have a telemetry provider? Signal connects to it and finds bugs other tools miss.",
     product: "signal",
-    terms: "3 free findings, then from $100 per month",
+    terms: "5 free findings, then from $100 per month",
     title: "Find bugs in my telemetry",
     to: "/signal/setup",
   },

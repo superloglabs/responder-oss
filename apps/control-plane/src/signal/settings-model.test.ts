@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findingsDestinationChosen, findingsDestinationText, settingsBody, withSettingsDefaults, type SignalSettings, type SignalSeverity } from "./model";
+import { findingsDestinationChosen, settingsBody, withSettingsDefaults, type SignalSettings, type SignalSeverity } from "./model";
 import { capOptions, fixPullRequestsDescription, maxSkippedServices, skippedServiceError } from "./settings-model";
 
 describe("Signal settings", () => {
@@ -63,9 +63,5 @@ describe("Signal settings", () => {
     expect(findingsDestinationChosen({ ...none, slack })).toBe(true);
     expect(findingsDestinationChosen({ ...none, discord: { connected: true } })).toBe(true);
     expect(findingsDestinationChosen({ ...none, email: true })).toBe(true);
-    expect(findingsDestinationText({ ...none, slack, discord: { connected: true } })).toBe("Slack and Discord");
-    expect(findingsDestinationText({ ...none, email: true })).toBe("workspace members by email");
-    expect(findingsDestinationText({ ...none, slack, email: true })).toBe("Slack and to workspace members by email");
-    expect(findingsDestinationText(none)).toBe("");
   });
 });

@@ -6,7 +6,6 @@ import { useOrganizationCapabilities } from "../organization-capabilities";
 import { productChoicePath } from "../primary-navigation";
 import { useDocumentTitle } from "../use-document-title";
 import { findingsDestinationChosen, saveDiscordWebhook, saveSignalSettings, type SignalSettings } from "./model";
-import { SignalPlanStep } from "./plan";
 import { contextSources, isConnectPage, slackScanReady, sourceActions, sourceName, storedTelemetryFirst, telemetrySources, useOtelServices, useSetupData, type SetupData } from "./setup-data";
 import { RepositoryPicker, SlackChannelChecklist, slackScanLabel, SlackScanSwitch, SourcePage, SourceRows } from "./setup-shared";
 import { useSignalSetupState } from "./setup-state";
@@ -15,7 +14,7 @@ import { FindingsDestinationPicker } from "./destination";
 import { destinationBlocker, initialDestination, slackSignInProblem, type FindingsDestination } from "./destination-model";
 import { SettingsRow, SignalLogo } from "./shared";
 
-const steps = ["telemetry", "code", "repositories", "slack", "context", "plan"] as const;
+const steps = ["telemetry", "code", "repositories", "slack", "context"] as const;
 type Step = (typeof steps)[number];
 const headings: Record<Step, string> = {
   telemetry: "Connect your telemetry provider",
@@ -23,17 +22,15 @@ const headings: Record<Step, string> = {
   repositories: "Select your repositories",
   slack: "Where should Signal post findings?",
   context: "Add more context",
-  plan: "Choose your plan",
 };
 const descriptions: Record<Step, string> = {
   telemetry: "Signal scans your logs and finds bugs other tools miss. You keep your provider.",
   code: "Connect GitHub to choose the repositories Signal can read.",
   repositories: "Signal reads these repositories to find the cause of a problem. It never changes them.",
   slack: "Pick one. You can add more later in Settings › Notifications.",
-  context: "Signal skips problems already tracked in tickets, alerts, or Slack.",
-  plan: "Start a monthly subscription to receive investigated findings.",
+  context: "Optional. Signal skips problems already tracked in tickets, alerts, or Slack.",
 };
-const stepNumber: Record<Step, number> = { telemetry: 1, code: 2, repositories: 2, slack: 3, context: 4, plan: 5 };
+const stepNumber: Record<Step, number> = { telemetry: 1, code: 2, repositories: 2, slack: 3, context: 4 };
 
 // Setup is a step-by-step wizard until Signal has been turned on once. Its
 // settings are in Settings after that, so links to a step open them.
@@ -148,7 +145,7 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
 
   // A provider's own site sends people back here with the outcome.
   const failedProvider = searchParams.get("status") === "error" ? searchParams.get("integration") : null;
-  const header = <header className="signalWelcome"><h1>{storesTelemetry ? "Set up Signal" : "Welcome to Superlog"}</h1><p>Step {stepNumber[step]} out of 5</p></header>;
+  const header = <header className="signalWelcome"><h1>{storesTelemetry ? "Set up Signal" : "Welcome to Superlog"}</h1><p>Step {stepNumber[step]} out of 4</p></header>;
 
   const intro = step === "telemetry" && storesTelemetry
     ? { description: "Signal scans the logs you store in Superlog. Add other providers if some of your data is there.", title: "Choose what Signal scans" }
@@ -164,8 +161,7 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
 
   return <section className={`signalSetup${step === "repositories" ? " signalSetup--repositories" : ""}`}>
     {header}
-    {/* The plan step says what it offers, which depends on the workspace's billing. */}
-    {step !== "plan" && <div className="signalIntro"><h2>{intro.title}</h2><p>{intro.description}</p></div>}
+    <div className="signalIntro"><h2>{intro.title}</h2><p>{intro.description}</p></div>
     {error && <p className="signalError" role="alert">{error}</p>}
     {failedProvider && !(step === "slack" && failedProvider === "slack") && <p className="signalError" role="alert">
       Could not connect {sourceName(failedProvider)}. Try again{searchParams.get("reason") ? ` (${searchParams.get("reason")})` : ""}.{" "}
@@ -206,12 +202,7 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
       </div>
     </>}
 
-    {step === "plan" && <SignalPlanStep settings={settings} destinationChosen={findingsDestinationChosen(draft)} saving={saving}
-      onBack={() => go("context")}
-      onTurnOn={() => save({ ...draft, enabled: true })}
-      onTurnOff={() => save({ ...draft, enabled: false })} />}
-
-    {step !== "plan" && <footer className={`signalSetupActions${step === "code" ? " signalSetupActions--inline" : ""}`}>
+    <footer className={`signalSetupActions${step === "code" ? " signalSetupActions--inline" : ""}`}>
       {previous ? <Button onClick={() => go(previous)}>Back</Button>
         // A new workspace can still choose Telemetry instead.
         : choosing ? <Button onClick={() => navigate(productChoicePath)}>Back</Button> : <span />}
@@ -227,12 +218,10 @@ function SignalWizard({ data, organizationId, reload, setSettings, setOptions }:
         : step === "slack" ? <DestinationContinue blocker={destinationBlocker(destination, draft, actions.connected("slack"))} saving={saving || discordBusy}
           // Only the chosen destination is kept, so findings go where the person picked.
           onContinue={() => void continueFromDestination()} />
-        : step === "context" ? <ContextContinue draft={draft} saving={saving}
-          anyConnected={contextSources.some((source) => actions.connected(source.provider))}
-          onContinue={() => void save(draft, "plan")} />
+        // The last step. Without a plan, turning Signal on starts the free findings.
+        : step === "context" ? <TurnOn draft={draft} saving={saving} onTurnOn={() => void save({ ...draft, enabled: true })} />
         : <Button variant="primary" onClick={() => go(steps[index + 1]!)}>Continue</Button>}
-    </footer>}
-
+    </footer>
   </section>;
 }
 
@@ -244,11 +233,12 @@ function DestinationContinue({ blocker, saving, onContinue }: { blocker: string 
   </div>;
 }
 
-function ContextContinue({ draft, saving, anyConnected, onContinue }: {
-  draft: SignalSettings; saving: boolean; anyConnected: boolean; onContinue: () => void;
-}) {
-  const skipping = !anyConnected && !draft.slackScan.enabled;
-  return <Button variant={skipping ? "secondary" : "primary"} disabled={saving || !slackScanReady(draft.slackScan)} onClick={onContinue}>
-    {skipping ? "Skip for now" : "Continue"}
-  </Button>;
+function TurnOn({ draft, saving, onTurnOn }: { draft: SignalSettings; saving: boolean; onTurnOn: () => void }) {
+  const destinationChosen = findingsDestinationChosen(draft);
+  return <div className="signalSetupChoice">
+    {!destinationChosen && <span className="signalSetupHint">Go back and choose where findings go.</span>}
+    <Button variant="primary" disabled={saving || !destinationChosen || !slackScanReady(draft.slackScan)} onClick={onTurnOn}>
+      {saving ? "Turning on…" : "Turn on Signal"}
+    </Button>
+  </div>;
 }

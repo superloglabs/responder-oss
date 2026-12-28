@@ -239,11 +239,11 @@ function SignalSection({ canManage, checking }: { canManage: boolean; checking: 
       ) : startsFree ? (
         <div className="signalSettingsCard signalSettingsCard--rows">
           <SettingsRow
-            description={`${setup === "complete" ? "Add a card" : "Finish Signal's setup and add a card"} to get them. The card is charged only when you choose a plan.`}
+            description={setup === "complete" ? "No card needed." : "Finish Signal's setup to get them. No card needed."}
             label={`${count} free findings`}
           >
-            {setup !== "complete" ? <Link className="dsButton dsButton--secondary" to="/signal/setup/plan">Continue setup</Link>
-              : canManage ? <Button disabled={busy !== null} onClick={() => void startFree()}>{busy === "free" ? "Opening…" : "Add card"}</Button> : null}
+            {setup !== "complete" ? <Link className="dsButton dsButton--secondary" to="/signal/setup">Continue setup</Link>
+              : canManage ? <Button disabled={busy !== null} onClick={() => void startFree()}>{busy === "free" ? "Adding…" : "Get free findings"}</Button> : null}
           </SettingsRow>
         </div>
       ) : billing.included > 0 ? (

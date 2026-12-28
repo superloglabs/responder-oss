@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { authErrorCode } from "../auth-error-code";
 import { authClient } from "../auth-client";
@@ -10,6 +10,7 @@ import {
   explicitSignupStorageKey,
   legacySessionRoutingIntent,
 } from "../legacy-account-handoff";
+import { turnstileToken } from "../turnstile";
 import { workspaceSlug } from "./workspace";
 import { useSessionScreen } from "./session-screen";
 import { automationSetupReturnPath } from "../pages/shared-automation-template-presentation";
@@ -57,8 +58,8 @@ type SignInMethod =
   | { method: "password"; providers: SocialProvider[] }
   | { method: "social"; provider: SocialProvider }
   | { method: "link" }
-  | { method: "new" }
-  | { cell: Cell; method: "elsewhere" };
+  | { method: "new"; turnstileSiteKey?: string }
+  | { cell: Cell; method: "elsewhere"; turnstileSiteKey?: string };
 
 type SignInStep =
   | { kind: "email" }
@@ -92,7 +93,7 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
 // Emails a link that signs in to an existing account, or one that creates
 // the account. Either returns to this page; a new account's return address
 // is marked so AuthGate counts the sign-up.
-async function sendEmailLink(email: string, newAccount: boolean): Promise<void> {
+async function sendEmailLink(email: string, newAccount: boolean, humanToken: string | null): Promise<void> {
   const urls = socialAuthUrls(window.location.href);
   if (newAccount) {
     // On an invitation page the account is made in this region, where the
@@ -103,6 +104,7 @@ async function sendEmailLink(email: string, newAccount: boolean): Promise<void> 
       email,
       ...(invitationId ? { invitationId } : {}),
       newUserCallbackURL: urls.newUserCallbackURL,
+      ...(humanToken ? { turnstileToken: humanToken } : {}),
     });
     return;
   }
@@ -173,6 +175,10 @@ export function SignIn({
   const [step, setStep] = useState<SignInStep>({ kind: "email" });
   const [pending, setPending] = useState<Pending>(null);
   const [error, setError] = useState<string | null>(() => socialAuthErrorMessage(window.location.search));
+  // Set when sign-ups need Turnstile's check. Its widget shows in the
+  // container only when the person has to do something.
+  const turnstileSiteKey = useRef<string | null>(null);
+  const humanCheckRef = useRef<HTMLDivElement>(null);
   const [resendIn, startResendCountdown] = useResendCountdown(step.kind === "sent");
   useEffect(() => {
     if (new URLSearchParams(window.location.search).has("error")) {
@@ -216,7 +222,10 @@ export function SignIn({
     setError(null);
     setPending("link");
     try {
-      await sendEmailLink(email, newAccount);
+      const humanToken = newAccount && turnstileSiteKey.current && humanCheckRef.current
+        ? await turnstileToken(turnstileSiteKey.current, humanCheckRef.current)
+        : null;
+      await sendEmailLink(email, newAccount, humanToken);
       console.info(JSON.stringify({ event: newAccount ? "sign_up_link_request_success" : "sign_in_link_request_success" }));
       goTo({ email, kind: "sent", newAccount });
       startResendCountdown();
@@ -246,6 +255,7 @@ export function SignIn({
       goTo({ email, kind: "social", provider: next.provider });
       return void socialSignIn(next.provider, email);
     }
+    turnstileSiteKey.current = (next.method === "new" || next.method === "elsewhere") ? next.turnstileSiteKey ?? null : null;
     // An invitation is accepted in this cell, so an account elsewhere signs
     // up here like a new one.
     if (next.method === "elsewhere" && !isInvitation) return goTo({ cell: next.cell, email, kind: "elsewhere" });
@@ -315,6 +325,7 @@ export function SignIn({
       {error ? <p className="authError">{error}</p> : null}
     </div>
   );
+  const humanCheck = <div className="authHumanCheck" ref={humanCheckRef} />;
   const socialButton = (provider: SocialProvider, loginHint?: string) => (
     <button
       className="socialAuth__button"
@@ -346,6 +357,7 @@ export function SignIn({
             Use a different email
           </button>
         </div>
+        {humanCheck}
         {feedback}
       </>
     );
@@ -458,6 +470,7 @@ export function SignIn({
             type="email"
           />
         </label>
+        {humanCheck}
         <button
           aria-busy={pending === "continue" || pending === "link"}
           className="button button--primary authSubmit"

@@ -68,6 +68,7 @@ describe("Claude automation harness", () => {
     // after the caller confirms the environment is isolated.
     expect(command).toContain("IS_SANDBOX=1");
     expect(command).toContain(`MCP_TOOL_TIMEOUT=${claudeMcpToolTimeoutMs}`);
+    expect(command).toContain("ENABLE_TOOL_SEARCH=true");
     expect(command).toContain("RESPONDER_AUTOMATION_MODEL='claude-sonnet-4-5'");
     expect(command).toContain("claude-agent-sdk-runner.mjs");
     expect(command).not.toContain(input.prompt);
