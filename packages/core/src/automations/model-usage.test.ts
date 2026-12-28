@@ -121,6 +121,7 @@ describe("provider failures in a stream", () => {
   });
 
   it("sees an OpenAI response that failed on the server", () => {
+    expect(failed("responses", { response: { error: { code: "server_is_overloaded" } }, type: "response.failed" })).toBe(true);
     expect(failed("responses", { response: { error: { code: "server_error" } }, type: "response.failed" })).toBe(true);
   });
 

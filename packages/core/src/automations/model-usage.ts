@@ -31,8 +31,8 @@ function providerFailureEvent(
     return event.type === "error" && (type === "overloaded_error" || type === "api_error");
   }
   if (format === "responses") {
-    return event.type === "response.failed" &&
-      record(record(event.response)?.error)?.code === "server_error";
+    const code = record(record(event.response)?.error)?.code;
+    return event.type === "response.failed" && (code === "server_error" || code === "server_is_overloaded");
   }
   return false;
 }

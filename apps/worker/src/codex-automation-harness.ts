@@ -135,12 +135,12 @@ function subscriptionRefusal(output: string, model: string): string | null {
   return null;
 }
 
-// ChatGPT answers server_is_overloaded when the model is at capacity, and
-// Codex ends the turn on it without retrying. The thread is resumed after
-// each of these delays.
-export const subscriptionCapacityRetryDelaysMs = [30_000, 60_000];
-const subscriptionCapacityFailure = "Selected model is at capacity. Please try a different model.";
-export const subscriptionCapacityResumePrompt =
+// OpenAI ends a response with server_is_overloaded when the model is at
+// capacity, and Codex ends the turn on it without retrying. The thread is
+// resumed after each of these delays.
+export const codexCapacityRetryDelaysMs = [30_000, 60_000];
+const codexCapacityFailure = "Selected model is at capacity. Please try a different model.";
+export const codexCapacityResumePrompt =
   "Your last model request failed because the model was at capacity. Continue the task from where you stopped. Do not repeat actions that already completed.";
 
 const codexThreadIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
@@ -216,12 +216,11 @@ export function buildCodexAutomationCommand(
   const brokerBaseUrl = validateBrokerBaseUrl(input.model.brokerBaseUrl);
   const contextServers = validateAutomationContextServers(input.contextServers);
   const toolServer = validateAutomationToolServer(input.toolServer, contextServers);
+  // Not --ephemeral: Codex keeps the thread in its home so the run can resume
+  // after a capacity failure.
   const args = [
     "exec",
     "--json",
-    // A subscription run keeps its thread in the private Codex home so it
-    // can resume after a capacity failure. The home is removed afterwards.
-    ...(input.model.subscription ? [] : ["--ephemeral"]),
     "--ignore-user-config",
     "--ignore-rules",
     "--strict-config",
@@ -290,12 +289,15 @@ export function buildCodexAutomationCommand(
           `mcp_servers.${toolServer.name}.tool_timeout_sec=${Math.ceil(automationToolCallTimeoutMs / 1_000)}`,
         ]
       : []),
-    ...(resumeThreadId ? ["resume", codexThreadIdValue(resumeThreadId), subscriptionCapacityResumePrompt] : ["-"]),
+    ...(resumeThreadId ? ["resume", codexThreadIdValue(resumeThreadId), codexCapacityResumePrompt] : ["-"]),
   ];
 
   return [
     "set -eu",
     `if [ -z "\${${modelBrokerTokenEnvironmentVariable}:-}" ]; then echo 'Model broker token is unavailable' >&2; exit 1; fi`,
+    // A subscription run's home is removed when it ends. The broker's is in
+    // the workspace, so each turn starts without the previous turn's thread.
+    ...(resumeThreadId || input.model.subscription ? [] : [`rm -rf ${shellQuote(codexHome)}`]),
     `mkdir -p ${shellQuote(codexHome)}`,
     ...(input.model.subscription
       ? ["unset OPENAI_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN"]
@@ -344,7 +346,7 @@ export async function prepareCodexAutomationHarness(
 export async function runCodexAutomation(
   session: SandboxSession,
   input: AutomationHarnessInput,
-  { capacityRetryDelaysMs = subscriptionCapacityRetryDelaysMs }: { capacityRetryDelaysMs?: readonly number[] } = {},
+  { capacityRetryDelaysMs = codexCapacityRetryDelaysMs }: { capacityRetryDelaysMs?: readonly number[] } = {},
 ): Promise<AutomationHarnessResult> {
   await assertAutomationWorkspaceHasNoSymlinkRedirects(
     session,
@@ -413,8 +415,8 @@ export async function runCodexAutomation(
         workdir: automationWorkspaceRoot,
       });
     attempt = output = await runCodex();
-    for (const delayMs of input.model.subscription ? capacityRetryDelaysMs : []) {
-      if (commandSucceeded(attempt) || turnFailure(attempt) !== subscriptionCapacityFailure) break;
+    for (const delayMs of capacityRetryDelaysMs) {
+      if (commandSucceeded(attempt) || turnFailure(attempt) !== codexCapacityFailure) break;
       const threadId = codexThreadId(attempt);
       if (!threadId) break;
       await sleep(delayMs, undefined, input.signal ? { signal: input.signal } : {});
