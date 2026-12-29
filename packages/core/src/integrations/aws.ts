@@ -89,8 +89,17 @@ const cloudFormationTemplate = readFileSync(
   "utf8",
 );
 
-export function awsCloudFormationTemplate(): string {
-  return cloudFormationTemplate;
+// The same stack with the role Superlog Firewall uses (ADR 0018). It is a
+// second template, not a parameter of the first: CloudFormation's console
+// keeps a parameter's current value on an update, so a stack that already had
+// an empty FirewallPrincipalArn could not get the role without typing its ARN.
+const firewallCloudFormationTemplate = readFileSync(
+  new URL("./aws-cloudformation-firewall.yaml", import.meta.url),
+  "utf8",
+);
+
+export function awsCloudFormationTemplate(options: { firewall?: boolean } = {}): string {
+  return options.firewall ? firewallCloudFormationTemplate : cloudFormationTemplate;
 }
 
 function requireSnsTopicArn(topicArn: string): SnsTopic {
@@ -109,6 +118,8 @@ const roleArnSchema = z.string().regex(
 
 export function awsParameterizedCloudFormationTemplate(input: {
   externalId: string;
+  // Adds the Firewall role, trusted by this broker.
+  firewallPrincipalArn?: string | null;
   logSubscriptionPrincipalArn?: string | null;
   principalArn: string;
   registrationTopicArn?: string;
@@ -116,12 +127,20 @@ export function awsParameterizedCloudFormationTemplate(input: {
   const externalId = z.string().min(32).max(256).parse(input.externalId);
   const principalArn = roleArnSchema.parse(input.principalArn);
   if (input.registrationTopicArn) requireSnsTopicArn(input.registrationTopicArn);
+  const source = input.firewallPrincipalArn ? firewallCloudFormationTemplate : cloudFormationTemplate;
   let template = input.registrationTopicArn
-    ? cloudFormationTemplate.replace(
+    ? source.replace(
         "    Default: \"\"\n    Description: SNS topic that tells Responder which account ran this stack",
         `    Default: '${input.registrationTopicArn}'\n    Description: SNS topic that tells Responder which account ran this stack`,
       )
-    : cloudFormationTemplate;
+    : source;
+  if (input.firewallPrincipalArn) {
+    const firewallPrincipalArn = roleArnSchema.parse(input.firewallPrincipalArn);
+    template = template.replace(
+      "    Default: \"\"\n    Description: Superlog's Firewall broker role ARN",
+      `    Default: '${firewallPrincipalArn}'\n    Description: Superlog's Firewall broker role ARN`,
+    );
+  }
   if (input.logSubscriptionPrincipalArn) {
     const logSubscriptionPrincipalArn = roleArnSchema.parse(input.logSubscriptionPrincipalArn);
     template = template.replace(
@@ -140,11 +159,16 @@ export function awsParameterizedCloudFormationTemplate(input: {
     );
 }
 
+// A link to a hosted template that lasts 15 minutes. `firewall` picks the one
+// with the Firewall role.
 export async function createAwsCloudFormationTemplateUrl(
   environment: NodeJS.ProcessEnv = process.env,
+  options: { firewall?: boolean } = {},
 ): Promise<string | null> {
   const bucket = environment.AWS_INTEGRATION_TEMPLATE_BUCKET?.trim();
-  const key = environment.AWS_INTEGRATION_TEMPLATE_KEY?.trim();
+  const key = (options.firewall
+    ? environment.AWS_INTEGRATION_FIREWALL_TEMPLATE_KEY
+    : environment.AWS_INTEGRATION_TEMPLATE_KEY)?.trim();
   const region = environment.AWS_INTEGRATION_TEMPLATE_REGION?.trim();
   if (!bucket || !key || !region || !isAwsCommercialRegion(region)) {
     return null;
@@ -168,6 +192,8 @@ function isSupportedCloudFormationTemplateUrl(templateUrl: URL): boolean {
 
 export function awsCloudFormationQuickCreateUrl(input: {
   externalId: string;
+  // Adds the Firewall role, trusted by this broker.
+  firewallPrincipalArn?: string | null;
   logSubscriptionPrincipalArn?: string | null;
   principalArn: string;
   registrationTopicArn?: string;
@@ -187,6 +213,9 @@ export function awsCloudFormationQuickCreateUrl(input: {
   });
   if (input.logSubscriptionPrincipalArn) {
     parameters.set("param_LogSubscriptionPrincipalArn", roleArnSchema.parse(input.logSubscriptionPrincipalArn));
+  }
+  if (input.firewallPrincipalArn) {
+    parameters.set("param_FirewallPrincipalArn", roleArnSchema.parse(input.firewallPrincipalArn));
   }
   if (!input.registrationTopicArn) {
     return `https://console.aws.amazon.com/cloudformation/home#/stacks/create/review?${parameters}`;

@@ -1,4 +1,3 @@
-import { useEffect, useRef, useState } from "react";
 import { Navigate, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { authClient } from "../auth-client";
 import { SettingsShell } from "../components/settings-shell";
@@ -14,6 +13,7 @@ import { SettingsNotifications } from "./settings-notifications";
 import { SettingsSources } from "./settings-sources";
 import { useSignalSetupState } from "./setup-state";
 import type { SaveStatus } from "./shared";
+import { useSettingsSaver } from "./use-settings-saver";
 import "./signal.css";
 
 const sections = ["investigations", "sources", "notifications"] as const;
@@ -29,51 +29,6 @@ export interface SettingsPageProps extends SetupViewProps {
   // Shows a failure that is not a save, such as loading the plan.
   fail: (message: string) => void;
   status: SaveStatus;
-}
-
-// Saves each change as it is made, one at a time and in order. A change
-// shows at once. The settings shown are the last saved ones plus the changes
-// still waiting, so a failed save undoes only its own change.
-function useSettingsSaver(settings: SignalSettings, setSettings: SetupViewProps["setSettings"]) {
-  const [status, setStatus] = useState<{ path: string; status: SaveStatus } | null>(null);
-  const confirmed = useRef(settings);
-  const pending = useRef<Array<Partial<SignalSettings>>>([]);
-  const queue = useRef<Promise<void>>(Promise.resolve());
-  const failed = useRef(false);
-  // Settings loaded again while nothing is saving are the saved ones.
-  useEffect(() => { if (pending.current.length === 0) confirmed.current = settings; }, [settings]);
-  const shown = () => pending.current.reduce<SignalSettings>((next, patch) => ({ ...next, ...patch }), confirmed.current);
-
-  function save(patch: Partial<SignalSettings>, path: string) {
-    if (pending.current.length === 0) failed.current = false;
-    pending.current.push(patch);
-    setSettings(shown());
-    setStatus({ path, status: { state: "saving" } });
-    queue.current = queue.current.then(async () => {
-      try {
-        confirmed.current = await saveSignalSettings({ ...confirmed.current, ...patch });
-      } catch (failure) {
-        failed.current = true;
-        setStatus({ path, status: { state: "error", message: failure instanceof Error ? failure.message : "Could not save." } });
-      }
-      // Saves run in order, so this one is first.
-      pending.current.shift();
-      const done = pending.current.length === 0;
-      setSettings(shown(), done);
-      if (done && !failed.current) setStatus({ path, status: { state: "saved" } });
-    });
-  }
-  return {
-    save,
-    // Fields saved some other way, such as the Discord webhook, join the
-    // saved settings, so changes still saving are kept and not undone.
-    saved(patch: Partial<SignalSettings>) {
-      confirmed.current = { ...confirmed.current, ...patch };
-      setSettings(shown(), pending.current.length === 0);
-    },
-    status: (path: string) => status?.path === path ? status.status : null,
-    fail: (message: string, path: string) => setStatus({ path, status: { state: "error", message } }),
-  };
 }
 
 // The pages of Signal's group in the workspace settings.
@@ -120,7 +75,7 @@ function LoadedSettings({ page, provider, mode, ...props }: SetupViewProps & {
 }) {
   const { pathname } = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const saver = useSettingsSaver(props.data.settings, props.setSettings);
+  const saver = useSettingsSaver<SignalSettings>(props.data.settings, props.setSettings, (saved, patch) => saveSignalSettings({ ...saved, ...patch }));
   const pageProps: SettingsPageProps = {
     ...props,
     save: (patch) => saver.save(patch, pathname),

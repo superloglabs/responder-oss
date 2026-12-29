@@ -4,6 +4,7 @@ import {
   extensionConfig,
   extensionProxy,
   extensionSeats,
+  releaseExtensionFirewall,
   forwardExtensionSlackAction,
   isExtensionSlackAction,
   shieldExtensionConfig,
@@ -271,5 +272,32 @@ describe("extension seats", () => {
     await expect(extensionSeats(member.organizationId, config, answer({ includesTeammates: "yes" }))).rejects.toThrow("invalid");
     await expect(extensionSeats(member.organizationId, config, answer({ includesTeammates: false, offer: { planId: 1 } })))
       .rejects.toThrow("invalid");
+  });
+});
+
+describe("releasing Firewall before an AWS connection is removed", () => {
+  const input = { integrationAccountId: "30000000-0000-4000-8000-000000000000", organizationId: member.organizationId };
+  const answer = (body: unknown, status = 200) => vi.fn(async () => new Response(JSON.stringify(body), { status }));
+
+  it("asks the extension's internal route", async () => {
+    const fetch = answer({ ok: true });
+    expect(await releaseExtensionFirewall(input, config, fetch)).toEqual({ ok: true });
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`${config.origin}${config.pathPrefix}/internal/firewall/release`);
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${config.token}`);
+    expect(new Headers(init.headers).get("content-type")).toBe("application/json");
+    expect(JSON.parse(String(init.body))).toEqual(input);
+  });
+
+  it("has nothing to release without an extension or its route", async () => {
+    expect(await releaseExtensionFirewall(input, null, vi.fn())).toEqual({ ok: true });
+    expect(await releaseExtensionFirewall(input, config, answer({ error: "Not found" }, 404))).toEqual({ ok: true });
+  });
+
+  it("keeps the connection when the rule could not be removed", async () => {
+    expect(await releaseExtensionFirewall(input, config, answer({ error: "AWS denied the change" }, 409)))
+      .toEqual({ error: "AWS denied the change", ok: false });
+    await expect(releaseExtensionFirewall(input, config, answer({}, 500))).rejects.toThrow("500");
   });
 });

@@ -32,10 +32,12 @@ import {
   ScanIcon,
 } from "@phosphor-icons/react";
 import type { NavigationSection } from "../primary-navigation";
+import { FirewallIcon } from "./firewall-icon";
 
 const navigationIcons: Record<NavigationSection, typeof GearIcon | typeof IconBoltFilled> = {
   "signal-setup": IconChecklist,
   "signal-findings": IconFlag,
+  "signal-firewall": FirewallIcon,
   "signal-usage": IconChartBar,
   agents: LightningIcon,
   "ai-models": CoinsIcon,

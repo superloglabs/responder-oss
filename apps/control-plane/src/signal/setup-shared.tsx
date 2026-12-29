@@ -72,11 +72,21 @@ export function SourcePage({ name, page, mode, actions, otel, organizationId, on
 
 const channelName = (displayName: string) => displayName.replace(/^#/u, "");
 
+export interface ChecklistItem {
+  id: string;
+  label: string;
+  // More about the item, in grey after its label.
+  detail?: string;
+  // Its state, at the end of the row.
+  note?: { text: string; tone: "muted" | "warning" };
+  disabled?: boolean;
+}
+
 // A searchable list of checkboxes. Items are matched by `label`. A long list
 // scrolls with its scrollbar shown, and fades at the bottom while more is
 // below.
-function Checklist({ items, selected, onChange, noun, empty }: {
-  items: Array<{ id: string; label: string }>;
+export function Checklist({ items, selected, onChange, noun, empty }: {
+  items: ChecklistItem[];
   selected: string[];
   onChange: (selected: string[]) => void;
   // Plural, for the search field and its empty result.
@@ -104,12 +114,13 @@ function Checklist({ items, selected, onChange, noun, empty }: {
     <ScrollArea type="auto" className={`signalRepoList${more ? " signalRepoList--more" : ""}`} aria-label={`Choose ${noun}`} onScrollCapture={updateMore}>
       {matches.map((item) => <label className="signalRepoRow" key={item.id}>
         <span className="signalRepoCheckbox">
-          <input type="checkbox" checked={selected.includes(item.id)} onChange={(e) => onChange(e.target.checked
+          <input type="checkbox" checked={selected.includes(item.id)} disabled={item.disabled} onChange={(e) => onChange(e.target.checked
             ? [...selected, item.id]
             : selected.filter((id) => id !== item.id))} />
           <IconCheck aria-hidden="true" size={12} />
         </span>
-        <span>{item.label}</span>
+        <span>{item.label}{item.detail && <span className="signalRepoRow__detail">{item.detail}</span>}</span>
+        {item.note && <span className={`signalRepoRow__note signalRepoRow__note--${item.note.tone}`}>{item.note.text}</span>}
       </label>)}
       {items.length === 0 && <p className="signalEmpty">{empty}</p>}
       {items.length > 0 && matches.length === 0 && <p className="signalEmpty">No {noun} match “{search}”.</p>}

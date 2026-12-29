@@ -250,6 +250,15 @@ describe("Signal navigation", () => {
       .map((item) => item.label)).toEqual(["Findings", "Usage", "Settings"]);
   });
 
+  it("lists Firewall after Findings for workspaces that have it, once Signal is set up", () => {
+    const labels = (capabilities: string[], signalSetupComplete: boolean) =>
+      primaryNavigation({ ...navigationOptions(capabilities), signalSetupComplete }).map((item) => item.label);
+    expect(labels(["signal", "firewall"], true)).toEqual(["Findings", "Firewall", "Usage", "Settings"]);
+    expect(labels(["signal", "firewall"], false)).toEqual(["Setup", "Settings"]);
+    expect(labels(["signal"], true)).toEqual(["Findings", "Usage", "Settings"]);
+    expect(primaryNavigation(navigationOptions(["firewall"])).map((item) => item.section)).not.toContain("signal-firewall");
+  });
+
   it("lists automations under their own group in a workspace that also has them", () => {
     const navigation = primaryNavigation({ automations: true, simplified: true, signal: true, signalSetupComplete: true });
     expect(navigation.map((item) => item.label))

@@ -30,6 +30,8 @@ const forwardedResponseHeaders = ["cache-control", "content-type"];
 const requestTimeoutMs = 30_000;
 // An invitation waits for this answer, so it is short.
 const seatsTimeoutMs = 5_000;
+// Removing Firewall's rule asks AWS WAF in every region it is used in.
+const firewallReleaseTimeoutMs = 25_000;
 
 export function extensionConfig(environment: NodeJS.ProcessEnv = process.env): ExtensionConfig | null {
   const url = environment.RESPONDER_EXTENSION_URL?.trim();
@@ -280,4 +282,34 @@ export async function extensionSeats(
   const seats = parseExtensionSeats(await response.json());
   if (!seats) throw new Error("The extension's seats answer is invalid");
   return seats;
+}
+
+export type ExtensionFirewallRelease = { ok: true } | { error: string; ok: false };
+
+// Asks the extension to remove what its Firewall added to an AWS account,
+// before the connection is deleted. Throws when the extension cannot be
+// reached. Without an extension, or in one without Firewall, there is nothing
+// to remove.
+export async function releaseExtensionFirewall(
+  input: { integrationAccountId: string; organizationId: string },
+  config: ExtensionConfig | null = extensionConfig(),
+  fetchImpl: typeof fetch = fetch,
+): Promise<ExtensionFirewallRelease> {
+  if (!config) return { ok: true };
+  const target = new URL(`${config.pathPrefix}/internal/firewall/release`, config.origin);
+  if (target.origin !== config.origin) throw new Error("The extension path is invalid");
+  const response = await fetchImpl(target.toString(), {
+    method: "POST",
+    headers: { authorization: `Bearer ${config.token}`, "content-type": "application/json" },
+    body: JSON.stringify(input),
+    redirect: "manual",
+    signal: AbortSignal.timeout(firewallReleaseTimeoutMs),
+  });
+  if (response.ok || response.status === 404) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: true };
+  }
+  const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
+  if (response.status === 409 && typeof body?.error === "string") return { error: body.error, ok: false };
+  throw new Error(`The extension answered ${response.status}`);
 }

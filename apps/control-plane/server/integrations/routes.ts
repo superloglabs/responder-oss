@@ -4,6 +4,9 @@ import { customMcpToolRoutes } from "./custom-mcp-tools.js";
 import { awsLogSubscriptionRoutes, removeAwsLogSubscriptionsBeforeDisconnect, restoreAwsLogSubscriptions } from "./aws-log-subscriptions.js";
 import { renderConnectionRoutes } from "./render.js";
 import { createVercelSourceAfterConnect, removeVercelSourcesBeforeDisconnect } from "../telemetry/vercel-sources.js";
+import { awsFirewallPrincipalArn } from "../../../../packages/core/src/integrations/aws-firewall.js";
+import { awsFirewallRoutes } from "./aws-firewall.js";
+import { releaseExtensionFirewall } from "../extensions.js";
 import { awsLogSubscriptionPrincipalArnForStacks } from "../../../../packages/core/src/integrations/aws-log-subscriptions.js";
 import {
   AWS_REGISTRATION_UNAVAILABLE_ERROR,
@@ -320,6 +323,8 @@ const providerSchema = z.enum(productIntegrationIds);
 // reports its account.
 const awsConnectionSchema = z.object({
   accountId: awsAccountIdSchema.optional(),
+  // Asks for the stack with the Firewall role too.
+  firewall: z.boolean().optional(),
   returnTo: z.string().max(2_048).optional(),
 });
 const awsVerificationSchema = z.object({
@@ -1428,6 +1433,21 @@ async function removeIntegrationAccount(input: {
     }
     if (!cleanup.ok) return Response.json({ error: cleanup.error }, { status: 409 });
     restoreRegions = cleanup.removed;
+    // Firewall's rule and block lists live in the customer's AWS WAF, so they
+    // are removed while Superlog still has the access to do it. If something
+    // blocks the removal after this, the connection stays without Firewall,
+    // and its settings page adds it again.
+    let released: Awaited<ReturnType<typeof releaseExtensionFirewall>>;
+    try {
+      released = await releaseExtensionFirewall({ integrationAccountId: accountId.data, organizationId: tenant.organizationId });
+    } catch (error) {
+      logCallbackError("AWS", error, { accountId: accountId.data, organizationId: tenant.organizationId, stage: "firewall_cleanup" });
+      released = { error: "Superlog could not remove Firewall's rule from this account's AWS WAF. Try again.", ok: false };
+    }
+    if (!released.ok) {
+      await restoreAwsLogSubscriptions({ integrationAccountId: accountId.data, organizationId: tenant.organizationId, regions: restoreRegions });
+      return Response.json({ error: released.error }, { status: 409 });
+    }
   }
   // A Vercel connection's drains are deleted first, for the same reason.
   // Drains cannot be put back without a new key, so a removal blocked after
@@ -1464,6 +1484,7 @@ export const integrationRoutes = new Hono()
   .route("/github/pull-request-author", githubPullRequestAuthorRoutes)
   .route("/aws", awsRegistrationRoutes)
   .route("/aws/log-subscriptions", awsLogSubscriptionRoutes)
+  .route("/aws/firewall", awsFirewallRoutes)
   .route("/render", renderConnectionRoutes)
   .get("/", async (context) => {
     const tenant = await getActiveTenant(context.req.raw.headers);
@@ -1583,13 +1604,15 @@ export const integrationRoutes = new Hono()
       }),
     });
   })
-  .get("/aws/cloudformation-template", (context) =>
-    context.body(awsCloudFormationTemplate(), 200, {
+  .get("/aws/cloudformation-template", (context) => {
+    // `firewall=true` picks the template with the Firewall role.
+    const firewall = context.req.query("firewall") === "true";
+    return context.body(awsCloudFormationTemplate({ firewall }), 200, {
       "cache-control": "public, max-age=3600",
-      "content-disposition": 'inline; filename="responder-aws-access.yaml"',
+      "content-disposition": `inline; filename="responder-aws-access${firewall ? "-firewall" : ""}.yaml"`,
       "content-type": "application/yaml; charset=utf-8",
-    }),
-  )
+    });
+  })
   .post("/sentry/check", async (context) => {
     const tenant = await getActiveTenant(context.req.raw.headers);
     if (tenant.ok === false) {
@@ -1730,9 +1753,13 @@ export const integrationRoutes = new Hono()
       return context.json({ error: "Enter a 12-digit AWS account ID" }, 400);
     }
     const awsAccountId = parsed.data.accountId;
+    const firewallPrincipalArn = parsed.data.firewall ? awsFirewallPrincipalArn() : null;
+    if (parsed.data.firewall && !firewallPrincipalArn) {
+      return context.json({ error: "Firewall is not available here" }, 503);
+    }
     if (awsAccountId === undefined) {
       try {
-        const registration = await startAwsRegistration(tenant.organizationId);
+        const registration = await startAwsRegistration(tenant.organizationId, { firewallPrincipalArn });
         if (!registration.available) {
           return context.json({ error: AWS_REGISTRATION_UNAVAILABLE_ERROR }, 503);
         }
@@ -1787,13 +1814,14 @@ export const integrationRoutes = new Hono()
               },
               status: "pending",
             });
-      const templateUrl = await createAwsCloudFormationTemplateUrl();
+      const templateUrl = await createAwsCloudFormationTemplateUrl(process.env, { firewall: firewallPrincipalArn !== null });
       const logSubscriptionPrincipalArn = awsLogSubscriptionPrincipalArnForStacks();
       return context.json({
         accountId,
         cloudFormationUrl: templateUrl
           ? awsCloudFormationQuickCreateUrl({
               externalId,
+              firewallPrincipalArn,
               logSubscriptionPrincipalArn,
               principalArn,
               templateUrl,
@@ -1801,6 +1829,7 @@ export const integrationRoutes = new Hono()
           : null,
         template: awsParameterizedCloudFormationTemplate({
           externalId,
+          firewallPrincipalArn,
           logSubscriptionPrincipalArn,
           principalArn,
         }),

@@ -87,13 +87,16 @@ export type AwsRegistrationStart =
 
 // Prepares a setup link that does not need the customer's account ID. The
 // stack reports the account back through the registration topic.
+// `firewallPrincipalArn` adds the Firewall role to the stack.
 export async function startAwsRegistration(
   organizationId: string,
+  options: { firewallPrincipalArn?: string | null } = {},
 ): Promise<AwsRegistrationStart> {
   const registrationTopicArn = awsRegistrationTopicArn();
   if (!registrationTopicArn) return { available: false };
   const principalArn = awsIntegrationPrincipalArn();
   const logSubscriptionPrincipalArn = awsLogSubscriptionPrincipalArnForStacks();
+  const firewallPrincipalArn = options.firewallPrincipalArn ?? null;
 
   const pending = await getPendingIntegrationRegistration({
     externalAccountIdPrefix: AWS_REGISTRATION_EXTERNAL_ACCOUNT_PREFIX,
@@ -136,13 +139,14 @@ export async function startAwsRegistration(
     });
   }
 
-  const templateUrl = await createAwsCloudFormationTemplateUrl();
+  const templateUrl = await createAwsCloudFormationTemplateUrl(process.env, { firewall: firewallPrincipalArn !== null });
   return {
     accountId,
     available: true,
     cloudFormationUrl: templateUrl
       ? awsCloudFormationQuickCreateUrl({
           externalId,
+          firewallPrincipalArn,
           logSubscriptionPrincipalArn,
           principalArn,
           registrationTopicArn,
@@ -153,6 +157,7 @@ export async function startAwsRegistration(
     // and a downloaded template can be deployed anywhere.
     template: awsParameterizedCloudFormationTemplate({
       externalId,
+      firewallPrincipalArn,
       logSubscriptionPrincipalArn,
       principalArn,
     }),

@@ -14,6 +14,7 @@ export type NavigationSection =
   | "pull-requests"
   | "signal-setup"
   | "signal-findings"
+  | "signal-firewall"
   | "signal-usage"
   | "scans"
   | "settings"
@@ -47,6 +48,8 @@ interface NavigationOptions {
   automations: boolean;
   // Shown only with telemetry.
   dashboards?: boolean;
+  // Shown only with Signal, once it is set up.
+  firewall?: boolean;
   // The workspace is still choosing its product or setting it up.
   onboarding?: boolean;
   simplified: boolean;
@@ -143,6 +146,9 @@ export function primaryNavigation(options: NavigationOptions): NavigationItem[] 
       { group: "Signal" as const, label: "Setup", section: "signal-setup" as const, to: "/signal/setup" },
     ] : [
       { group: "Signal" as const, label: "Findings", section: "signal-findings" as const, to: "/signal/findings" },
+      ...(options.firewall ? [
+        { group: "Signal" as const, label: "Firewall", section: "signal-firewall" as const, to: "/signal/firewall" },
+      ] : []),
       { group: "Signal" as const, label: "Usage", section: "signal-usage" as const, to: "/signal/usage" },
     ]),
     ...shieldItems,
@@ -248,6 +254,7 @@ export function navigationOptions(capabilities: readonly string[]): NavigationOp
     alerts: capabilities.includes("alerts"),
     automations: capabilities.includes("automations"),
     dashboards: capabilities.includes("dashboards"),
+    firewall: capabilities.includes("firewall"),
     onboarding: capabilities.includes("onboarding"),
     selfServeTelemetry: capabilities.includes("telemetry_payg"),
     shield: capabilities.includes("shield"),

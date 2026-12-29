@@ -24,9 +24,10 @@ import { currentProjectSelectionState } from "../project-selection";
 import { signalSettingsPath } from "../settings-menu";
 import { fetchServices } from "../telemetry-api";
 import type { ConnectPage } from "./connect-pages";
+import { errorMessage, postJson } from "./connect-request";
 import { connectionStartUrl } from "./model";
 import { SignalLogo } from "./shared";
-
+import { awsEndpoint, useAwsStackSetup, type AwsSetupState } from "./use-aws-stack-setup";
 
 interface PageProps {
   integration: SignalIntegrationSummary | undefined;
@@ -66,11 +67,11 @@ export function Actions({ onBack, children }: { onBack: () => void; children?: R
   </footer>;
 }
 
-function External({ children }: { children: ReactNode }) {
+export function External({ children }: { children: ReactNode }) {
   return <>{children}<IconArrowUpRight aria-hidden="true" size={14} /></>;
 }
 
-function AccessList({ title, allowed, denied }: { title: string; allowed: string[]; denied: string }) {
+export function AccessList({ title, allowed, denied }: { title: string; allowed: string[]; denied: string }) {
   return <section className="signalAccess">
     <h3>{title}</h3>
     <ul>
@@ -85,21 +86,6 @@ function StepMarker({ state, number }: { state: "done" | "current" | "pending" |
   if (state === "current") return <span className="signalStepMarker signalStepMarker--current" aria-label="In progress" />;
   if (state === "failed") return <span className="signalStepMarker signalStepMarker--failed"><IconX aria-label="Failed" size={11} stroke={3} /></span>;
   return <span className="signalStepMarker">{number}</span>;
-}
-
-function errorMessage(failure: unknown, fallback: string) {
-  return failure instanceof Error ? failure.message : fallback;
-}
-
-async function postJson(url: string, body: unknown, fallback: string) {
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const parsed = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!response.ok) throw new Error(typeof parsed?.error === "string" ? parsed.error : fallback);
-  return parsed ?? {};
 }
 
 // --- OpenTelemetry ---------------------------------------------------------
@@ -780,79 +766,40 @@ function OAuthApproval({ page, integration, listPath, onBack }: PageProps & { pa
 
 // --- AWS -------------------------------------------------------------------
 
-interface AwsSetupState { status: "waiting" | "verifying" | "connected"; awsAccountId?: string; integrationAccountId?: string; roleArn?: string }
-
-function awsEndpoint(connectUrl: string, path: string) {
-  return connectUrl.replace(/\/connect(?:\?.*)?$/u, path);
+// Where the launched stack stands, until it is connected.
+export function AwsStackSteps({ state, launchUrl, verify }: {
+  state: AwsSetupState;
+  launchUrl: string | null;
+  verify: { title: string; description: string };
+}) {
+  const waiting = state.status === "waiting";
+  return <ol className="signalCard signalStepCard">
+    <li>
+      <StepMarker state="done" number={1} />
+      <div><h3>Stack opened in AWS</h3><p>ResponderInvestigationAccess</p></div>
+      {launchUrl && <a className="dsButton dsButton--secondary dsButton--medium" href={launchUrl} target="_blank" rel="noreferrer"><External>Open again</External></a>}
+    </li>
+    <li>
+      <StepMarker state={waiting ? "current" : "done"} number={2} />
+      <div><h3>{waiting ? "Waiting for the stack" : "Stack created"}</h3>
+        <p>{waiting ? <>Click <strong>Create stack</strong> in AWS. It usually finishes in about a minute.</> : `Account ${state.awsAccountId}`}</p></div>
+    </li>
+    <li className={waiting ? "isPending" : undefined}>
+      <StepMarker state={waiting ? "pending" : state.status === "verifying" ? "current" : "done"} number={3} />
+      <div><h3>{verify.title}</h3><p>{verify.description}</p></div>
+    </li>
+  </ol>;
 }
 
 function AwsConnect({ integration, organizationId, listPath, onBack, onDone }: PageProps) {
-  const storageKey = `signal-aws-setup:${organizationId ?? ""}`;
-  const [setupId, setSetupId] = useState<string | null>(() => sessionStorage.getItem(storageKey));
-  const [launchUrl, setLaunchUrl] = useState<string | null>(null);
-  const [state, setState] = useState<AwsSetupState>({ status: "waiting" });
-  const [error, setError] = useState("");
-  const [launching, setLaunching] = useState(false);
-  const [pollFailed, setPollFailed] = useState(false);
   const connectUrl = integration?.connectUrl;
-
-  useEffect(() => {
-    if (!setupId || !connectUrl || state.status === "connected") return;
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const response = await fetch(awsEndpoint(connectUrl, `/setup/${encodeURIComponent(setupId)}`));
-        if (cancelled) return;
-        if (response.status === 404) {
-          sessionStorage.removeItem(storageKey);
-          setSetupId(null);
-          setPollFailed(false);
-          return;
-        }
-        const body = (await response.json().catch(() => null)) as AwsSetupState | null;
-        setPollFailed(!response.ok || !body?.status);
-        if (response.ok && body?.status) setState(body);
-      } catch {
-        // The next tick tries again; say so if it keeps failing.
-        if (!cancelled) setPollFailed(true);
-      }
-    };
-    void poll();
-    const timer = setInterval(() => void poll(), 3_000);
-    return () => { cancelled = true; clearInterval(timer); };
-  }, [connectUrl, setupId, state.status, storageKey]);
-
-  async function launch() {
-    if (!connectUrl || launching) return;
-    setError("");
-    setPollFailed(false);
-    setLaunching(true);
-    // Opened before the request so the browser does not block it as a pop-up.
-    const tab = window.open("about:blank", "_blank");
-    try {
-      const body = await postJson(connectUrl, { returnTo: listPath }, "Unable to prepare the AWS connection");
-      if (typeof body.accountId !== "string" || typeof body.cloudFormationUrl !== "string") {
-        throw new Error("One-click AWS setup is not available here yet.");
-      }
-      sessionStorage.setItem(storageKey, body.accountId);
-      setSetupId(body.accountId);
-      setLaunchUrl(body.cloudFormationUrl);
-      setState({ status: "waiting" });
-      if (tab) { tab.opener = null; tab.location.href = body.cloudFormationUrl; }
-      else window.open(body.cloudFormationUrl, "_blank", "noopener");
-    } catch (failure) {
-      tab?.close();
-      setError(errorMessage(failure, "Unable to prepare the AWS connection"));
-    } finally {
-      setLaunching(false);
-    }
-  }
-
+  const setup = useAwsStackSetup({ connectUrl, storageKey: `signal-aws-setup:${organizationId ?? ""}`, request: { returnTo: listPath } });
+  const { setupId, state } = setup;
   const connected = state.status === "connected";
   if (!setupId) {
     return <>
       <Intro provider="aws" title="Connect AWS CloudWatch">Launch one CloudFormation stack, once. It creates a read-only role and, where Superlog can receive CloudWatch logs, a role that only manages log subscriptions. Signal connects when it finishes.</Intro>
-      {error && <p className="signalError" role="alert">{error}</p>}
+      {setup.error && <p className="signalError" role="alert">{setup.error}</p>}
       <section className="signalAccess">
         <h3>How it works</h3>
         <ol className="signalSteps">
@@ -869,7 +816,7 @@ function AwsConnect({ integration, organizationId, listPath, onBack, onDone }: P
         ]}
         denied="Cannot change resources, data protection, or retention, and costs nothing beyond CloudWatch ingestion" />
       <Actions onBack={onBack}>
-        <Button variant="primary" loading={launching} disabled={!connectUrl} onClick={() => void launch()}><External>Launch stack in AWS</External></Button>
+        <Button variant="primary" loading={setup.launching} disabled={!connectUrl} onClick={() => void setup.launch()}><External>Launch stack in AWS</External></Button>
       </Actions>
     </>;
   }
@@ -878,7 +825,7 @@ function AwsConnect({ integration, organizationId, listPath, onBack, onDone }: P
     <Intro provider="aws" title="Connect AWS CloudWatch">{connected
       ? "Signal can now read CloudWatch logs, metrics, and alarms in this account."
       : "Finish creating the stack in AWS. This page updates on its own."}</Intro>
-    {pollFailed && !connected && <p className="signalError" role="alert">Could not check the stack. Retrying…</p>}
+    {setup.pollFailed && <p className="signalError" role="alert">Could not check the stack. Retrying…</p>}
     {connected
       ? <AwsLogStreaming integrationAccountId={state.integrationAccountId ?? setupId ?? ""}>
         {({ notice, row }) => <>
@@ -896,27 +843,13 @@ function AwsConnect({ integration, organizationId, listPath, onBack, onDone }: P
           {notice}
         </>}
       </AwsLogStreaming>
-      : <ol className="signalCard signalStepCard">
-        <li>
-          <StepMarker state="done" number={1} />
-          <div><h3>Stack opened in AWS</h3><p>ResponderInvestigationAccess</p></div>
-          {launchUrl && <a className="dsButton dsButton--secondary dsButton--medium" href={launchUrl} target="_blank" rel="noreferrer"><External>Open again</External></a>}
-        </li>
-        <li>
-          <StepMarker state={state.status === "waiting" ? "current" : "done"} number={2} />
-          <div><h3>{state.status === "waiting" ? "Waiting for the stack" : "Stack created"}</h3>
-            <p>{state.status === "waiting" ? <>Click <strong>Create stack</strong> in AWS. It usually finishes in about a minute.</> : `Account ${state.awsAccountId}`}</p></div>
-        </li>
-        <li className={state.status === "waiting" ? "isPending" : undefined}>
-          <StepMarker state={state.status === "verifying" ? "current" : "pending"} number={3} />
-          <div><h3>Verify the role</h3><p>Signal assumes the role once to check it works.</p></div>
-        </li>
-      </ol>}
+      : <AwsStackSteps state={state} launchUrl={setup.launchUrl}
+        verify={{ title: "Verify the role", description: "Signal assumes the role once to check it works." }} />}
     <Actions onBack={() => {
-      if (!connected) { sessionStorage.removeItem(storageKey); setSetupId(null); setPollFailed(false); return; }
+      if (!connected) { setup.startOver(); return; }
       onBack();
     }}>
-      <Button variant="primary" disabled={!connected} onClick={() => { sessionStorage.removeItem(storageKey); onDone(); }}>Continue</Button>
+      <Button variant="primary" disabled={!connected} onClick={() => { setup.finish(); onDone(); }}>Continue</Button>
     </Actions>
   </>;
 }
