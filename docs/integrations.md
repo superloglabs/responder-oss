@@ -1262,8 +1262,11 @@ review.
 
 Disconnecting AWS removes the log subscriptions, then asks the extension to
 remove its rule and IP sets. If either fails, the connection stays. When the
-customer already deleted the role that made them, Superlog cannot remove them
-any more, and the customer has to.
+customer already deleted a role, Superlog cannot remove what that role made, and
+the connection is still removed. The customer then deletes these in AWS: the
+`superlog-<region>` account-level subscription policies in CloudWatch Logs, and
+in AWS WAF the `superlog-blocked-addresses` rule in each web ACL, then the IP
+sets `superlog-blocked-ipv4` and `superlog-blocked-ipv6`.
 
 AWS context does not receive native EventBridge or SNS webhooks. CloudWatch
 alarms can trigger an Agent when Amazon Q Developer in chat applications
