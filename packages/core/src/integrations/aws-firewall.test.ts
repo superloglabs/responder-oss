@@ -67,7 +67,7 @@ describe("the Firewall template", () => {
 
   it("writes only Superlog's IP sets and web ACLs, and reads only access logs", () => {
     const role = firewallTemplate.slice(firewallTemplate.indexOf("  FirewallRole:"), firewallTemplate.indexOf("  ResponderRegistration:"));
-    const actions = [...role.matchAll(/([a-z0-9]+:[A-Z][A-Za-z]+)$/gmu)].map((match) => match[1]!);
+    const actions = [...role.matchAll(/^\s+(?:- |Action: )'?([a-z0-9-]*\*?|[a-z0-9-]+:[A-Za-z*?]+)'?$/gmu)].map((match) => match[1]!);
     const reads = /:(?:Describe|Get|List)/u;
     expect(actions.filter((action) => !reads.test(action)).sort()).toEqual([
       "sts:AssumeRole",

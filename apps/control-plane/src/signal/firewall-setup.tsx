@@ -161,8 +161,9 @@ function AccountRow({ account }: { account: FirewallAccount }) {
   const [opening, setOpening] = useState(false);
   const [opened, setOpened] = useState(false);
   const [error, setError] = useState("");
-  // Run by hand when the stack's page in AWS is not known.
-  const [command, setCommand] = useState("");
+  // Run by hand when the stack's page in AWS is not known, or the browser
+  // blocks its tab.
+  const [manual, setManual] = useState<{ reason: string; command: string } | null>(null);
   const ready = account.status === "ready";
 
   async function update() {
@@ -175,11 +176,10 @@ function AccountRow({ account }: { account: FirewallAccount }) {
       const stack = await fetchFirewallStackUpdate(account.integrationAccountId);
       if (stack.consoleUrl) {
         if (tab) { tab.opener = null; tab.location.href = stack.consoleUrl; }
-        else window.open(stack.consoleUrl, "_blank", "noopener");
-        setCommand("");
+        setManual(tab ? null : { reason: "Your browser blocked the AWS page. Allow pop-ups and try again, or run this command to update the stack.", command: stack.command });
       } else {
         tab?.close();
-        setCommand(stack.command);
+        setManual({ reason: "Superlog could not find the stack in this account. Run this command to update it.", command: stack.command });
       }
       setOpened(true);
     } catch (failure) {
@@ -207,9 +207,9 @@ function AccountRow({ account }: { account: FirewallAccount }) {
       </div>
     </div>
     {!ready && error && <p className="signalError" role="alert">{error}</p>}
-    {!ready && command && <div className="signalFirewallAccount__command">
-      <p>Superlog could not find the stack in this account. Run this command to update it.</p>
-      <CodeBlock code={command} language="bash" />
+    {!ready && manual && <div className="signalFirewallAccount__command">
+      <p>{manual.reason}</p>
+      <CodeBlock code={manual.command} language="bash" />
     </div>}
   </div>;
 }

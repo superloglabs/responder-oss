@@ -1434,7 +1434,9 @@ async function removeIntegrationAccount(input: {
     if (!cleanup.ok) return Response.json({ error: cleanup.error }, { status: 409 });
     restoreRegions = cleanup.removed;
     // Firewall's rule and block lists live in the customer's AWS WAF, so they
-    // are removed while Superlog still has the access to do it.
+    // are removed while Superlog still has the access to do it. If something
+    // blocks the removal after this, the connection stays without Firewall,
+    // and its settings page adds it again.
     let released: Awaited<ReturnType<typeof releaseExtensionFirewall>>;
     try {
       released = await releaseExtensionFirewall({ integrationAccountId: accountId.data, organizationId: tenant.organizationId });

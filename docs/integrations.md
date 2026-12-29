@@ -1260,8 +1260,8 @@ template in the same bucket and set its key as
 `GET /api/integrations/aws/cloudformation-template?firewall=true` returns it for
 review.
 
-Disconnecting AWS first asks the extension to remove its rule and IP sets. If
-that fails, the connection stays.
+Disconnecting AWS removes the log subscriptions, then asks the extension to
+remove its rule and IP sets. If either fails, the connection stays.
 
 AWS context does not receive native EventBridge or SNS webhooks. CloudWatch
 alarms can trigger an Agent when Amazon Q Developer in chat applications

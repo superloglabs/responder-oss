@@ -284,6 +284,9 @@ describe("releasing Firewall before an AWS connection is removed", () => {
     expect(await releaseExtensionFirewall(input, config, fetch)).toEqual({ ok: true });
     const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe(`${config.origin}${config.pathPrefix}/internal/firewall/release`);
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${config.token}`);
+    expect(new Headers(init.headers).get("content-type")).toBe("application/json");
     expect(JSON.parse(String(init.body))).toEqual(input);
   });
 

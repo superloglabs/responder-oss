@@ -1,3 +1,4 @@
+import { organizationHasCapability } from "../../../../packages/core/src/db/organization-capabilities.js";
 import { Hono } from "hono";
 import { z } from "zod";
 import { decryptCredentials } from "../../../../packages/core/src/credentials/encryption.js";
@@ -78,6 +79,8 @@ export interface AwsLogSubscriptionDependencies {
   // `firewall` picks the template with the Firewall role.
   templateUrl: (options: { firewall: boolean }) => Promise<string | null>;
   topicArn: () => string | null;
+  // Whether the workspace can have the Firewall role in its stacks.
+  usesFirewall: (organizationId: string) => Promise<boolean>;
 }
 
 export async function loadConnection(input: { integrationAccountId: string; organizationId: string }) {
@@ -127,6 +130,7 @@ export const defaultAwsLogSubscriptionDependencies: AwsLogSubscriptionDependenci
   locateStack: locateAwsStack,
   templateUrl: (options) => createAwsCloudFormationTemplateUrl(process.env, options),
   topicArn: () => awsRegistrationTopicArn(),
+  usesFirewall: (organizationId) => organizationHasCapability(organizationId, "firewall"),
 };
 
 const retryFailedAfterMs = 10 * 60_000;
@@ -413,10 +417,12 @@ export const AWS_STACK_NAME = "ResponderInvestigationAccess";
 // that does not have it: one update that keeps every parameter the stack already has.
 // Stacks made before one-click setup have no RegistrationTopicArn. When the
 // stack was not found, the command keeps it too: an older stack then rejects
-// the command, where leaving it out would quietly reset it on newer ones.
+// the command, where leaving it out would quietly reset it on newer ones. The
+// same goes for a Firewall role the stack may have.
 export function awsStackUpdateCommand(input: {
   // The brokers whose roles the update adds.
   firewallPrincipalArn?: string;
+  keepFirewall?: boolean;
   logSubscriptionPrincipalArn?: string;
   parameterKeys?: string[] | null;
   region: string | null;
@@ -428,13 +434,15 @@ export function awsStackUpdateCommand(input: {
     ["LogSubscriptionPrincipalArn", input.logSubscriptionPrincipalArn],
     [AWS_FIREWALL_PRINCIPAL_PARAMETER, input.firewallPrincipalArn],
   ].filter((parameter): parameter is [string, string] => Boolean(parameter[1]));
-  const kept = (input.parameterKeys ?? ["ResponderPrincipalArn", "ExternalId", "RegistrationTopicArn"])
-    .filter((key) => !added.some(([name]) => name === key));
+  const kept = (input.parameterKeys ?? [
+    "ResponderPrincipalArn", "ExternalId", "RegistrationTopicArn", ...(input.keepFirewall ? [AWS_FIREWALL_PRINCIPAL_PARAMETER] : []),
+  ]).filter((key) => !added.some(([name]) => name === key));
+  const firewall = Boolean(input.firewallPrincipalArn) || kept.includes(AWS_FIREWALL_PRINCIPAL_PARAMETER);
   return [
     "aws cloudformation update-stack",
     ...(input.region ? [`--region ${input.region}`] : []),
     `--stack-name ${input.stackName ?? AWS_STACK_NAME}`,
-    input.templateUrl ? `--template-url '${input.templateUrl}'` : "--template-body file://responder-aws-access.yaml",
+    input.templateUrl ? `--template-url '${input.templateUrl}'` : `--template-body file://responder-aws-access${firewall ? "-firewall" : ""}.yaml`,
     "--capabilities CAPABILITY_NAMED_IAM",
     "--parameters",
     ...kept.map((key) => `ParameterKey=${key},UsePreviousValue=true`),
@@ -525,12 +533,16 @@ export function createAwsLogSubscriptionRoutes(deps: AwsLogSubscriptionDependenc
   async function stackUpdate(config: AwsLogSubscriptionConfig, input: { integrationAccountId: string; organizationId: string }) {
     const stack = await stackOf(input.integrationAccountId, input.organizationId);
     // A stack with the Firewall role is updated with the template that has
-    // it. The other one would remove the role.
-    const firewall = stack?.parameterKeys.includes(AWS_FIREWALL_PRINCIPAL_PARAMETER) ?? false;
+    // it. The other one would remove the role, so it is also assumed when the
+    // stack was not found in a workspace that can use Firewall.
+    const firewall = stack
+      ? stack.parameterKeys.includes(AWS_FIREWALL_PRINCIPAL_PARAMETER)
+      : await deps.usesFirewall(input.organizationId);
     const templateUrl = await deps.templateUrl({ firewall }).catch(() => null);
     const region = stack?.region ?? topicRegion();
     return {
       command: awsStackUpdateCommand({
+        keepFirewall: firewall,
         logSubscriptionPrincipalArn: config.principalArn,
         parameterKeys: stack?.parameterKeys ?? null,
         region,

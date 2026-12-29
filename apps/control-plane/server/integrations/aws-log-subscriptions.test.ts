@@ -85,6 +85,7 @@ function dependencies(overrides: Partial<AwsLogSubscriptionDependencies> = {}) {
     setRegions: vi.fn(async () => [] as AwsLogSubscription[]),
     templateUrl: vi.fn(async () => null),
     topicArn: () => "arn:aws:sns:eu-west-3:121638211609:ResponderAwsRegistration",
+    usesFirewall: vi.fn(async () => false),
     ...overrides,
   };
   return { advance: (ms: number) => { now += ms; }, deps };
@@ -443,6 +444,19 @@ describe("stack update command", () => {
     })).toBe(
       "aws cloudformation update-stack --stack-name ResponderInvestigationAccess --template-body file://responder-aws-access.yaml --capabilities CAPABILITY_NAMED_IAM --parameters ParameterKey=ResponderPrincipalArn,UsePreviousValue=true ParameterKey=ExternalId,UsePreviousValue=true ParameterKey=RegistrationTopicArn,UsePreviousValue=true ParameterKey=LogSubscriptionPrincipalArn,ParameterValue=arn:aws:iam::121638211609:role/ResponderLogSubscriptionBroker",
     );
+  });
+
+  it("keeps the Firewall role with its own template, also when the stack was not found", () => {
+    const keep = "ParameterKey=FirewallPrincipalArn,UsePreviousValue=true";
+    const base = { logSubscriptionPrincipalArn: config.principalArn, region: null, templateUrl: null };
+    const known = awsStackUpdateCommand({ ...base, parameterKeys: ["ResponderPrincipalArn", "ExternalId", "FirewallPrincipalArn"] });
+    const unknown = awsStackUpdateCommand({ ...base, keepFirewall: true });
+    for (const command of [known, unknown]) {
+      expect(command).toContain("file://responder-aws-access-firewall.yaml");
+      expect(command).toContain(keep);
+    }
+    expect(awsStackUpdateCommand({ ...base, firewallPrincipalArn: "arn:aws:iam::121638211609:role/ResponderFirewallBroker" }))
+      .toContain("file://responder-aws-access-firewall.yaml");
   });
 
   it("keeps the one-click setup parameters when the stack was not found, so none is reset", () => {

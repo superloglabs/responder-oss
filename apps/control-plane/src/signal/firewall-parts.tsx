@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { NavLink } from "react-router-dom";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import { FirewallIcon } from "../components/firewall-icon";
@@ -22,9 +23,16 @@ export function FirewallStatus({ tone, children }: { tone: FirewallTone; childre
 
 // Shown while Superlog stopped blocking on its own.
 export function PausedNotice({ firewall }: { firewall: Firewall }) {
-  if (!firewall.pausedUntil) return null;
+  const { pausedUntil } = firewall;
+  const [ended, setEnded] = useState<string | null>(null);
+  useEffect(() => {
+    if (!pausedUntil) return;
+    const timer = setTimeout(() => setEnded(pausedUntil), Math.max(0, Date.parse(pausedUntil) - Date.now()));
+    return () => clearTimeout(timer);
+  }, [pausedUntil]);
+  if (!pausedUntil || pausedUntil === ended) return null;
   return <p className="signalFirewallNotice" role="status">
     <IconAlertTriangle aria-hidden="true" size={14} />
-    Automatic blocking is paused until {timeLabel(new Date(firewall.pausedUntil))}. Too many addresses qualified in an hour, so a recent release may be refusing real users.
+    Automatic blocking is paused until {timeLabel(new Date(pausedUntil))}. Too many addresses qualified in an hour, so a recent release may be refusing real users.
   </p>;
 }
