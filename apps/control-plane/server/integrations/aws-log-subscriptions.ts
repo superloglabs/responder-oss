@@ -41,6 +41,7 @@ import {
   type AwsLogSubscriptionConfig,
   type AwsTemporaryCredentials,
 } from "../../../../packages/core/src/integrations/aws-log-subscriptions.js";
+import { AWS_FIREWALL_PRINCIPAL_PARAMETER } from "../../../../packages/core/src/integrations/aws-firewall.js";
 import { awsRegistrationTopicArn } from "../../../../packages/core/src/integrations/aws-registration.js";
 import { getActiveTenant } from "../tenant.js";
 
@@ -74,11 +75,12 @@ export interface AwsLogSubscriptionDependencies {
   // connection's) with the read-only role, in every commercial region,
   // preferring `preferredRegion`.
   locateStack: (connection: AwsConnectionCredentials, preferredRegion: string | null) => Promise<AwsStackLocation | null>;
-  templateUrl: () => Promise<string | null>;
+  // `firewall` picks the template with the Firewall role.
+  templateUrl: (options: { firewall: boolean }) => Promise<string | null>;
   topicArn: () => string | null;
 }
 
-async function loadConnection(input: { integrationAccountId: string; organizationId: string }) {
+export async function loadConnection(input: { integrationAccountId: string; organizationId: string }) {
   const account = await getOrganizationIntegrationAccount({ ...input, provider: "aws" });
   if (!account) return null;
   let credentials: AwsConnectionCredentials | null = null;
@@ -93,6 +95,14 @@ async function loadConnection(input: { integrationAccountId: string; organizatio
     }
   }
   return { credentials, status: account.status };
+}
+
+export async function locateAwsStack(connection: AwsConnectionCredentials, preferredRegion: string | null): Promise<AwsStackLocation | null> {
+  return findAwsStack({
+    credentials: await assumeAwsInvestigationRole(connection, { sessionName: "superlog-stack-lookup" }),
+    externalId: connection.externalId,
+    regions: [...new Set([...(preferredRegion ? [preferredRegion] : []), ...awsRegions])],
+  });
 }
 
 export const defaultAwsLogSubscriptionDependencies: AwsLogSubscriptionDependencies = {
@@ -114,12 +124,8 @@ export const defaultAwsLogSubscriptionDependencies: AwsLogSubscriptionDependenci
   release: releaseAwsLogSubscriptions,
   removeAll: removeAllAwsLogSubscriptions,
   setRegions: setAwsLogSubscriptionRegions,
-  locateStack: async (connection, preferredRegion) => findAwsStack({
-    credentials: await assumeAwsInvestigationRole(connection, { sessionName: "superlog-stack-lookup" }),
-    externalId: connection.externalId,
-    regions: [...new Set([...(preferredRegion ? [preferredRegion] : []), ...awsRegions])],
-  }),
-  templateUrl: () => createAwsCloudFormationTemplateUrl(),
+  locateStack: locateAwsStack,
+  templateUrl: (options) => createAwsCloudFormationTemplateUrl(process.env, options),
   topicArn: () => awsRegistrationTopicArn(),
 };
 
@@ -403,21 +409,27 @@ function isWorkspaceAdmin(role: string): boolean {
 
 export const AWS_STACK_NAME = "ResponderInvestigationAccess";
 
-// How an admin adds ResponderLogSubscriptionRole to a stack created before
-// it existed: one update that keeps every parameter the stack already has.
+// How an admin adds a role, such as ResponderLogSubscriptionRole, to a stack
+// that does not have it: one update that keeps every parameter the stack already has.
 // Stacks made before one-click setup have no RegistrationTopicArn. When the
 // stack was not found, the command keeps it too: an older stack then rejects
 // the command, where leaving it out would quietly reset it on newer ones.
 export function awsStackUpdateCommand(input: {
-  logSubscriptionPrincipalArn: string;
+  // The brokers whose roles the update adds.
+  firewallPrincipalArn?: string;
+  logSubscriptionPrincipalArn?: string;
   parameterKeys?: string[] | null;
   region: string | null;
   // The found stack's name; customers may have renamed it.
   stackName?: string | null;
   templateUrl: string | null;
 }): string {
+  const added = [
+    ["LogSubscriptionPrincipalArn", input.logSubscriptionPrincipalArn],
+    [AWS_FIREWALL_PRINCIPAL_PARAMETER, input.firewallPrincipalArn],
+  ].filter((parameter): parameter is [string, string] => Boolean(parameter[1]));
   const kept = (input.parameterKeys ?? ["ResponderPrincipalArn", "ExternalId", "RegistrationTopicArn"])
-    .filter((key) => key !== "LogSubscriptionPrincipalArn");
+    .filter((key) => !added.some(([name]) => name === key));
   return [
     "aws cloudformation update-stack",
     ...(input.region ? [`--region ${input.region}`] : []),
@@ -426,7 +438,7 @@ export function awsStackUpdateCommand(input: {
     "--capabilities CAPABILITY_NAMED_IAM",
     "--parameters",
     ...kept.map((key) => `ParameterKey=${key},UsePreviousValue=true`),
-    `ParameterKey=LogSubscriptionPrincipalArn,ParameterValue=${input.logSubscriptionPrincipalArn}`,
+    ...added.map(([key, value]) => `ParameterKey=${key},ParameterValue=${value}`),
   ].join(" ");
 }
 
@@ -511,10 +523,11 @@ export function createAwsLogSubscriptionRoutes(deps: AwsLogSubscriptionDependenc
   // with the template chosen, and the equivalent command. The template link
   // lasts 15 minutes, so the page asks again before it runs out.
   async function stackUpdate(config: AwsLogSubscriptionConfig, input: { integrationAccountId: string; organizationId: string }) {
-    const [templateUrl, stack] = await Promise.all([
-      deps.templateUrl().catch(() => null),
-      stackOf(input.integrationAccountId, input.organizationId),
-    ]);
+    const stack = await stackOf(input.integrationAccountId, input.organizationId);
+    // A stack with the Firewall role is updated with the template that has
+    // it. The other one would remove the role.
+    const firewall = stack?.parameterKeys.includes(AWS_FIREWALL_PRINCIPAL_PARAMETER) ?? false;
+    const templateUrl = await deps.templateUrl({ firewall }).catch(() => null);
     const region = stack?.region ?? topicRegion();
     return {
       command: awsStackUpdateCommand({

@@ -915,6 +915,9 @@ export const organizationCapabilityValues = [
   // Connects Slack with write scopes only: Superlog posts to the workspace's
   // Slack but cannot read its messages, so tag mode is off.
   "slack_post_only",
+  // Shows Firewall: Signal reads the workspace's AWS access logs and blocks
+  // bad addresses with AWS WAF.
+  "firewall",
   // Bills the workspace's telemetry per GB received, after a trial that
   // needs a card. Workspaces created through an MCP client's sign-in get
   // it; ingest is refused until the trial has started.

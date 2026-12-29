@@ -23,15 +23,7 @@ import { SignalComputerIllustration } from "./computer-illustration";
 import { EvidenceItem } from "./evidence";
 import { LockedFindingPlans } from "./plan";
 import { PeriodSelect, Severity } from "./shared";
-
-function useDebounced<T>(value: T, delayMs: number) {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(value), delayMs);
-    return () => clearTimeout(timer);
-  }, [value, delayMs]);
-  return debounced;
-}
+import { useDebounced } from "./use-debounced";
 
 export function SignalFindings() {
   useDocumentTitle("Signal · Findings");

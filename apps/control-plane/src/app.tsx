@@ -171,6 +171,11 @@ const SignalLayout = lazyProduct(() => import("./signal/layout"), "SignalLayout"
 const SignalSetup = lazyProduct(() => import("./signal/setup"), "SignalSetup");
 const SignalFindings = lazyProduct(() => import("./signal/findings"), "SignalFindings");
 const SignalFindingDetail = lazyProduct(() => import("./signal/findings"), "SignalFindingDetail");
+const FirewallLayout = lazyProduct(() => import("./signal/firewall"), "FirewallLayout");
+const FirewallFeed = lazyProduct(() => import("./signal/firewall"), "FirewallFeed");
+const FirewallAddress = lazyProduct(() => import("./signal/firewall-address"), "FirewallAddress");
+const FirewallSettings = lazyProduct(() => import("./signal/firewall-settings"), "FirewallSettings");
+const FirewallSetup = lazyProduct(() => import("./signal/firewall-setup"), "FirewallSetup");
 const SignalUsage = lazyProduct(() => import("./signal/usage"), "SignalUsage");
 const ShieldHome = lazyProduct(() => import("./shield/layout"), "ShieldHome");
 const ShieldLayout = lazyProduct(() => import("./shield/layout"), "ShieldLayout");
@@ -291,6 +296,13 @@ export function App() {
               <Route element={<SignalSetup />} path="setup/:step?/:page?/:mode?" />
               <Route element={<SignalFindings />} path="findings" />
               <Route element={<SignalFindingDetail />} path="findings/:findingId" />
+              <Route element={<FirewallLayout />} path="firewall">
+                <Route element={<FirewallFeed />} index />
+                <Route element={<FirewallSettings />} path="settings" />
+                <Route element={<FirewallSetup />} path="setup/:step?" />
+                <Route element={<FirewallAddress />} path="address/:addressId" />
+                <Route element={<Navigate replace to="/signal/firewall" />} path="*" />
+              </Route>
               <Route element={<SignalUsage />} path="usage" />
               <Route element={<Navigate replace to="/signal/setup" />} path="*" />
             </Route>

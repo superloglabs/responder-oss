@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { releaseExtensionFirewall } from "../extensions.js";
 import { removeAwsLogSubscriptionsBeforeDisconnect, restoreAwsLogSubscriptions } from "./aws-log-subscriptions.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -249,6 +250,7 @@ vi.mock("./aws-log-subscriptions.js", async (importOriginal) => ({
   removeAwsLogSubscriptionsBeforeDisconnect: vi.fn(async () => ({ left: [], ok: true, removed: [] as string[] })),
   restoreAwsLogSubscriptions: vi.fn(async () => undefined),
 }));
+vi.mock("../extensions.js", () => ({ releaseExtensionFirewall: vi.fn(async () => ({ ok: true })) }));
 vi.mock("../investigations/queue.js", () => ({
   queueGcpProjectSetup: vi.fn(),
   queueSlackConnect: vi.fn(),
@@ -2417,6 +2419,30 @@ describe("integration callback routing", () => {
     const response = await app.request(`/api/integrations/aws/accounts/${id}`, { method: "DELETE" });
     expect(response.status).toBe(409);
     expect(restoreAwsLogSubscriptions).toHaveBeenCalledWith({ integrationAccountId: id, organizationId: tenant.organizationId, regions: ["eu-west-1"] });
+  });
+
+  it("offers the AWS template for review, with the Firewall role when asked", async () => {
+    const plain = await app.request("/api/integrations/aws/cloudformation-template");
+    expect(plain.headers.get("content-disposition")).toContain('"responder-aws-access.yaml"');
+    expect(await plain.text()).not.toContain("ResponderFirewallRole");
+    const firewall = await app.request("/api/integrations/aws/cloudformation-template?firewall=true");
+    expect(firewall.headers.get("content-disposition")).toContain('"responder-aws-access-firewall.yaml"');
+    expect(await firewall.text()).toContain("RoleName: ResponderFirewallRole");
+  });
+
+  it("keeps an AWS connection when Firewall's rule cannot be removed", async () => {
+    const id = "30000000-0000-4000-8000-000000000000";
+    vi.mocked(removeAwsLogSubscriptionsBeforeDisconnect).mockResolvedValue({ left: [], ok: true, removed: ["eu-west-1"] });
+    vi.mocked(deleteIntegrationAccount).mockReset().mockResolvedValue({ status: "removable" });
+    vi.mocked(releaseExtensionFirewall).mockResolvedValueOnce({ error: "AWS denied the change", ok: false });
+    const refused = await app.request(`/api/integrations/aws/accounts/${id}`, { method: "DELETE" });
+    expect(refused.status).toBe(409);
+    await expect(refused.json()).resolves.toEqual({ error: "AWS denied the change" });
+    vi.mocked(releaseExtensionFirewall).mockRejectedValueOnce(new Error("unreachable"));
+    expect((await app.request(`/api/integrations/aws/accounts/${id}`, { method: "DELETE" })).status).toBe(409);
+    // Only the checks ran, and the subscriptions were put back both times.
+    expect(vi.mocked(deleteIntegrationAccount).mock.calls.every(([call]) => call.dryRun)).toBe(true);
+    expect(restoreAwsLogSubscriptions).toHaveBeenCalledTimes(2);
   });
 
   it("removes a Signal source's connection for its own provider only", async () => {

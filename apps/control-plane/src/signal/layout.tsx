@@ -33,6 +33,7 @@ function SignalWorkspace() {
     finishOnboarding().then(refresh).catch(() => undefined);
   }, [onboarding, pathname, setup, refresh]);
   const active = pathname.startsWith("/signal/usage") ? "signal-usage"
+    : pathname.startsWith("/signal/firewall") ? "signal-firewall"
     : pathname.startsWith("/signal/findings") ? "signal-findings" : "signal-setup";
   return <AppShell active={active} redesigned>
     <div className="signal" ref={contentRef}>

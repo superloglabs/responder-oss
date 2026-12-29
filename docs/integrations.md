@@ -1239,6 +1239,30 @@ The API finds the workspace from each record's owner and the region from its
 policy name, drops records without an active subscription, and forwards the
 rest to the collector, where error lines become error issues.
 
+### Firewall role
+
+Where the deployment sets `AWS_FIREWALL_PRINCIPAL_ARN` and runs the extension
+that serves Firewall, a workspace can let it read access logs and block
+addresses in AWS WAF. This needs one more role in the customer's account,
+`ResponderFirewallRole`. Its trust requires the Firewall broker and the same
+external ID. It can list load balancers, CloudFront distributions, and web
+ACLs, read S3 objects named like their access logs, manage IP sets named
+`superlog-*`, and update web ACLs. AWS has no permission for a single rule of a
+web ACL; Firewall changes only its own, `superlog-blocked-addresses`.
+
+The role is in a second template, `aws-cloudformation-firewall.yaml`, which is
+otherwise the same as the connection template. Setting up Firewall uses it for
+a new connection, and offers an existing stack an update to it
+(`GET /api/integrations/aws/firewall/<id>/stack-update`). Without a Firewall
+setup, a connection gets the template without the role. Host the second
+template in the same bucket and set its key as
+`AWS_INTEGRATION_FIREWALL_TEMPLATE_KEY`.
+`GET /api/integrations/aws/cloudformation-template?firewall=true` returns it for
+review.
+
+Disconnecting AWS first asks the extension to remove its rule and IP sets. If
+that fails, the connection stays.
+
 AWS context does not receive native EventBridge or SNS webhooks. CloudWatch
 alarms can trigger an Agent when Amazon Q Developer in chat applications
 forwards the alarm to a watched Slack channel; the selected AWS account remains

@@ -68,7 +68,7 @@
 .signalSearch input:focus-visible { outline: none; }
 .signalRepoRow { min-height: 40px; display: flex; align-items: center; gap: 12px; padding: 9px 20px; color: #202020; cursor: pointer; }
 .signalRepoRow + .signalRepoRow { border-top: .5px solid #00000014; }
-.signalRepoRow:hover { background: #f5f5f5; }
+.signalRepoRow:hover:not(:has(input:disabled)) { background: #f5f5f5; }
 .signalRepoCheckbox { display: flex; position: relative; width: 14px; height: 14px; flex-shrink: 0; }
 .signalRepoCheckbox input { appearance: none; margin: 0; padding: 0; width: 14px; height: 14px; border: 1px solid #ddd; border-radius: 3px; background: #fff; cursor: pointer; }
 .signalRepoCheckbox input:checked { background: var(--signal-accent); border-color: var(--signal-accent); }
@@ -612,3 +612,106 @@
 .signalLockedPlan { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: .5px solid #00000014; }
 .signal .signalLockedPlan p { margin: 0; color: #666; }
 .signalLockedPlan strong { margin-right: 8px; color: #202020; font-weight: 600; }
+
+/* Firewall: caught addresses, one address, settings, and its setup. */
+.signalFirewall { display: flex; flex-direction: column; gap: 24px; margin-top: 24px; }
+.signalFirewallHeader { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.signalFirewallViews { display: flex; flex-shrink: 0; height: 28px; border-radius: 4px; overflow: hidden; background: #fff; box-shadow: 0 1px 1.5px #0000001a, 0 0 0 .5px #00000024; }
+.signalFirewallViews a { display: flex; align-items: center; padding: 0 10px; color: #161616; font-weight: 600; text-decoration: none; }
+.signalFirewallViews a + a { border-left: .5px solid #00000024; }
+.signalFirewallViews a:hover { background: #fafafa; }
+.signalFirewallViews a.active { background: #f5f5f5; }
+.signal .signalFirewallViews a:focus-visible { outline-offset: -2px; }
+.signal .signalFirewallNotice { display: flex; align-items: flex-start; gap: 8px; padding: 10px 14px; border: .5px solid #00000014; border-radius: 6px; background: #fafafa; color: #444; }
+.signalFirewallNotice svg { flex-shrink: 0; margin-top: 3px; color: #8a6d00; }
+.signalFirewallTable { position: relative; box-shadow: 0 0 0 .5px #00000014, 0 1px 2px #0000000d, 0 2px 4px #00000005; }
+.signalFirewallTable th { color: #373636; font-weight: 500; }
+.signalFirewallTable td { height: 40px; border-top-color: #e6e8ec; color: #373636; }
+.signalFirewallTable :is(th, td):not(:last-child) { border-right-color: #e6e8ec; }
+.signalFirewallTable td:first-child { padding: 9px 12px; }
+.signalFirewallTable col { width: 14.65%; }
+.signalFirewallTable col:nth-child(2) { width: 38.48%; }
+.signalFirewallTable col:nth-child(3) { width: 29.29%; }
+.signalFirewallTable col:nth-child(4) { width: 17.58%; }
+.signalFirewallTable--undecided col:nth-child(3) { width: 18.55%; }
+.signalFirewallTable--undecided col:nth-child(4) { width: 10.74%; }
+.signalFirewallTable--undecided col:nth-child(5) { width: 17.58%; }
+.signalFirewallTable--undecided :is(th, td):nth-child(4) { border-right: 0; }
+.signalFirewallTable--undecided td:nth-child(4) { color: #666; }
+.signalFirewallTable--undecided td:last-child { padding-block: 6px; text-align: right; }
+.signal .signalFirewallTable--undecided .dsButton { position: relative; z-index: 1; height: 26px; min-height: 26px; }
+.signalFirewallTable--decisions col:nth-child(1) { width: 30.53%; }
+.signalFirewallTable--decisions col:nth-child(2) { width: 45.24%; }
+.signalFirewallTable--decisions col:nth-child(3) { width: 24.23%; }
+.signalFirewallTable--requests col:nth-child(1) { width: 61.23%; }
+.signalFirewallTable--requests col:nth-child(2) { width: 17.77%; }
+.signalFirewallTable--requests col:nth-child(3) { width: 21%; }
+.signalFirewallTable code, .signalTableSurface td a.signalFirewallAddress { font: 400 12px/20px var(--ds-font-mono, "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace); overflow-wrap: anywhere; }
+/* The whole row opens the address. */
+.signalFirewallTable tr:has(.signalFirewallAddress) { position: relative; }
+.signalTableSurface td a.signalFirewallAddress { padding: 0; }
+.signalFirewallAddress::after { content: ""; position: absolute; inset: 0; }
+.signalFirewallCell { display: flex; flex-wrap: wrap; column-gap: 6px; }
+.signalFirewallCell small { color: #666; font-size: 13px; }
+.signalFirewallStatus { display: inline-flex; align-items: baseline; gap: 6px; color: #444; }
+.signalFirewallStatus i { width: 5px; height: 5px; flex-shrink: 0; border-radius: 50%; background: #a0a0a0; transform: translateY(-2.5px); }
+.signalFirewallStatus--danger { color: #b33d43; }
+.signalFirewallStatus--danger i { background: #d9535a; }
+.signalFirewallStatus--warning { color: #8a6d00; }
+.signalFirewallStatus--warning i { background: #e9bc20; }
+.signalFirewall .signalEmpty--waiting { padding-top: 56px; }
+.signalFirewall .signalEmpty--waiting h2 { margin-top: 8px; }
+.signalFirewallDetail { display: flex; flex-direction: column; gap: 30px; }
+.signalFirewallDetail > header { display: flex; flex-direction: column; gap: 4px; }
+.signalFirewallDetail .workspaceBreadcrumb { padding-bottom: 4px; }
+.signalFirewallDetail__title { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+.signalFirewallDetail__title h1 { overflow-wrap: anywhere; }
+.signalFirewallDetail header > p { line-height: 23px; }
+.signalFirewallDetail h2 { color: #444; }
+.signalFirewallDetail__columns { display: grid; grid-template-columns: minmax(0, 619px) 242px; gap: 71px; align-items: start; }
+.signalFirewallDetail__main { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
+.signalFirewallDetail__main > section { display: flex; flex-direction: column; gap: 12px; }
+.signalFirewallDetail__main > section:first-child { gap: 16px; }
+.signalFirewallDetail__main > section > p { line-height: 24px; }
+.signalFirewallDetail__properties dl { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 10px 8px; margin: 16px 0 0; }
+.signalFirewallDetail__properties dt { color: #666; }
+.signalFirewallDetail__properties dd { margin: 0; color: #121212; overflow-wrap: anywhere; }
+.signalFirewallChart { margin: 0; border: 1px solid #e5e5e5; border-radius: 6px; overflow: hidden; background: #fcfcfc; }
+.signalFirewallChart figcaption { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; padding: 0 14px; color: #444; font-size: 12px; line-height: 20px; }
+.signalFirewallChart figcaption strong { color: #121212; font-size: 13px; font-weight: 500; }
+.signalFirewallChart > svg { display: block; width: calc(100% - 28px); height: 132px; margin: 0 14px; overflow: visible; fill: none; }
+.signalFirewallChart path { vector-effect: non-scaling-stroke; }
+.signalFirewallChart__footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; padding: 0 14px; border-top: .5px solid #e9e9e9; background: #f8f8f8; color: #707070; font-size: 12px; line-height: 20px; }
+.signalFirewallChart__footer span { display: inline-flex; align-items: center; gap: 8px; }
+.signalFirewallChart__footer > :is(:first-child, :last-child) { flex-shrink: 0; }
+.signalFirewallChart__footer i { flex-shrink: 0; width: 18px; border-top: 1px dashed #707070; }
+.signalFirewallProblem { display: block; }
+.signalSettingsRow__label .signalFirewallProblem { color: #8a6d00; }
+.signalFirewallConnect { display: flex; flex-direction: column; gap: 4px; }
+.signal .signalFirewallConnect > p { color: #666; font-size: 12px; }
+.signalFirewallConnect a, .signal .signalNote a { color: #3039bd; font-weight: 600; text-decoration: none; }
+.signalSetupActions--end { justify-content: flex-end; gap: 12px; }
+.signalFirewallAccount + .signalFirewallAccount { border-top: .5px solid #00000014; }
+.signalFirewallAccount .signalConnection__label { gap: 2px; color: #000; }
+.signal .signalFirewallAccount > .signalError, .signalFirewallAccount__command { padding: 0 20px 14px 68px; }
+.signalFirewallAccount__command { display: flex; flex-direction: column; gap: 8px; }
+.signal .signalFirewallAccount__command > p { color: #666; font-size: 12px; }
+.signalFirewallModes .signalDestination--selected { background: transparent; }
+.signalRepoRow__detail { margin-left: 8px; color: #666; font-size: 12px; }
+.signalRepoRow__note { margin-left: auto; flex-shrink: 0; color: #666; font-size: 12px; }
+.signalRepoRow__note--warning { color: #8a6d00; }
+@media (max-width: 1100px) {
+  .signalFirewallDetail__columns { grid-template-columns: minmax(0, 1fr) 242px; gap: 40px; }
+}
+@media (max-width: 800px) {
+  .signalFirewallDetail__columns { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .signalFirewallDetail__properties { order: -1; }
+}
+@media (max-width: 600px) {
+  .signalFirewall { margin-top: 8px; }
+  .signalFirewallTable table { min-width: 720px; }
+  .signalFirewallTable:not(.signalFirewallTable--decisions, .signalFirewallTable--requests) col:first-child { width: 140px; }
+  .signalFirewallDetail .signalFirewallTable table { min-width: 480px; }
+  .signalFirewallDetail__title { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .signal .signalFirewallAccount > .signalError, .signalFirewallAccount__command { padding-inline: 12px; }
+}
