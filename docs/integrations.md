@@ -1261,7 +1261,9 @@ template in the same bucket and set its key as
 review.
 
 Disconnecting AWS removes the log subscriptions, then asks the extension to
-remove its rule and IP sets. If either fails, the connection stays.
+remove its rule and IP sets. If either fails, the connection stays. When the
+customer already deleted the role that made them, Superlog cannot remove them
+any more, and the customer has to.
 
 AWS context does not receive native EventBridge or SNS webhooks. CloudWatch
 alarms can trigger an Agent when Amazon Q Developer in chat applications

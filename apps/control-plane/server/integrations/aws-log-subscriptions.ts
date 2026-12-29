@@ -42,7 +42,7 @@ import {
   type AwsLogSubscriptionConfig,
   type AwsTemporaryCredentials,
 } from "../../../../packages/core/src/integrations/aws-log-subscriptions.js";
-import { AWS_FIREWALL_PRINCIPAL_PARAMETER } from "../../../../packages/core/src/integrations/aws-firewall.js";
+import { AWS_FIREWALL_PRINCIPAL_PARAMETER, awsFirewallPrincipalArn } from "../../../../packages/core/src/integrations/aws-firewall.js";
 import { awsRegistrationTopicArn } from "../../../../packages/core/src/integrations/aws-registration.js";
 import { getActiveTenant } from "../tenant.js";
 
@@ -130,7 +130,7 @@ export const defaultAwsLogSubscriptionDependencies: AwsLogSubscriptionDependenci
   locateStack: locateAwsStack,
   templateUrl: (options) => createAwsCloudFormationTemplateUrl(process.env, options),
   topicArn: () => awsRegistrationTopicArn(),
-  usesFirewall: (organizationId) => organizationHasCapability(organizationId, "firewall"),
+  usesFirewall: async (organizationId) => awsFirewallPrincipalArn() !== null && organizationHasCapability(organizationId, "firewall"),
 };
 
 const retryFailedAfterMs = 10 * 60_000;

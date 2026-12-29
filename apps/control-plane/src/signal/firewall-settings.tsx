@@ -69,7 +69,7 @@ function SettingsGroups({ firewall, save }: { firewall: Firewall; save: (patch: 
       <div className="signalSettingsCard signalSettingsCard--rows">
         <SettingsRow label="When an address is caught" description={firewall.slack
           ? "Monitor posts to Slack with a Block button. Block blocks first and posts an Unblock button."
-          : "Monitor waits for you to block it in the feed. Block blocks first, and you can unblock it there."}>
+          : "Monitor waits for you to block it in the feed. Block blocks first, and you can unblock it on its page."}>
           <span className="signalSeverityChoice">
             <SegmentedControl<FirewallMode> aria-label="When an address is caught" value={firewall.mode} onChange={(mode) => save({ mode })}
               options={[{ label: "Monitor", value: "monitor", disabled: readOnly }, { label: "Block", value: "block", disabled: readOnly }]} />
