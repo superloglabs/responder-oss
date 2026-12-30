@@ -283,8 +283,9 @@ types. `drizzle/` contains the ordered schema history.
   steps (plan what to watch, instrument every service, build dashboards and
   alerts from the planned names before data arrives, connect platforms,
   verify, deploy, and tell the person what they have now), then every stack.
-  It uses no REST API calls and never tells the agent to ask the person what
-  to set up. It is generated from the guide the MCP tools return
+  It uses the MCP instead of the workspace-management REST API flow and never
+  tells the agent to ask the person what to set up. It is generated from the
+  guide the MCP tools return
   (`pnpm setup-md:generate` writes `apps/control-plane/public/setup.md`),
   and a test fails when the committed file differs.
   Responses are parsed with their documented schemas, so undocumented fields

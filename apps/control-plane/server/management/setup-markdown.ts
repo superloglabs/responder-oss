@@ -54,18 +54,19 @@ If your environment already has \`SUPERLOG_INGEST_KEY\` (as Freebuff gives you),
 - Write those variables into the app's untracked env file (such as \`.env.local\`, in \`.gitignore\`) and the variable names, without values, into the example env file. Never commit a key or repeat it in chat.
 - This key is an ingest key only: it sends logs, traces, and metrics to Superlog and has no management API access. Do not try to call a Superlog REST API with it.
 
-If you do not have an ingest key yet, connect the Superlog MCP below first, then call \`create_ingest_key\` for local development and write the returned \`OTEL_EXPORTER_OTLP_*\` variables into the app's untracked env file.
+If you do not have an ingest key yet, connect the Superlog MCP below first, then call \`create_ingest_key\` with \`name: "local development"\` and write the returned \`OTEL_EXPORTER_OTLP_*\` variables into the app's untracked env file.
 
 ### Connect the Superlog MCP (required for full setup)
 
-An ingest key only ships telemetry into Superlog. Without the Superlog MCP, you cannot verify what arrived, create per-environment or source-map keys, build dashboards and alerts, connect cloud platforms, or read real production logs, traces, metrics, and error issues when fixing bugs later. Always insist on connecting the Superlog MCP so the workspace is usable from coding agents:
+An ingest key only ships telemetry into Superlog. Without the Superlog MCP, you cannot verify what arrived, create per-environment or source-map keys, build dashboards and alerts, connect cloud platforms, or read real production logs, traces, metrics, and error issues when fixing bugs later. Always insist on connecting the Superlog MCP so the workspace is usable from coding agents.
 
-- **MCP server URL:** \`${euOrigin}/api/mcp\` (EU — default, and always for Freebuff) or \`${usOrigin}/api/mcp\` (US).
+Pick the MCP server URL for the workspace's region: \`${euOrigin}/api/mcp\` (EU — default, and always for Freebuff) or \`${usOrigin}/api/mcp\` (US). The examples below use the EU URL; replace \`${euOrigin}/api/mcp\` with \`${usOrigin}/api/mcp\` for the US region.
+
 - **Claude Code:** \`claude mcp add --transport http superlog ${euOrigin}/api/mcp\` — then run \`/mcp\`, choose \`superlog\`, and sign in in the browser.
 - **Codex:** \`codex mcp add superlog --url ${euOrigin}/api/mcp\` — Codex opens the browser to sign in.
 - **Cursor:** add \`{"mcpServers":{"superlog":{"url":"${euOrigin}/api/mcp"}}}\` to \`~/.cursor/mcp.json\` or \`.cursor/mcp.json\`, then choose Connect next to \`superlog\` in Settings → MCP.
 - **VS Code:** add \`{"servers":{"superlog":{"type":"http","url":"${euOrigin}/api/mcp"}}}\` to \`.vscode/mcp.json\`, then start the server and sign in.
-- **Other MCP clients:** add \`${euOrigin}/api/mcp\` as a remote Streamable HTTP MCP server with OAuth sign-in.
+- **Other MCP clients:** add the region's \`/api/mcp\` URL above as a remote Streamable HTTP MCP server with OAuth sign-in.
 
 Signing in through the MCP opens Superlog in the browser (where a new user signs up, names a workspace, and starts the free trial; a Freebuff user signs in with the email they used in Freebuff and picks their workspace). Pass \`goal\` and \`context\` on every MCP tool call.
 

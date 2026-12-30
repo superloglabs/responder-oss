@@ -20,18 +20,19 @@ If your environment already has `SUPERLOG_INGEST_KEY` (as Freebuff gives you), o
 - Write those variables into the app's untracked env file (such as `.env.local`, in `.gitignore`) and the variable names, without values, into the example env file. Never commit a key or repeat it in chat.
 - This key is an ingest key only: it sends logs, traces, and metrics to Superlog and has no management API access. Do not try to call a Superlog REST API with it.
 
-If you do not have an ingest key yet, connect the Superlog MCP below first, then call `create_ingest_key` for local development and write the returned `OTEL_EXPORTER_OTLP_*` variables into the app's untracked env file.
+If you do not have an ingest key yet, connect the Superlog MCP below first, then call `create_ingest_key` with `name: "local development"` and write the returned `OTEL_EXPORTER_OTLP_*` variables into the app's untracked env file.
 
 ### Connect the Superlog MCP (required for full setup)
 
-An ingest key only ships telemetry into Superlog. Without the Superlog MCP, you cannot verify what arrived, create per-environment or source-map keys, build dashboards and alerts, connect cloud platforms, or read real production logs, traces, metrics, and error issues when fixing bugs later. Always insist on connecting the Superlog MCP so the workspace is usable from coding agents:
+An ingest key only ships telemetry into Superlog. Without the Superlog MCP, you cannot verify what arrived, create per-environment or source-map keys, build dashboards and alerts, connect cloud platforms, or read real production logs, traces, metrics, and error issues when fixing bugs later. Always insist on connecting the Superlog MCP so the workspace is usable from coding agents.
 
-- **MCP server URL:** `https://superlog.sh/api/mcp` (EU — default, and always for Freebuff) or `https://us.superlog.sh/api/mcp` (US).
+Pick the MCP server URL for the workspace's region: `https://superlog.sh/api/mcp` (EU — default, and always for Freebuff) or `https://us.superlog.sh/api/mcp` (US). The examples below use the EU URL; replace `https://superlog.sh/api/mcp` with `https://us.superlog.sh/api/mcp` for the US region.
+
 - **Claude Code:** `claude mcp add --transport http superlog https://superlog.sh/api/mcp` — then run `/mcp`, choose `superlog`, and sign in in the browser.
 - **Codex:** `codex mcp add superlog --url https://superlog.sh/api/mcp` — Codex opens the browser to sign in.
 - **Cursor:** add `{"mcpServers":{"superlog":{"url":"https://superlog.sh/api/mcp"}}}` to `~/.cursor/mcp.json` or `.cursor/mcp.json`, then choose Connect next to `superlog` in Settings → MCP.
 - **VS Code:** add `{"servers":{"superlog":{"type":"http","url":"https://superlog.sh/api/mcp"}}}` to `.vscode/mcp.json`, then start the server and sign in.
-- **Other MCP clients:** add `https://superlog.sh/api/mcp` as a remote Streamable HTTP MCP server with OAuth sign-in.
+- **Other MCP clients:** add the region's `/api/mcp` URL above as a remote Streamable HTTP MCP server with OAuth sign-in.
 
 Signing in through the MCP opens Superlog in the browser (where a new user signs up, names a workspace, and starts the free trial; a Freebuff user signs in with the email they used in Freebuff and picks their workspace). Pass `goal` and `context` on every MCP tool call.
 
@@ -90,7 +91,7 @@ Email: get_email_notifications says whether every workspace member gets an email
 
 ## 5. Connect the platforms
 
-For each platform the project deploys to that Superlog reads (Vercel, Railway, Render, AWS, Google Cloud, PostHog), add a source: list_telemetry_sources, connect the platform first if it isn't (start_integration_connection with <provider> returns a link; open it for the person), read list_telemetry_source_choices (Railway, Render, PostHog) and add every environment, service, or project of this project, then add_telemetry_source. Vercel drains need a Pro or Enterprise team. For AWS this returns a CloudFormation stack and the command to deploy it with the person's AWS credentials, once per region. A region holds one account-level CloudWatch Logs subscription policy: first run `aws logs describe-account-policies --policy-type SUBSCRIPTION_FILTER_POLICY --region <region>`, and if another stack's policy is there, leave it alone and add `EnableLogs=false` to the deploy command's parameter overrides, so the stack streams metrics only.
+For each platform the project deploys to that Superlog reads (Vercel, Railway, Render, Google Cloud, PostHog), call list_telemetry_sources, connect the platform first if it isn't (start_integration_connection with <provider> returns a link; open it for the person), read list_telemetry_source_choices (Railway, Render, PostHog) and add every environment, service, or project of this project, then add_telemetry_source. Vercel drains need a Pro or Enterprise team. For AWS, skip start_integration_connection and call add_telemetry_source directly with provider "aws" and the region (once per region): it returns a CloudFormation stack and the command to deploy it with the person's AWS credentials. A region holds one account-level CloudWatch Logs subscription policy: first run `aws logs describe-account-policies --policy-type SUBSCRIPTION_FILTER_POLICY --region <region>`, and if another stack's policy is there, leave it alone and add `EnableLogs=false` to the deploy command's parameter overrides, so the stack streams metrics only.
 
 ## 6. Verify and deploy
 

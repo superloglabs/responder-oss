@@ -1569,9 +1569,10 @@ Agents starting from `/setup.md` hook up OpenTelemetry using an ingest key
 (such as `SUPERLOG_INGEST_KEY` from Freebuff instant setup, or one created
 after connecting) and are directed to connect the Superlog MCP (`/api/mcp`)
 for dashboards, alerts, cloud sources, verification, and querying telemetry,
-with no REST API calls (see `architecture.md`). The web agent sign-up
-(`/telemetry/start` without a session) ends with a prompt that holds an
-ingest key and the MCP connection command.
+instead of using the workspace-management REST API flow (see
+`architecture.md`). The web agent sign-up (`/telemetry/start` without a
+session) ends with a prompt that holds an ingest key and the MCP connection
+command.
 
 ## Error issues
 

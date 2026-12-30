@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
+import { telemetryBillingStatus } from "../../../packages/core/src/billing/telemetry-billing.js";
 import {
   claimFreebuffAssertionId,
   claimFreebuffInstantSetup,
@@ -65,6 +66,7 @@ type Account = { email: string; emailVerified: boolean; banned: boolean; id: str
 
 export type FreebuffInstantSetupDependencies = {
   audience: () => string;
+  billingStatus: typeof telemetryBillingStatus;
   claimAssertionId: typeof claimFreebuffAssertionId;
   claimSetup: typeof claimFreebuffInstantSetup;
   createAccount: (input: { email: string; name: string }) => Promise<Account>;
@@ -114,6 +116,7 @@ let environmentTestKey: { value: FreebuffTestKey | null } | null = null;
 
 const defaultDependencies: FreebuffInstantSetupDependencies = {
   audience: () => freebuffInstantSetupUrl(),
+  billingStatus: telemetryBillingStatus,
   claimAssertionId: claimFreebuffAssertionId,
   claimSetup: claimFreebuffInstantSetup,
   async createAccount({ email, name }) {
@@ -346,6 +349,20 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
     }
 
     const { accountCreated, organizationId, user, workspaceCreated } = outcome;
+    if (!workspaceCreated) {
+      let billing: Awaited<ReturnType<typeof telemetryBillingStatus>>;
+      try {
+        billing = await dependencies.billingStatus(organizationId, dependencies.now());
+      } catch (error) {
+        logError("freebuff_instant_setup_billing_failed", error, { organizationId, test });
+        return context.json({ error: "billing_unavailable" }, 503);
+      }
+      if (billing.required && !billing.active) {
+        log("freebuff_instant_setup_refused", { organizationId, reason: "telemetry_trial_required", test });
+        return context.json({ error: "telemetry_trial_required" }, 403);
+      }
+    }
+
     let ingestKey: string;
     try {
       ({ token: ingestKey } = await dependencies.createIngestKey({

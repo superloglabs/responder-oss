@@ -105,7 +105,7 @@ Email: get_email_notifications says whether every workspace member gets an email
 
 ## 5. Connect the platforms
 
-For each platform the project deploys to that Superlog reads (Vercel, Railway, Render, AWS, Google Cloud, PostHog), add a source: list_telemetry_sources, connect the platform first if it isn't (start_integration_connection with <provider> returns a link; open it for the person), read list_telemetry_source_choices (Railway, Render, PostHog) and add every environment, service, or project of this project, then add_telemetry_source. Vercel drains need a Pro or Enterprise team. For AWS this returns a CloudFormation stack and the command to deploy it with the person's AWS credentials, once per region. A region holds one account-level CloudWatch Logs subscription policy: first run \`aws logs describe-account-policies --policy-type SUBSCRIPTION_FILTER_POLICY --region <region>\`, and if another stack's policy is there, leave it alone and add \`EnableLogs=false\` to the deploy command's parameter overrides, so the stack streams metrics only.
+For each platform the project deploys to that Superlog reads (Vercel, Railway, Render, Google Cloud, PostHog), call list_telemetry_sources, connect the platform first if it isn't (start_integration_connection with <provider> returns a link; open it for the person), read list_telemetry_source_choices (Railway, Render, PostHog) and add every environment, service, or project of this project, then add_telemetry_source. Vercel drains need a Pro or Enterprise team. For AWS, skip start_integration_connection and call add_telemetry_source directly with provider "aws" and the region (once per region): it returns a CloudFormation stack and the command to deploy it with the person's AWS credentials. A region holds one account-level CloudWatch Logs subscription policy: first run \`aws logs describe-account-policies --policy-type SUBSCRIPTION_FILTER_POLICY --region <region>\`, and if another stack's policy is there, leave it alone and add \`EnableLogs=false\` to the deploy command's parameter overrides, so the stack streams metrics only.
 
 ## 6. Verify and deploy
 
@@ -136,7 +136,7 @@ You are setting it up end to end: instrumentation, dashboards, alerts, and deplo
 
 ## 1. Create ingest keys
 
-Call create_ingest_key for local development now, and one per deploy environment before you deploy. The endpoint is ${endpoint}. Server SDKs read it from these standard variables and add /v1/traces, /v1/logs, and /v1/metrics themselves:
+Call create_ingest_key (with a \`name\` such as \`"local development"\`) now, and one per deploy environment before you deploy. The endpoint is ${endpoint}. Server SDKs read it from these standard variables and add /v1/traces, /v1/logs, and /v1/metrics themselves:
 
     OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint}
     OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf

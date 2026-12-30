@@ -55,6 +55,7 @@ const existingUser = {
 function dependencies(overrides: Partial<FreebuffInstantSetupDependencies> = {}): FreebuffInstantSetupDependencies {
   return {
     audience: () => audience,
+    billingStatus: vi.fn(async () => ({ active: true, cardlessEndsAt: null, required: true, trialEndsAt: null })),
     claimAssertionId: vi.fn(async () => true),
     claimSetup: vi.fn(async (input) => ({ organizationId: input.organizationId, userId: input.userId })),
     createAccount: vi.fn(async ({ email, name }) => ({ ...existingUser, createdAt: new Date(now), email, id: "user-new", name })),
@@ -152,7 +153,39 @@ describe("Freebuff instant setup", () => {
     expect(response.status).toBe(200);
     expect(deps.createOrganization).not.toHaveBeenCalled();
     expect(deps.sendWelcome).not.toHaveBeenCalled();
+    expect(deps.billingStatus).toHaveBeenCalledWith("org-earlier", now);
     expect(deps.createIngestKey).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org-earlier" }));
+  });
+
+  it("refuses an existing Freebuff workspace whose trial ended without a card", async () => {
+    const deps = dependencies({
+      billingStatus: vi.fn(async () => ({
+        active: false,
+        cardlessEndsAt: "2026-12-01T12:00:00.000Z",
+        required: true,
+        trialEndsAt: null,
+      })),
+      findAccount: vi.fn(async () => existingUser),
+      findSetup: vi.fn(async () => ({ organizationId: "org-earlier", userId: "user-1" })),
+    });
+    const response = await post(deps, { assertion: assertion() });
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "telemetry_trial_required" });
+    expect(deps.createIngestKey).not.toHaveBeenCalled();
+  });
+
+  it("answers 503 when billing cannot be checked for an existing Freebuff workspace", async () => {
+    const deps = dependencies({
+      billingStatus: vi.fn(async () => { throw new Error("Autumn down"); }),
+      findAccount: vi.fn(async () => existingUser),
+      findSetup: vi.fn(async () => ({ organizationId: "org-earlier", userId: "user-1" })),
+    });
+    const response = await post(deps, { assertion: assertion() });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "billing_unavailable" });
+    expect(deps.createIngestKey).not.toHaveBeenCalled();
   });
 
   it("refuses an account whose email Superlog has not verified", async () => {
