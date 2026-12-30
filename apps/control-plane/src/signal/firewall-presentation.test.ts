@@ -9,11 +9,13 @@ import {
   firewallChannelName,
   firewallChartPaths,
   groupAddressesByDay,
+  initialTargets,
   listNames,
   modeDescriptions,
   neverBlockError,
   statusLabel,
   targetItems,
+  targetNoun,
   timeLeftLabel,
 } from "./firewall-presentation";
 
@@ -106,7 +108,7 @@ describe("Firewall setup", () => {
 
   it("lets only ready load balancers be chosen, and any be taken out", () => {
     const target = (arn: string, patch: Partial<FirewallTarget> = {}): FirewallTarget => ({
-      integrationAccountId: "one", accountName: "acme-production", arn, kind: "load_balancer", name: arn, location: "eu-west-3", state: "ready", selected: false, ...patch,
+      integrationAccountId: "one", provider: "aws", accountName: "acme-production", arn, kind: "load_balancer", name: arn, location: "eu-west-3", state: "ready", selected: false, ...patch,
     });
     const targets = [target("api"), target("web", { state: "needs_waf" }), target("old", { state: "needs_logs" })];
     expect(targetItems(targets, ["old"])).toEqual([
@@ -118,6 +120,28 @@ describe("Firewall setup", () => {
       .toEqual(["eu-west-3", "us-east-1"]);
     expect(targetItems([target("a"), target("b", { integrationAccountId: "two", accountName: "acme-staging" })], []).map((item) => item.detail))
       .toEqual(["acme-production", "acme-staging"]);
+  });
+
+  it("lets a Vercel project without requests be chosen, but does not choose it", () => {
+    const project = (arn: string, patch: Partial<FirewallTarget> = {}): FirewallTarget => ({
+      integrationAccountId: "team", provider: "vercel", accountName: "Acme", arn, kind: "vercel_project", name: arn, location: "Vercel", state: "ready", selected: false, ...patch,
+    });
+    const targets = [project("web"), project("docs", { state: "no_requests" })];
+    expect(targetItems(targets, [])).toEqual([
+      { id: "web", label: "web", note: { text: "Ready", tone: "muted" }, disabled: false },
+      { id: "docs", label: "docs", note: { text: "No requests in 24 hours", tone: "muted" }, disabled: false },
+    ]);
+    expect(initialTargets(targets)).toEqual(["web"]);
+    // Nobody can tell which 40 of a team's projects matter.
+    const many = Array.from({ length: 41 }, (_, index) => project(`p${index}`));
+    expect(initialTargets([...many, project("other", { integrationAccountId: "second" })])).toEqual(["other"]);
+    expect(initialTargets(many.slice(1))).toHaveLength(40);
+  });
+
+  it("names what can be protected", () => {
+    expect(targetNoun(["aws"])).toBe("load balancers and sites");
+    expect(targetNoun(["vercel"])).toBe("projects");
+    expect(targetNoun(["aws", "vercel"])).toBe("load balancers, sites, and projects");
   });
 
   it("lists names in a sentence", () => {

@@ -123,6 +123,8 @@ describe("Vercel log drain ingest", () => {
     expect((init!.headers as Headers).get("x-superlog-project-id")).toBe(organizationId);
     const body = JSON.parse(init!.body as string);
     expect(body.resourceLogs[0].scopeLogs[0].logRecords).toHaveLength(2);
+    // Whose key it was, so a forged record is not taken for a drain's.
+    expect(body.resourceLogs[0].resource.attributes).toContainEqual({ key: "vercel.drain_key_id", value: { stringValue: "key-1" } });
     expect(dependencies.recordUse).toHaveBeenCalledWith("key-1");
   });
 

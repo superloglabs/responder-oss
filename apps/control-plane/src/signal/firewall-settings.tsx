@@ -50,14 +50,14 @@ function SettingsGroups({ firewall, save }: { firewall: Firewall; save: (patch: 
   const readOnly = !firewall.canManage;
   const problems = firewall.targets.filter((target) => target.problem);
   return <div className="signalSettingsPage">
-    <SettingsGroup title="AWS">
+    <SettingsGroup title="Protection">
       <div className="signalSettingsCard signalSettingsCard--rows">
         <SettingsRow label="Watch for bad addresses"
           description={firewall.accountNames.length ? `Superlog reads the access logs of ${listNames(firewall.accountNames)}.` : "Superlog reads your access logs."}>
           <OnOff label="Watch for bad addresses" checked={firewall.enabled} disabled={readOnly} onChange={(enabled) => save({ enabled })} />
         </SettingsRow>
         <SettingsRow label="What to protect" description={<>
-          {firewall.targets.length ? listNames(firewall.targets.map((target) => target.name)) : "Nothing yet. Choose a load balancer or site."}
+          {firewall.targets.length ? listNames(firewall.targets.map((target) => target.name)) : "Nothing yet. Choose a load balancer, site, or project."}
           {problems.map((target) => <span className="signalFirewallProblem" key={target.arn}>{target.name}: {target.problem}</span>)}
         </>}>
           {!readOnly && <Button aria-label="Change what to protect" onClick={() => navigate("/signal/firewall/setup/protect")}>Change</Button>}

@@ -1456,6 +1456,18 @@ async function removeIntegrationAccount(input: {
   if (input.provider === "vercel") {
     const check = blocked(await deleteIntegrationAccount({ ...target, dryRun: true }));
     if (check) return check;
+    // Firewall's rules live in the customer's projects, so they are removed
+    // before anything else, while nothing has changed yet. Neither they nor
+    // the drains can be put back here. If deleting the drains fails, the
+    // connection stays without Firewall, and its settings page adds it again.
+    let released: Awaited<ReturnType<typeof releaseExtensionFirewall>>;
+    try {
+      released = await releaseExtensionFirewall({ integrationAccountId: accountId.data, organizationId: tenant.organizationId });
+    } catch (error) {
+      logCallbackError("Vercel", error, { accountId: accountId.data, organizationId: tenant.organizationId, stage: "firewall_cleanup" });
+      released = { error: "Superlog could not remove Firewall's rule from this team's projects. Try again.", ok: false };
+    }
+    if (!released.ok) return Response.json({ error: released.error }, { status: 409 });
     let cleanup: Awaited<ReturnType<typeof removeVercelSourcesBeforeDisconnect>>;
     try {
       cleanup = await removeVercelSourcesBeforeDisconnect({

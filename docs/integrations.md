@@ -1144,6 +1144,27 @@ manage page offers **Create drains**, which shows Vercel's reason. The
 callback logs `vercel_drains_after_connect` with the outcome. Signal
 investigations read the installation through the same two tools.
 
+### Firewall for Vercel
+
+Where the deployment runs the extension that serves Firewall, a workspace can
+block addresses in its Vercel projects' firewalls. Firewall reads requests from
+the installation's log drain, so the team needs a Pro or Enterprise plan. The
+integration has no firewall permission; a person pastes a Vercel access token
+for the team instead, which the extension stores encrypted. Vercel has no token
+for the firewall alone, and the setup page says so.
+
+Superlog marks every record of a Vercel log drain with the ID of the ingest key
+it arrived with, as the resource attribute `vercel.drain_key_id`. Firewall reads
+only records with its own drain's key ID, so someone who only has another key
+of the workspace, such as a public browser key, cannot get an address blocked
+with made-up logs. Do not show key IDs to people outside the workspace.
+
+Disconnecting Vercel asks the extension to remove its rule,
+`superlog-blocked-addresses`, from each project, then deletes the drains. If
+either fails, the connection stays. When the access token no longer works,
+Superlog cannot remove the rule and the connection is still removed. The
+customer then deletes the rule in each project's firewall settings.
+
 ## AWS
 
 AWS is optional read-only context for investigations and automations. A

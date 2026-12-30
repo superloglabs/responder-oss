@@ -111,7 +111,7 @@ export function FirewallAddress() {
         <dl>
           <dt>Status</dt><dd><FirewallStatus tone={decisionLabel(address, now).tone}>{statusLabel(address)}</FirewallStatus></dd>
           <dt>Reason</dt><dd>{firewallShortReasonLabels[address.reason]}</dd>
-          <dt>Account</dt><dd>{address.accountName}</dd>
+          <dt>{address.provider === "vercel" ? "Team" : "Account"}</dt><dd>{address.accountName}</dd>
           <dt>Site</dt><dd>{address.site}</dd>
           <dt>Caught</dt><dd>{dateTimeLabel(new Date(address.caughtAt), now)}</dd>
           {blocked && address.blockedUntil && <><dt>Ends</dt><dd>{dateTimeLabel(new Date(address.blockedUntil), now)}</dd></>}

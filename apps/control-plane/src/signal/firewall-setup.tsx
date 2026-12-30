@@ -1,7 +1,8 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import { IconCheck } from "@tabler/icons-react";
+import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { IconAlertCircle, IconCheck, IconEye, IconEyeOff } from "@tabler/icons-react";
 import { Button, CodeBlock } from "../design-system";
+import { connectVercelSource } from "../telemetry-sources-api";
 import { useDocumentTitle } from "../use-document-title";
 import { AccessList, Actions, AwsStackSteps, External, Intro } from "./connect";
 import { useFirewall } from "./firewall-context";
@@ -9,13 +10,17 @@ import {
   fetchFirewallAccounts,
   fetchFirewallStackUpdate,
   fetchFirewallTargets,
+  maxFirewallProjects,
   saveFirewallTargets,
+  saveFirewallToken,
   turnOnFirewall,
   type FirewallAccount,
   type FirewallMode,
+  type FirewallProvider,
   type FirewallTarget,
 } from "./firewall-model";
-import { defaultFirewallChannel, firewallChannelName, modeDescriptions, targetItems } from "./firewall-presentation";
+import { defaultFirewallChannel, firewallChannelName, initialTargets, listNames, modeDescriptions, targetItems, targetNoun } from "./firewall-presentation";
+import { connectionStartUrl } from "./model";
 import { useSetupData } from "./setup-data";
 import { Checklist } from "./setup-shared";
 import { SignalLogo } from "./shared";
@@ -26,7 +31,9 @@ type Step = (typeof steps)[number];
 
 const root = "/signal/firewall";
 const stepPath = (step: Step) => `${root}/setup/${step}`;
-const purpose = "Superlog reads your access logs, catches bad addresses, and blocks them with AWS WAF.";
+const blockers: Record<FirewallProvider, string> = { aws: "AWS WAF", vercel: "Vercel Firewall" };
+const purpose = (providers: readonly FirewallProvider[]) =>
+  `Superlog reads your access logs, catches bad addresses, and blocks them with ${providers.map((provider) => blockers[provider]).join(" or ") || "your firewall"}.`;
 
 const message = (failure: unknown, fallback: string) => failure instanceof Error ? failure.message : fallback;
 
@@ -46,7 +53,7 @@ export function FirewallSetup() {
   return <section className={`signalSetup${step === "protect" ? " signalSetup--repositories" : ""}`}>
     {firewall.setupComplete
       ? <nav className="workspaceBreadcrumb" aria-label="Breadcrumb"><Link to={root}>Firewall</Link><span aria-hidden="true">›</span><Link to={`${root}/settings`}>Settings</Link><span aria-hidden="true">›</span><span>What to protect</span></nav>
-      : <header className="signalWelcome"><h1>Set up Firewall</h1><p>{blocker ? purpose : `Step ${steps.indexOf(step) + 1} out of 3`}</p></header>}
+      : <header className="signalWelcome"><h1>Set up Firewall</h1><p>{blocker ? purpose(firewall.providers) : `Step ${steps.indexOf(step) + 1} out of 3`}</p></header>}
     {blocker ? <p>{blocker}</p>
       : step === "permission" ? <PermissionStep />
       : step === "protect" ? <ProtectStep />
@@ -64,12 +71,14 @@ function LoadFailed({ error, onRetry }: { error: string; onRetry: () => void }) 
 
 // --- Step 1: permission -----------------------------------------------------
 
-// The connected AWS accounts, checked every 5 seconds until Superlog has the
-// permission in all of them. Without an account they are checked again only
-// once a stack `connected`.
-function useFirewallAccounts(connected: boolean) {
+// The connected accounts, checked every 5 seconds while one waits for AWS or
+// for a launched stack. A Vercel team only changes on this page, which then
+// checks again with `reload`.
+function useFirewallAccounts(stackConnected: boolean) {
   const [accounts, setAccounts] = useState<FirewallAccount[] | null>(null);
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const reload = useCallback(() => setAttempt((value) => value + 1), []);
   useEffect(() => {
     let cancelled = false;
     let timer: number | undefined;
@@ -80,38 +89,43 @@ function useFirewallAccounts(connected: boolean) {
         if (cancelled) return;
         setAccounts(next);
         setError("");
-        settled = next.length > 0 ? next.every((account) => account.status === "ready") : !connected;
+        settled = !next.some((account) => account.status === "needs_update" || account.status === "error")
+          && (!stackConnected || next.some((account) => account.provider === "aws"));
       } catch (failure) {
         if (cancelled) return;
-        setError(message(failure, "Could not check your AWS accounts."));
+        setError(message(failure, "Could not check your accounts."));
       }
       if (!settled) timer = window.setTimeout(() => void load(), 5_000);
     };
     void load();
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [connected]);
-  return { accounts, error };
+  }, [stackConnected, attempt]);
+  return { accounts, error, reload };
 }
 
 function PermissionStep() {
-  const { organizationId } = useFirewall();
+  const { firewall, organizationId } = useFirewall();
+  const [searchParams] = useSearchParams();
   const setup = useSetupData(organizationId);
-  const connectUrl = setup.data?.integrations.find((integration) => integration.id === "aws")?.connectUrl ?? null;
+  const connectUrl = (provider: FirewallProvider) =>
+    setup.data?.integrations.find((integration) => integration.id === provider)?.connectUrl ?? null;
+  const awsUrl = connectUrl("aws");
   const stack = useAwsStackSetup({
-    connectUrl,
+    connectUrl: awsUrl,
     storageKey: `signal-firewall-aws-setup:${organizationId}`,
     request: { returnTo: stepPath("permission"), firewall: true },
   });
-  const { accounts, error } = useFirewallAccounts(stack.state.status === "connected");
-  const connected = Boolean(accounts?.length);
+  const { accounts, error, reload } = useFirewallAccounts(stack.state.status === "connected");
+  const [connectingAws, setConnectingAws] = useState(false);
+  const awsConnected = accounts?.some((account) => account.provider === "aws") ?? false;
   const { finish } = stack;
-  useEffect(() => { if (connected) finish(); }, [connected, finish]);
+  useEffect(() => { if (awsConnected) finish(); }, [awsConnected, finish]);
 
   const failure = error && <p className="signalError" role="alert">{error} Retrying…</p>;
-  if (accounts?.length) return <Accounts accounts={accounts} failure={failure} />;
   if (setup.error) return <LoadFailed error={setup.error} onRetry={() => setup.reload()} />;
   if (!accounts || !setup.data) return failure || <p className="signalLoading" role="status">Loading…</p>;
-  if (stack.setupId) {
+  const missing = firewall.providers.filter((provider) => !accounts.some((account) => account.provider === provider));
+  if (missing.includes("aws") && stack.setupId) {
     return <>
       <Intro provider="aws" title="Connect AWS">Finish creating the stack in AWS. This page updates on its own.</Intro>
       {stack.pollFailed ? <p className="signalError" role="alert">Could not check the stack. Retrying…</p> : failure}
@@ -120,9 +134,29 @@ function PermissionStep() {
       <Actions onBack={stack.startOver}><Button variant="primary" disabled>Continue</Button></Actions>
     </>;
   }
+  const onlyAws = accounts.length === 0 && missing.length === 1 && missing[0] === "aws";
+  if (missing.includes("aws") && (connectingAws || onlyAws)) {
+    return <ConnectAws connectUrl={awsUrl} stack={stack} onBack={onlyAws ? null : () => setConnectingAws(false)} />;
+  }
+  const refused = searchParams.get("status") === "error" && searchParams.get("integration") === "vercel" && missing.includes("vercel");
+  return <Accounts accounts={accounts} onChanged={reload} failure={<>
+    {failure}
+    {refused && <p className="signalError" role="alert">Could not connect Vercel. Try again{searchParams.get("reason") ? ` (${searchParams.get("reason")})` : ""}.</p>}
+  </>}>
+    {missing.map((provider) => <ConnectRow key={provider} provider={provider} connectUrl={connectUrl(provider)}
+      onConnectAws={() => setConnectingAws(true)} />)}
+  </Accounts>;
+}
+
+function ConnectAws({ connectUrl, stack, onBack }: {
+  connectUrl: string | null;
+  stack: Pick<ReturnType<typeof useAwsStackSetup>, "error" | "launch" | "launching">;
+  // Null where nothing else can be connected.
+  onBack: (() => void) | null;
+}) {
   return <>
     <div className="signalFirewallConnect">
-      <Intro provider="aws" title="Connect AWS">{purpose}</Intro>
+      <Intro provider="aws" title="Connect AWS">{purpose(["aws"])}</Intro>
       <p>Want to review it first? <a href={`${awsEndpoint(connectUrl ?? "/api/integrations/aws/connect", "/cloudformation-template")}?firewall=true`} target="_blank" rel="noreferrer">Download the template</a></p>
     </div>
     {stack.error && <p className="signalError" role="alert">{stack.error}</p>}
@@ -132,32 +166,162 @@ function PermissionStep() {
         "Read-only role: reads CloudWatch logs, metrics, alarms, and resources, so Signal works too",
       ]}
       denied="Cannot change your apps or data" />
-    <footer className="signalSetupActions signalSetupActions--end">
+    <footer className={`signalSetupActions${onBack ? "" : " signalSetupActions--end"}`}>
+      {onBack && <Button onClick={onBack}>Back</Button>}
       <Button variant="primary" loading={stack.launching} disabled={!connectUrl} onClick={() => void stack.launch()}><External>Launch stack in AWS</External></Button>
     </footer>
   </>;
 }
 
-function Accounts({ accounts, failure }: { accounts: FirewallAccount[]; failure: ReactNode }) {
+const connectRows: Record<FirewallProvider, { name: string; description: string }> = {
+  aws: { name: "AWS", description: "Protects load balancers and CloudFront sites with AWS WAF" },
+  vercel: { name: "Vercel", description: "Protects projects with Vercel Firewall. Needs a Pro or Enterprise team, since Superlog reads requests from a log drain" },
+};
+
+// A provider Firewall works with that is not connected yet.
+function ConnectRow({ provider, connectUrl, onConnectAws }: { provider: FirewallProvider; connectUrl: string | null; onConnectAws: () => void }) {
+  const [leaving, setLeaving] = useState(false);
+  const { name, description } = connectRows[provider];
+
+  function connect() {
+    if (provider === "aws") { onConnectAws(); return; }
+    setLeaving(true);
+    // Connecting creates the drains Firewall reads requests from.
+    const start = new URL(connectUrl!, window.location.origin);
+    start.searchParams.set("mode", "drains");
+    window.location.assign(connectionStartUrl(`${start.pathname}${start.search}`, stepPath("permission")));
+  }
+
+  return <div className="signalFirewallAccount" role="group" aria-label={name}>
+    <div className="signalConnection">
+      <span className="signalLogoSlot"><SignalLogo provider={provider} /></span>
+      <div className="signalConnection__label"><div>{name}</div><p>{description}</p></div>
+      <div className="signalConnection__actions">
+        <Button aria-label={`Connect ${name}`} loading={leaving} disabled={!connectUrl} onClick={connect}>Connect</Button>
+      </div>
+    </div>
+  </div>;
+}
+
+function Accounts({ accounts, failure, onChanged, children }: {
+  accounts: FirewallAccount[];
+  failure: ReactNode;
+  onChanged: () => void;
+  children: ReactNode;
+}) {
   const { firewall } = useFirewall();
   const navigate = useNavigate();
   const ready = accounts.some((account) => account.status === "ready");
+  const hint = accounts.length === 0 ? "Connect where your app runs to continue."
+    : accounts.every((account) => account.status === "needs_update") ? "Update your stack to continue." : "Finish one of these to continue.";
   return <>
-    <StepIntro title="Give Superlog permission">{purpose}</StepIntro>
+    <StepIntro title="Give Superlog permission">{purpose(firewall.providers)}</StepIntro>
     {failure}
     <div className="signalConnections signalConnections--compact">
-      {accounts.map((account) => <AccountRow key={account.integrationAccountId} account={account} />)}
+      {accounts.map((account) => account.provider === "vercel"
+        ? <VercelRow key={account.integrationAccountId} account={account} onChanged={onChanged} />
+        : <AwsRow key={account.integrationAccountId} account={account} />)}
+      {children}
     </div>
     <footer className="signalSetupActions signalSetupActions--end">
-      {!ready && <span className="signalSetupHint">Update your stack to continue.</span>}
+      {!ready && <span className="signalSetupHint">{hint}</span>}
       {firewall.setupComplete && <Button onClick={() => navigate(`${root}/settings`)}>Back to settings</Button>}
       <Button variant="primary" disabled={!ready} onClick={() => navigate(stepPath("protect"))}>Continue</Button>
     </footer>
   </>;
 }
 
+const vercelDescriptions: Partial<Record<FirewallAccount["status"], string>> = {
+  ready: "Superlog can read request logs and edit one firewall rule in each project you choose",
+  needs_drains: "Superlog gets no request logs from this team. Create a log drain to send them. Vercel bills drains by volume",
+  needs_token: "Superlog needs an access token to add its rule to your projects' firewalls",
+};
+
+// A Vercel team, with what it still needs: a log drain, then an access token.
+function VercelRow({ account, onChanged }: { account: FirewallAccount; onChanged: () => void }) {
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState("");
+  const [replacing, setReplacing] = useState(false);
+  const ready = account.status === "ready";
+
+  async function createDrains() {
+    setCreating(true);
+    setError("");
+    try {
+      await connectVercelSource(account.integrationAccountId);
+      onChanged();
+    } catch (failure) {
+      setError(message(failure, "Could not create the drains."));
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  return <div className="signalFirewallAccount" role="group" aria-label={account.name}>
+    <div className="signalConnection">
+      <span className="signalLogoSlot"><SignalLogo provider="vercel" /></span>
+      <div className="signalConnection__label">
+        <div>{account.name}</div>
+        <p>{vercelDescriptions[account.status] ?? "Superlog could not check this team. Trying again."}</p>
+      </div>
+      <div className="signalConnection__actions">
+        {ready && !replacing && <button type="button" className="signalLinkButton" onClick={() => setReplacing(true)}>Replace token</button>}
+        {ready && <span className="signalConnected"><IconCheck aria-hidden="true" size={14} />Ready</span>}
+        {account.status === "needs_drains" && <Button loading={creating} onClick={() => void createDrains()}>Create drains</Button>}
+      </div>
+    </div>
+    {account.status === "needs_drains" && error && <p className="signalError" role="alert">{error}</p>}
+    {(account.status === "needs_token" || (ready && replacing)) && <TokenForm account={account}
+      onCancel={ready ? () => setReplacing(false) : null}
+      onSaved={() => { setReplacing(false); onChanged(); }} />}
+  </div>;
+}
+
+function TokenForm({ account, onCancel, onSaved }: { account: FirewallAccount; onCancel: (() => void) | null; onSaved: () => void }) {
+  const id = useId();
+  const [token, setToken] = useState("");
+  const [shown, setShown] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      await saveFirewallToken(account.integrationAccountId, token.trim());
+      onSaved();
+    } catch (failure) {
+      setError(message(failure, "Could not save the token."));
+      setSaving(false);
+    }
+  }
+
+  return <form className="signalFirewallToken" onSubmit={(event) => void save(event)}>
+    <ol className="signalSteps">
+      <li><span>Open <a href="https://vercel.com/account/settings/tokens" target="_blank" rel="noreferrer">Account Tokens in Vercel</a> and name a new token Superlog Firewall.</span></li>
+      <li><span>Set its scope to <strong>{account.name}</strong>, all projects, and choose how long it lasts. When it expires, Superlog can no longer block or unblock.</span></li>
+      <li><span>Paste it here.</span></li>
+    </ol>
+    <div className={`signalInput${error ? " signalInput--error" : ""}`}>
+      <label htmlFor={id}>Access token</label>
+      <div className="signalFirewallToken__field">
+        <div className="signalSecret">
+          <input id={id} type={shown ? "text" : "password"} autoComplete="off" spellCheck={false} placeholder="vcp_…" required value={token}
+            aria-invalid={error ? true : undefined} onChange={(event) => { setToken(event.target.value); setError(""); }} />
+          <button type="button" aria-label={shown ? "Hide token" : "Show token"} onClick={() => setShown(!shown)}>{shown ? <IconEyeOff size={14} /> : <IconEye size={14} />}</button>
+        </div>
+        {onCancel && <Button onClick={onCancel}>Cancel</Button>}
+        <Button type="submit" loading={saving} disabled={saving || !token.trim()}>Save token</Button>
+      </div>
+      {error && <p className="signalFieldError" role="alert"><IconAlertCircle size={14} />{error}</p>}
+      <p>Vercel has no token for the firewall alone, so this one can change anything in the team that its owner can. Superlog stores it encrypted and uses it only to list your projects and edit its own firewall rule.</p>
+    </div>
+  </form>;
+}
+
 // An AWS account, with its stack to update until Superlog has the role.
-function AccountRow({ account }: { account: FirewallAccount }) {
+function AwsRow({ account }: { account: FirewallAccount }) {
   const [opening, setOpening] = useState(false);
   const [opened, setOpened] = useState(false);
   const [error, setError] = useState("");
@@ -233,10 +397,9 @@ function ProtectStep() {
         if (!current) return;
         const chosen = loaded.filter((target) => target.selected);
         setTargets(loaded);
-        // At first everything that is ready is chosen.
-        setSelected((chosen.length || editing ? chosen : loaded.filter((target) => target.state === "ready")).map((target) => target.arn));
+        setSelected(chosen.length || editing ? chosen.map((target) => target.arn) : initialTargets(loaded));
       })
-      .catch((failure: unknown) => { if (current) setLoadError(message(failure, "Could not look for load balancers and sites.")); });
+      .catch((failure: unknown) => { if (current) setLoadError(message(failure, "Could not look for what can be protected.")); });
     return () => { current = false; };
     // Finishing setup must not search again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -262,28 +425,42 @@ function ProtectStep() {
     }
   }
 
-  const intro = <StepIntro title="Choose what to protect">Each one needs access logs and AWS WAF turned on.</StepIntro>;
+  const providers = firewall.providers.filter((provider) => targets?.some((target) => target.provider === provider));
+  const aws = providers.includes("aws");
+  const intro = <StepIntro title="Choose what to protect">{!targets || providers.length === 0 ? "Superlog watches each one and blocks bad addresses in front of it."
+    : !aws ? "Superlog adds one rule to the Vercel Firewall of each project."
+    : `${providers.length > 1 ? "Each load balancer and site" : "Each one"} needs access logs and AWS WAF turned on.`}</StepIntro>;
   if (!targets) {
     return <>
       {intro}
       {loadError ? <LoadFailed error={loadError} onRetry={reload} />
-        : <p className="signalLoading" role="status">Looking for load balancers and sites in AWS…</p>}
+        : <p className="signalLoading" role="status">Looking for {targetNoun(firewall.providers)}…</p>}
     </>;
   }
-  const noneReady = targets.length > 0 && !targets.some((target) => target.state === "ready");
+  const noneReady = aws && !targets.some((target) => target.state === "ready" || target.state === "no_requests");
+  const quiet = targets.some((target) => target.state === "no_requests");
+  // Watched now but not found, such as when an access token expired.
+  const unseen = editing ? firewall.targets.filter((watched) => !targets.some((target) => target.arn === watched.arn)) : [];
+  const crowded = [...new Set(targets.map((target) => target.integrationAccountId))].some((account) =>
+    targets.filter((target) => target.provider === "vercel" && target.integrationAccountId === account && selected.includes(target.arn)).length > maxFirewallProjects);
   return <>
     {intro}
     {error && <p className="signalError" role="alert">{error}</p>}
-    <Checklist noun="load balancers and sites" items={targetItems(targets, selected)} selected={selected} onChange={setSelected}
-      empty="Superlog found no load balancers or CloudFront sites in your AWS accounts." />
+    {unseen.length > 0 && <p className="signalError" role="alert">
+      Superlog can't see {listNames(unseen.map((target) => target.name))} right now, and saving would stop protecting {unseen.length === 1 ? "it" : "them"}. <Link to={stepPath("permission")}>Check the permission of your accounts</Link> first.
+    </p>}
+    <Checklist noun={targetNoun(providers.length > 0 ? providers : firewall.providers)} items={targetItems(targets, selected)} selected={selected} onChange={setSelected}
+      empty={`Superlog found no ${targetNoun(firewall.providers)} in your accounts.`} />
+    {crowded && <p className="signalError" role="alert">Choose at most {maxFirewallProjects} projects in one Vercel team.</p>}
     {noneReady && <p className="signalNote">None of them is ready yet. Turn on access logs and AWS WAF for at least one in AWS, then <button type="button" className="signalLinkButton" onClick={reload}>check again</button>.</p>}
-    <p className="signalNote">
-      Superlog adds one rule to the AWS WAF web ACL of each. AWS charges about $1 a month for a rule.
-      {editing && <> Missing one? <Link to={stepPath("permission")}>Check the permission of your AWS accounts</Link>.</>}
-    </p>
+    {quiet && <p className="signalNote">Requests show up here a few minutes after you connect Vercel. If a project with visitors stays without any, turn on IP Address Visibility in your Vercel team's Security & Privacy settings.</p>}
+    {(aws || editing) && <p className="signalNote">
+      {aws && "Superlog adds one rule to the AWS WAF web ACL of each load balancer and site. AWS charges about $1 a month for a rule. "}
+      {editing && <>Missing one? <Link to={stepPath("permission")}>Check the permission of your accounts</Link>.</>}
+    </p>}
     <footer className="signalSetupActions">
       <Button onClick={() => navigate(editing ? `${root}/settings` : stepPath("permission"))}>Back</Button>
-      <Button variant="primary" loading={saving} disabled={saving || selected.length === 0} onClick={() => void save()}>{editing ? "Save" : "Continue"}</Button>
+      <Button variant="primary" loading={saving} disabled={saving || crowded || selected.length === 0} onClick={() => void save()}>{editing ? "Save" : "Continue"}</Button>
     </footer>
   </>;
 }

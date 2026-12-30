@@ -4,10 +4,12 @@ import type {
   FirewallAddressSummary,
   FirewallBlockHours,
   FirewallChart,
+  FirewallProvider,
   FirewallReason,
   FirewallSlackChannel,
   FirewallTarget,
 } from "./firewall-model";
+import { maxFirewallProjects } from "./firewall-model";
 import { slackChannelLabel, slackChannels } from "./setup-data";
 import type { ChecklistItem } from "./setup-shared";
 
@@ -155,10 +157,29 @@ const targetNotes = {
   ready: { text: "Ready", tone: "muted" },
   needs_logs: { text: "Needs access logs", tone: "warning" },
   needs_waf: { text: "Needs AWS WAF", tone: "warning" },
+  no_requests: { text: "No requests in 24 hours", tone: "muted" },
 } as const;
 
-// Load balancers and sites as a list to choose from. One that is not ready
-// can only be taken out. The account is named when there are several, and
+const canProtect = (target: FirewallTarget) => target.state === "ready" || target.state === "no_requests";
+
+// What is chosen before anyone chose: everything that is ready, except in a
+// Vercel team with more projects than Firewall can protect.
+export function initialTargets(targets: readonly FirewallTarget[]): string[] {
+  const ready = targets.filter((target) => target.state === "ready");
+  return ready.filter((target) => target.provider !== "vercel"
+    || ready.filter((other) => other.integrationAccountId === target.integrationAccountId).length <= maxFirewallProjects)
+    .map((target) => target.arn);
+}
+
+const targetNouns: Record<FirewallProvider, string> = { aws: "load balancers and sites", vercel: "projects" };
+
+// Such as "load balancers, sites, and projects".
+export function targetNoun(providers: readonly FirewallProvider[]) {
+  return providers.length === 1 ? targetNouns[providers[0]!] : "load balancers, sites, and projects";
+}
+
+// Load balancers, sites, and projects as a list to choose from. One that is
+// not ready can only be taken out. The account is named when there are several, and
 // the location when two in it share a name.
 export function targetItems(targets: readonly FirewallTarget[], selected: readonly string[]): ChecklistItem[] {
   const accounts = new Set(targets.map((target) => target.integrationAccountId)).size;
@@ -170,7 +191,7 @@ export function targetItems(targets: readonly FirewallTarget[], selected: readon
       label: target.name,
       ...(detail && { detail }),
       note: targetNotes[target.state],
-      disabled: target.state !== "ready" && !selected.includes(target.arn),
+      disabled: !canProtect(target) && !selected.includes(target.arn),
     };
   });
 }
