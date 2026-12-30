@@ -449,7 +449,7 @@ function ProtectStep() {
     {unseen.length > 0 && <p className="signalError" role="alert">
       Superlog can't see {listNames(unseen.map((target) => target.name))} right now, and saving would stop protecting {unseen.length === 1 ? "it" : "them"}. <Link to={stepPath("permission")}>Check the permission of your accounts</Link> first.
     </p>}
-    <Checklist noun={targetNoun(providers)} items={targetItems(targets, selected)} selected={selected} onChange={setSelected}
+    <Checklist noun={targetNoun(providers.length > 0 ? providers : firewall.providers)} items={targetItems(targets, selected)} selected={selected} onChange={setSelected}
       empty={`Superlog found no ${targetNoun(firewall.providers)} in your accounts.`} />
     {crowded && <p className="signalError" role="alert">Choose at most {maxFirewallProjects} projects in one Vercel team.</p>}
     {noneReady && <p className="signalNote">None of them is ready yet. Turn on access logs and AWS WAF for at least one in AWS, then <button type="button" className="signalLinkButton" onClick={reload}>check again</button>.</p>}

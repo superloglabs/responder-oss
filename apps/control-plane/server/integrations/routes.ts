@@ -1457,7 +1457,9 @@ async function removeIntegrationAccount(input: {
     const check = blocked(await deleteIntegrationAccount({ ...target, dryRun: true }));
     if (check) return check;
     // Firewall's rules live in the customer's projects, so they are removed
-    // before anything else, while nothing has changed yet.
+    // before anything else, while nothing has changed yet. Neither they nor
+    // the drains can be put back here. If deleting the drains fails, the
+    // connection stays without Firewall, and its settings page adds it again.
     let released: Awaited<ReturnType<typeof releaseExtensionFirewall>>;
     try {
       released = await releaseExtensionFirewall({ integrationAccountId: accountId.data, organizationId: tenant.organizationId });
