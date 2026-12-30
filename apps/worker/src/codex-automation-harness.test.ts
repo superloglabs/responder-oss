@@ -11,8 +11,8 @@ import {
   codexCliVersion,
   prepareCodexAutomationHarness,
   runCodexAutomation,
-  subscriptionCapacityResumePrompt,
-  subscriptionCapacityRetryDelaysMs,
+  codexCapacityResumePrompt,
+  codexCapacityRetryDelaysMs,
 } from "./codex-automation-harness.js";
 
 const input = {
@@ -140,10 +140,9 @@ describe("Codex automation harness", () => {
     );
   });
 
-  it("runs unattended and ephemeral against only the model broker", () => {
+  it("runs unattended against only the model broker", () => {
     const command = buildCodexAutomationCommand(input);
 
-    expect(command).toContain("--ephemeral");
     expect(command).toContain("--ignore-user-config");
     expect(command).toContain("--ignore-rules");
     expect(command).toContain("--dangerously-bypass-approvals-and-sandbox");
@@ -731,7 +730,7 @@ it("refuses a credential cache that holds a real access token", async () => {
   expect(JSON.stringify(vi.mocked(session.materializeEntry).mock.calls)).not.toContain("real-access-token");
 });
 
-describe("ChatGPT capacity failures", () => {
+describe("capacity failures", () => {
   const authJson = JSON.stringify({
     tokens: {
       id_token: "id-token",
@@ -764,18 +763,43 @@ describe("ChatGPT capacity failures", () => {
   const codexCommands = (session: DaytonaSandboxSession) =>
     vi.mocked(session.execCommand).mock.calls.map(([args]) => args.cmd).filter((cmd) => cmd.includes("CODEX_HOME="));
 
-  it("keeps the subscription thread so it can resume, and the broker run ephemeral", () => {
+  it("keeps the thread so it can resume", () => {
     expect(buildCodexAutomationCommand(subscriptionInput)).not.toContain("--ephemeral");
-    expect(buildCodexAutomationCommand(input)).toContain("--ephemeral");
+    expect(buildCodexAutomationCommand(input)).not.toContain("--ephemeral");
+  });
+
+  it("starts a broker run without the previous turn's thread, and keeps it when resuming", () => {
+    const removeHome = `rm -rf '${automationWorkspaceRoot}/.responder/codex-home'`;
+    expect(buildCodexAutomationCommand(input)).toContain(removeHome);
+    expect(buildCodexAutomationCommand(input, undefined, threadId)).not.toContain(removeHome);
+    expect(buildCodexAutomationCommand(subscriptionInput)).not.toContain(removeHome);
+  });
+
+  it("resumes a broker run when the model is at capacity", async () => {
+    // Symlink check, harness install.
+    const execCommand = vi.fn()
+      .mockResolvedValueOnce("Process exited with code 0\n")
+      .mockResolvedValueOnce("Process exited with code 0\n")
+      .mockResolvedValueOnce(`Process exited with code 1\nOutput:\n${events(started, worked, atCapacity)}\n`)
+      .mockResolvedValueOnce(`Process exited with code 0\nOutput:\n${events(started, finished)}\n`);
+    const session = { execCommand, materializeEntry: vi.fn().mockResolvedValue(undefined) } as unknown as DaytonaSandboxSession;
+
+    const result = await runCodexAutomation(session, input, { capacityRetryDelaysMs: [0, 0] });
+
+    expect(result.eventStream).toContain("Read the Sentry event.");
+    expect(result.eventStream).toContain("Posted the fix.");
+    const commands = codexCommands(session);
+    expect(commands).toHaveLength(2);
+    expect(commands[1]).toContain(`'resume' '${threadId}' '${codexCapacityResumePrompt}' < '/dev/null'`);
   });
 
   it("waits 30 s, then 60 s, before resuming", () => {
-    expect(subscriptionCapacityRetryDelaysMs).toEqual([30_000, 60_000]);
+    expect(codexCapacityRetryDelaysMs).toEqual([30_000, 60_000]);
   });
 
   it("resumes the thread with a fixed prompt and prints only the new events", () => {
     const command = buildCodexAutomationCommand(subscriptionInput, undefined, threadId);
-    expect(command).toContain(`'resume' '${threadId}' '${subscriptionCapacityResumePrompt}' < '/dev/null'`);
+    expect(command).toContain(`'resume' '${threadId}' '${codexCapacityResumePrompt}' < '/dev/null'`);
     expect(command).toContain(`>> '${subscriptionInput.eventsPath}' || harness_status=$?`);
     expect(command).toContain(`tail -c +$((harness_offset + 1)) '${subscriptionInput.eventsPath}'`);
     expect(command).not.toContain("automation-prompt.txt' >");
