@@ -1565,13 +1565,14 @@ person's credentials. The `setup` prompt (`/mcp__superlog__setup` in Claude
 Code) starts the guided setup. These tools are in the Telemetry group, so a
 Signal workspace sees them too.
 
-Agents without the MCP follow `/setup.md`, the same steps as a static page
-with REST calls. It starts with a setup session: the agent opens a sign-up
-link for the person and polls `/api/agent-setup/sessions/<id>` until they
-approve, then gets an ingest key and a workspace API key and does every
-step, dashboards and alerts included, through `/api/v1` (see
+Agents starting from `/setup.md` hook up OpenTelemetry using an ingest key
+(such as `SUPERLOG_INGEST_KEY` from Freebuff instant setup, or one created
+after connecting) and are directed to connect the Superlog MCP (`/api/mcp`)
+for dashboards, alerts, cloud sources, verification, and querying telemetry,
+instead of using the workspace-management REST API flow (see
 `architecture.md`). The web agent sign-up (`/telemetry/start` without a
-session) still ends with a prompt that holds an ingest key.
+session) ends with a prompt that holds an ingest key and the MCP connection
+command.
 
 ## Error issues
 

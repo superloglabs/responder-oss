@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
-import { createIssuedApiKey } from "../../../packages/core/src/db/api-keys.js";
+import { telemetryBillingStatus } from "../../../packages/core/src/billing/telemetry-billing.js";
 import {
   claimFreebuffAssertionId,
   claimFreebuffInstantSetup,
@@ -10,6 +10,7 @@ import {
   deleteNewOrganization,
   setOrganizationCapability,
 } from "../../../packages/core/src/db/organization-capabilities.js";
+import { createTelemetryIngestKey } from "../../../packages/core/src/db/telemetry-ingest-keys.js";
 import { startTelemetryCardlessTrial } from "../../../packages/core/src/db/telemetry-cardless-trials.js";
 import { saveEmailNotificationSettings } from "../../../packages/core/src/db/notification-emails.js";
 import { rememberOrganization } from "../../../packages/core/src/db/workspace-preferences.js";
@@ -32,10 +33,10 @@ import { mcpSignupCapabilities } from "./mcp-signup-routes.js";
 // Freebuff instant setup. When a Freebuff run reaches the Superlog step and
 // the developer agrees, Freebuff posts here with a signed assertion of their
 // verified email. Superlog finds or creates their account, gives them a
-// workspace for this Freebuff developer, and answers with a workspace API
-// key. Freebuff hands the key to the run, which uses the API to create an
-// ingest key, dashboards, and alerts. Any answer but 200 makes the run fall
-// back to the sign-up link.
+// workspace for this Freebuff developer, and answers with a single telemetry
+// ingest key (no management API key). Freebuff hands the key to the run,
+// which wires up OpenTelemetry and directs the person to connect the Superlog
+// MCP. Any answer but 200 makes the run fall back to the sign-up link.
 //
 // The assertion is the only credential: it is checked against Freebuff's
 // published keys, must be addressed to this endpoint's exact URL, and is
@@ -51,8 +52,7 @@ import { mcpSignupCapabilities } from "./mcp-signup-routes.js";
 // domains only (see FREEBUFF_TEST_ISSUER). They go through the same setup,
 // but the sign-up is not reported to analytics or to Freebuff.
 
-export const freebuffApiKeyName = "Freebuff instant setup";
-export const freebuffApiKeyLifetimeSeconds = 24 * 60 * 60;
+export const freebuffIngestKeyName = "Freebuff instant setup";
 export const freebuffCardlessTrialDays = 7;
 const welcomeLinkLifetimeSeconds = 24 * 60 * 60;
 const maximumAssertionLength = 16 * 1024;
@@ -60,16 +60,17 @@ const maximumClickIdLength = 512;
 const dayMs = 24 * 60 * 60 * 1000;
 
 const keyScope =
-  "Superlog workspace API key (expires in 24 hours). Use it as a Bearer token on the Superlog API to create an ingest key, dashboards, and alerts.";
+  "Superlog telemetry ingest key. Sends logs, traces, and metrics over OTLP/HTTP (x-api-key header) only; cannot read data or manage the workspace.";
 
 type Account = { email: string; emailVerified: boolean; banned: boolean; id: string; name: string; createdAt: Date };
 
 export type FreebuffInstantSetupDependencies = {
   audience: () => string;
+  billingStatus: typeof telemetryBillingStatus;
   claimAssertionId: typeof claimFreebuffAssertionId;
   claimSetup: typeof claimFreebuffInstantSetup;
   createAccount: (input: { email: string; name: string }) => Promise<Account>;
-  createApiKey: typeof createIssuedApiKey;
+  createIngestKey: typeof createTelemetryIngestKey;
   createOrganization: (input: { name: string; slug: string; userId: string }) => Promise<{ id: string }>;
   deleteOrganization: (organizationId: string) => Promise<void>;
   // Freebuff runs can't connect Slack for the person, so alerts and errors
@@ -115,6 +116,7 @@ let environmentTestKey: { value: FreebuffTestKey | null } | null = null;
 
 const defaultDependencies: FreebuffInstantSetupDependencies = {
   audience: () => freebuffInstantSetupUrl(),
+  billingStatus: telemetryBillingStatus,
   claimAssertionId: claimFreebuffAssertionId,
   claimSetup: claimFreebuffInstantSetup,
   async createAccount({ email, name }) {
@@ -123,7 +125,7 @@ const defaultDependencies: FreebuffInstantSetupDependencies = {
     if (!created) throw new Error("The account was not created");
     return account(created as Parameters<typeof account>[0]);
   },
-  createApiKey: createIssuedApiKey,
+  createIngestKey: createTelemetryIngestKey,
   async createOrganization({ name, slug, userId }) {
     const created = await getAuth().api.createOrganization({ body: { name, slug, userId } });
     if (!created?.id) throw new Error("Organization was not created");
@@ -347,13 +349,26 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
     }
 
     const { accountCreated, organizationId, user, workspaceCreated } = outcome;
-    let apiKey: string;
+    if (!workspaceCreated) {
+      let billing: Awaited<ReturnType<typeof telemetryBillingStatus>>;
+      try {
+        billing = await dependencies.billingStatus(organizationId, dependencies.now());
+      } catch (error) {
+        logError("freebuff_instant_setup_billing_failed", error, { organizationId, test });
+        return context.json({ error: "billing_unavailable" }, 503);
+      }
+      if (billing.required && !billing.active) {
+        log("freebuff_instant_setup_refused", { organizationId, reason: "telemetry_trial_required", test });
+        return context.json({ error: "telemetry_trial_required" }, 403);
+      }
+    }
+
+    let ingestKey: string;
     try {
-      ({ token: apiKey } = await dependencies.createApiKey({
-        expiresAt: new Date(dependencies.now() + freebuffApiKeyLifetimeSeconds * 1000),
-        name: freebuffApiKeyName,
+      ({ token: ingestKey } = await dependencies.createIngestKey({
+        createdBy: user.id,
+        name: freebuffIngestKeyName,
         organizationId,
-        user: { email: user.email, id: user.id, name: user.name },
       }));
     } catch (error) {
       logError("freebuff_instant_setup_key_failed", error, { organizationId, test });
@@ -371,8 +386,7 @@ export function createFreebuffInstantSetupRoutes(overrides: Partial<FreebuffInst
     });
     return context.json({
       account: accountCreated ? "created" : "existing",
-      api_key: apiKey,
-      expires_in: freebuffApiKeyLifetimeSeconds,
+      api_key: ingestKey,
       scope: keyScope,
     });
   });

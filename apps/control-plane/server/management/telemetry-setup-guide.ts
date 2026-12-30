@@ -41,75 +41,21 @@ export const telemetrySetupStackSummaries: Record<TelemetrySetupStack, string> =
   rust: "Rust services.",
 };
 
-// The guide's steps, shared by the MCP tool and the public setup.md: an
-// agent with the MCP calls tools, one with an API key calls the REST API.
-export type TelemetrySetupGuideMode = "api" | "mcp";
+// The guide's steps, shared by the MCP tool and the public setup.md: both
+// use the Superlog MCP tools; setup.md includes every stack inline below.
+export type TelemetrySetupStackReference = "inline" | "tool";
 
-export const telemetrySetupMotivation = "Superlog tells the team when their app breaks, before users do. It collects the app's logs, traces, and metrics, groups errors into issues, watches them with alerts that post to Slack, and shows them on dashboards. Once the data flows, coding agents (including you) can read real production logs and traces through Superlog to find the cause of a bug and fix it, instead of guessing.";
-
-const calls = {
-  api: {
-    addSource: "then `POST $apiBase/telemetry/sources`",
-    alertPreview: "`POST $apiBase/alerts/preview`",
-    connect: (provider: string) => `\`POST $apiBase/integrations/connect\` with \`{"provider": "${provider}"}\` returns a link; open it for the person`,
-    createAlert: "`POST $apiBase/alerts`",
-    createDashboard: "`POST $apiBase/dashboards`",
-    createKey: "`POST $apiBase/ingest-keys`",
-    emailNotifications: "`GET $apiBase/email-notifications`",
-    errorNotifications: "`PATCH $apiBase/error-notifications` with `enabled: true` and the same `slack`",
-    listSources: "`GET $apiBase/telemetry/sources`",
-    setupCheck: "`GET $apiBase/telemetry/setup-check?range=15m`",
-    slackChannels: "`GET $apiBase/slack-channels`",
-    sourceMapKey: "`POST $apiBase/source-map-keys`",
-    sourceChoices: "`GET $apiBase/telemetry/sources/choices` (Railway, Render, PostHog)",
-    stack: "its stack section below",
-    syntheticCheck: "`POST $apiBase/synthetic-checks`",
-  },
-  mcp: {
-    addSource: "then add_telemetry_source",
-    alertPreview: "preview_alert",
-    connect: (provider: string) => `start_integration_connection with ${provider} returns a link; open it for the person`,
-    createAlert: "create_alert",
-    createDashboard: "create_dashboard",
-    createKey: "create_ingest_key",
-    emailNotifications: "get_email_notifications",
-    errorNotifications: "update_error_notifications with the same channel",
-    listSources: "list_telemetry_sources",
-    setupCheck: "check_telemetry_setup with range 15m",
-    slackChannels: "list_slack_channels",
-    sourceMapKey: "create_source_map_key",
-    sourceChoices: "list_telemetry_source_choices (Railway, Render, PostHog)",
-    stack: "get_telemetry_setup_guide with its `stack`",
-    syntheticCheck: "create_synthetic_check",
-  },
-} as const;
+export const telemetrySetupMotivation = "Superlog tells the team when their app breaks, before users do. It collects the app's logs, traces, and metrics, groups errors into issues, watches them with alerts that post to Slack, and shows them on dashboards. Once the data flows, coding agents (including you) can read real production logs and traces through the Superlog MCP to find the cause of a bug and fix it, instead of guessing.";
 
 // Sections 2 to 7: plan, instrument, dashboards and alerts, platforms,
 // verify and deploy, and what to tell the person.
-export function telemetrySetupSteps(mode: TelemetrySetupGuideMode): string {
-  const call = calls[mode];
-  const exampleDashboard = mode === "api"
-    ? `\`POST $apiBase/dashboards\`:
-
-    {"name": "checkout-api",
-     "widgets": [{"title": "p95 latency by route", "type": "timeseries_count",
-                  "config": {"source": "traces", "aggregation": "p95", "field": "duration", "unit": "duration_ms",
-                             "groupBy": "span.http.route", "display": "timeseries", "chartType": "line",
-                             "filter": {"resourceAttrs": [{"key": "service.name", "value": "checkout-api"}]}}}]}`
-    : `create_dashboard, with widgets such as:
-
-    {"title": "p95 latency by route", "type": "timeseries_count",
-     "config": {"source": "traces", "aggregation": "p95", "field": "duration", "unit": "duration_ms",
-                "groupBy": "span.http.route", "display": "timeseries", "chartType": "line",
-                "filter": {"resourceAttrs": [{"key": "service.name", "value": "checkout-api"}]}}}`;
-  const exampleAlert = `${call.createAlert}:
-
-    {"name": "checkout-api: error spans", "source": "traces", "aggregation": "count",
-     "filter": {"service": "checkout-api", "statusCode": "STATUS_CODE_ERROR"},
-     "groupMode": "single", "comparator": "gt", "threshold": 0, "windowMinutes": 5,
-     "description": "Spans with error status: server errors and unhandled exceptions. What broke and where to look first."}
-
-\`statusCode\` matches the span's status, not the HTTP code; filter \`span.http.response.status_code\` in \`resourceAttrs\` to alert on specific HTTP responses.`;
+export function telemetrySetupSteps(stackReference: TelemetrySetupStackReference = "tool"): string {
+  const stack = stackReference === "inline"
+    ? "its stack section below"
+    : "get_telemetry_setup_guide with its `stack`";
+  const mcpRequirement = stackReference === "inline"
+    ? "These steps use the Superlog MCP tools. If the Superlog MCP is not connected yet, connect it first (see step 1) before continuing.\n\n"
+    : "";
   return `## 2. Plan what to watch
 
 Map every runnable app and service: web front ends, APIs, workers, queue consumers, cron jobs, CLIs, mobile apps, and serverless functions. Use the workspace manifests (pnpm-workspace.yaml, package.json workspaces, go.work, pyproject files, apps/* and services/*) and deploy configuration (Dockerfiles, vercel.json, fly.toml, railway.json, render.yaml, Kubernetes manifests). Note each one's language, framework, logger, and existing observability.
@@ -118,41 +64,53 @@ Then decide, from the code, what would tell the team something is wrong: failing
 
 ## 3. Instrument every service
 
-Install OpenTelemetry in every service with ${call.stack}, and @superlog/browser in every web front end (the browser stack). In every stack:
+Install OpenTelemetry in every service with ${stack}, and @superlog/browser in every web front end (the browser stack). In every stack:
 
 - Use the official SDK with automatic instrumentation for the framework, HTTP clients, databases, and queues. Export over OTLP/HTTP. Start it before the app loads its other modules; flush it on exit.
 - Send traces, logs, and metrics. Connect the existing logger so records carry trace IDs, and log errors with the error object so they carry the exception.
 - Set service.name, service.version, and deployment.environment.name.
 - Add everything the plan needs that instrumentation doesn't give you: spans around business operations (domain.verb names, entity IDs as attributes, exceptions recorded with error status), counters and histograms for the states and durations you will alert on (low-cardinality attributes only), and token usage on model calls (gen_ai.usage.input_tokens and gen_ai.usage.output_tokens).
 - Keep existing observability vendors. Never put secrets or full request bodies in telemetry.
-- Web front ends: upload source maps from CI so errors show the original code. Create a key that can only upload source maps with ${call.sourceMapKey}, and store what it returns as CI secrets (SUPERLOG_API_KEY, and SUPERLOG_URL for this region). Never upload with a full-access API key${mode === "api" ? " or the 24-hour setup key" : ""}.
+- Web front ends: upload source maps from CI so errors show the original code. Create a key that can only upload source maps with create_source_map_key, and store what it returns as CI secrets (SUPERLOG_API_KEY, and SUPERLOG_URL for this region). Never upload with a full-access API key.
 
 Run the project's build, type check, and tests; instrumentation that breaks startup is a regression.
 
 ## 4. Build dashboards and alerts
 
-Create them now, from the names you just added; the data arrives after you run or deploy the app.
+${mcpRequirement}Create them now, from the names you just added; the data arrives after you run or deploy the app.
 
-Dashboards are not optional: build one per service (request rate, errors, latency percentiles, recent errors) and one for each area in the plan before you move on. ${exampleDashboard}
+Dashboards are not optional: build one per service (request rate, errors, latency percentiles, recent errors) and one for each area in the plan before you move on. create_dashboard, with widgets such as:
+
+    {"title": "p95 latency by route", "type": "timeseries_count",
+     "config": {"source": "traces", "aggregation": "p95", "field": "duration", "unit": "duration_ms",
+                "groupBy": "span.http.route", "display": "timeseries", "chartType": "line",
+                "filter": {"resourceAttrs": [{"key": "service.name", "value": "checkout-api"}]}}}
 
 Widget types are \`timeseries_count\` (logs or spans), \`timeseries_metric\`, \`log_table\`, \`trace_table\`, and \`markdown\`. Span and log attribute keys take a \`span.\` or \`log.\` prefix; bare keys are resource attributes.
 
-Alerts: one for every fault in the plan. ${exampleAlert}
+Alerts: one for every fault in the plan. create_alert:
 
-An alert for a service that stops sending fires on one that has never sent: create it with \`"enabled": false\` and turn it on after deploy. Add synthetic checks for public URLs and health endpoints with ${call.syntheticCheck}.
+    {"name": "checkout-api: error spans", "source": "traces", "aggregation": "count",
+     "filter": {"service": "checkout-api", "statusCode": "STATUS_CODE_ERROR"},
+     "groupMode": "single", "comparator": "gt", "threshold": 0, "windowMinutes": 5,
+     "description": "Spans with error status: server errors and unhandled exceptions. What broke and where to look first."}
 
-Slack: ${call.connect("slack")}. Then pick the channel meant for alerts from ${call.slackChannels}, add it to each alert as \`"slack": {"channelId": ..., "integrationAccountId": ...}\`, and turn on error notifications for new and returning error issues with ${call.errorNotifications}. Say which channel you picked. Without Slack, the alerts still record when they fire and show in Superlog.
+\`statusCode\` matches the span's status, not the HTTP code; filter \`span.http.response.status_code\` in \`resourceAttrs\` to alert on specific HTTP responses.
 
-Email: ${call.emailNotifications} says whether every workspace member gets an email when an alert or synthetic check fires and when it recovers, and when an error issue is new or comes back. It works with or without Slack. Leave the setting as it is unless the person asks to change it.
+An alert for a service that stops sending fires on one that has never sent: create it with \`"enabled": false\` and turn it on after deploy. Add synthetic checks for public URLs and health endpoints with create_synthetic_check.
+
+Slack: start_integration_connection with slack returns a link; open it for the person. Then pick the channel meant for alerts from list_slack_channels, add it to each alert as \`"slack": {"channelId": ..., "integrationAccountId": ...}\`, and turn on error notifications for new and returning error issues with update_error_notifications with the same channel. Say which channel you picked. Without Slack, the alerts still record when they fire and show in Superlog.
+
+Email: get_email_notifications says whether every workspace member gets an email when an alert or synthetic check fires and when it recovers, and when an error issue is new or comes back. It works with or without Slack. Leave the setting as it is unless the person asks to change it.
 
 ## 5. Connect the platforms
 
-For each platform the project deploys to that Superlog reads (Vercel, Railway, Render, AWS, Google Cloud, PostHog), add a source: ${call.listSources}, connect the platform first if it isn't (${call.connect("<provider>")}), read ${call.sourceChoices} and add every environment, service, or project of this project, ${call.addSource}. Vercel drains need a Pro or Enterprise team. For AWS this returns a CloudFormation stack and the command to deploy it with the person's AWS credentials, once per region. A region holds one account-level CloudWatch Logs subscription policy: first run \`aws logs describe-account-policies --policy-type SUBSCRIPTION_FILTER_POLICY --region <region>\`, and if another stack's policy is there, leave it alone and add \`EnableLogs=false\` to the deploy command's parameter overrides, so the stack streams metrics only.
+Start with list_telemetry_sources to see what is already configured. For each platform the project deploys to that Superlog reads (Vercel, Railway, Render, Google Cloud, PostHog), connect the platform first if it isn't (start_integration_connection with <provider> returns a link; open it for the person), read list_telemetry_source_choices (Railway, Render, PostHog) and add every missing environment, service, or project of this project, then add_telemetry_source. Vercel drains need a Pro or Enterprise team. For AWS, skip start_integration_connection and, for each region not already listed in list_telemetry_sources, call add_telemetry_source directly with provider "aws" and the region: it returns a CloudFormation stack and the command to deploy it with the person's AWS credentials. A region holds one account-level CloudWatch Logs subscription policy: first run \`aws logs describe-account-policies --policy-type SUBSCRIPTION_FILTER_POLICY --region <region>\`, and if another stack's policy is there, leave it alone and add \`EnableLogs=false\` to the deploy command's parameter overrides, so the stack streams metrics only.
 
 ## 6. Verify and deploy
 
-1. Run each service locally with the env file and drive real work through it. After a minute (SDKs export metrics once a minute), ${call.setupCheck} shows what arrived per service; fix every problem it lists, including each service's own list. Check each alert with ${call.alertPreview} and fix names that don't match the data. If nothing arrived, read the exporter's HTTP responses: 401 is a wrong or revoked key, 402 a workspace whose trial has not started, a connection error a wrong endpoint, and no requests at all an SDK that never started or never flushed.
-2. Set the three OTLP variables in each deploy environment (a separate key per environment from ${call.createKey}) and deploy: commit, push, or run the project's deploy command.
+1. Run each service locally with the env file and drive real work through it. After a minute (SDKs export metrics once a minute), check_telemetry_setup with range 15m shows what arrived per service; fix every problem it lists, including each service's own list. Check each alert with preview_alert and fix names that don't match the data. If nothing arrived, read the exporter's HTTP responses: 401 is a wrong or revoked key, 402 a workspace whose trial has not started, a connection error a wrong endpoint, and no requests at all an SDK that never started or never flushed.
+2. Set the three OTLP variables in each deploy environment (a separate key per environment from create_ingest_key) and deploy: commit, push, or run the project's deploy command.
 3. After the deploy, run the setup check again for production and enable the "stops sending" alerts.
 
 ## 7. Tell the person what they have now
@@ -162,8 +120,8 @@ End with one message the person can read on its own, in plain words, with these 
 1. **How Superlog catches problems now.** Walk through what happens when something breaks: an error a service records becomes an error issue in Superlog, grouped with every repeat of the same error: an exception on a span or in a log, a log at ERROR level, or a request log line with a server error status. The issue shows the stack trace and the request's trace when the service sent them. With Slack connected, its first occurrence posts to the channel with the error, the service, and a link to the issue, and an issue that comes back after it was resolved posts again. With notification emails on, every member gets the same as an email, up to 30 new alert and error emails an hour per workspace. With neither, issues show in Superlog only. Then each alert as one line: what it watches and when it fires; with Slack, it posts to the channel once and the recovery in the same thread; with notification emails on, every member gets an email when it fires and when it recovers; with neither, it records in Superlog only.
 2. **Where to look.** The dashboard to open first, with its URL, and what it shows. List the other dashboards with their URLs.
 3. **What you changed.** One line per service: what sends telemetry now and where the setup code is.
-4. **When something breaks.** They can ask you, or any coding agent connected to Superlog, to find the cause from their production logs and traces.
-5. **What's left.** Only what they must do themselves, such as setting the variables in a deploy environment, each as one line.
+4. **When something breaks.** They can ask you, or any coding agent connected to the Superlog MCP, to find the cause from their production logs and traces.
+5. **What's left.** Only what they must do themselves — including connecting the Superlog MCP right away if it isn't connected yet (give them the exact command and URL so they can verify telemetry, create dashboards and alerts, and debug production issues from their coding agent) and setting the variables in each deploy environment — each as one line.
 
 Don't end with a list of files or commands.`;
 }
@@ -178,7 +136,7 @@ You are setting it up end to end: instrumentation, dashboards, alerts, and deplo
 
 ## 1. Create ingest keys
 
-Call create_ingest_key for local development now, and one per deploy environment before you deploy. The endpoint is ${endpoint}. Server SDKs read it from these standard variables and add /v1/traces, /v1/logs, and /v1/metrics themselves:
+Call create_ingest_key (with a \`name\` such as \`"local development"\`) now, and one per deploy environment before you deploy. The endpoint is ${endpoint}. Server SDKs read it from these standard variables and add /v1/traces, /v1/logs, and /v1/metrics themselves:
 
     OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint}
     OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
@@ -186,7 +144,7 @@ Call create_ingest_key for local development now, and one per deploy environment
 
 Write them into the app's untracked env file (such as \`.env.local\`, in \`.gitignore\`) and the variable names, without values, into the example env file. Never commit a key or repeat it in chat. Browser and mobile apps embed a separate key through the build's public variables; that is expected, like a Sentry DSN.
 
-${telemetrySetupSteps("mcp")}
+${telemetrySetupSteps("tool")}
 `;
 }
 

@@ -93,7 +93,7 @@ export function freebuffWelcomeEmailBody(args: {
     ? "Your coding agent in Freebuff set up Superlog for your app. We made you an account with this email and a workspace"
     : "Your coding agent in Freebuff set up Superlog for your app. We added a workspace to your Superlog account";
   const next =
-    "It holds your app's logs, traces, and metrics, and the dashboards and alerts your agent creates. Telemetry is free for 7 days; add a card in the workspace to keep it after that.";
+    "It receives your app's logs, traces, and metrics. Connect the Superlog MCP in your coding agent to query them and build dashboards and alerts. Telemetry is free for 7 days; add a card in the workspace to keep it after that.";
   const expiry =
     "This link signs you in once and expires in 24 hours. After that, sign in at superlog.sh with this email and choose \"Email me a sign-in link\".";
 

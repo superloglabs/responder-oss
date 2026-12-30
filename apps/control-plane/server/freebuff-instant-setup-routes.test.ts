@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFreebuffKeyStore } from "@responder/core/freebuff-instant-setup";
 import {
   createFreebuffInstantSetupRoutes,
-  freebuffApiKeyLifetimeSeconds,
+  freebuffIngestKeyName,
   nameFromEmail,
   workspaceSlug,
   type FreebuffInstantSetupDependencies,
@@ -55,10 +55,11 @@ const existingUser = {
 function dependencies(overrides: Partial<FreebuffInstantSetupDependencies> = {}): FreebuffInstantSetupDependencies {
   return {
     audience: () => audience,
+    billingStatus: vi.fn(async () => ({ active: true, cardlessEndsAt: null, required: true, trialEndsAt: null })),
     claimAssertionId: vi.fn(async () => true),
     claimSetup: vi.fn(async (input) => ({ organizationId: input.organizationId, userId: input.userId })),
     createAccount: vi.fn(async ({ email, name }) => ({ ...existingUser, createdAt: new Date(now), email, id: "user-new", name })),
-    createApiKey: vi.fn(async () => ({ key: {} as never, token: "slk_test" })),
+    createIngestKey: vi.fn(async () => ({ key: {} as never, token: "sl_ingest_test" })),
     createOrganization: vi.fn(async () => ({ id: "org-new" })),
     deleteOrganization: vi.fn(async () => undefined),
     enableEmailNotifications: vi.fn(async () => undefined),
@@ -97,17 +98,18 @@ describe("Freebuff instant setup", () => {
     vi.restoreAllMocks();
   });
 
-  it("creates an account and workspace for a new email and answers with an API key", async () => {
+  it("creates an account and workspace for a new email and answers with an ingest key", async () => {
     const deps = dependencies();
     const response = await post(deps, { assertion: assertion(), bfcid: "bfc_test" });
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
+    const body = await response.json();
+    expect(body).toEqual({
       account: "created",
-      api_key: "slk_test",
-      expires_in: freebuffApiKeyLifetimeSeconds,
-      scope: expect.stringContaining("API key"),
+      api_key: "sl_ingest_test",
+      scope: expect.stringContaining("ingest key"),
     });
+    expect(body).not.toHaveProperty("expires_in");
     expect(deps.createAccount).toHaveBeenCalledWith({ email: "dev@example.com", name: "dev" });
     expect(deps.createOrganization).toHaveBeenCalledWith(expect.objectContaining({ name: "dev's workspace", userId: "user-new" }));
     expect((deps.grantCapability as ReturnType<typeof vi.fn>).mock.calls.map(([input]) => input.capability))
@@ -116,10 +118,11 @@ describe("Freebuff instant setup", () => {
     expect(deps.enableEmailNotifications).toHaveBeenCalledWith("org-new");
     expect(deps.claimSetup).toHaveBeenCalledWith({ organizationId: "org-new", subject: "subject-1", userId: "user-new" });
     expect(deps.rememberOrganization).toHaveBeenCalledWith("user-new", "org-new");
-    expect(deps.createApiKey).toHaveBeenCalledWith(expect.objectContaining({
-      expiresAt: new Date(now + freebuffApiKeyLifetimeSeconds * 1000),
+    expect(deps.createIngestKey).toHaveBeenCalledWith({
+      createdBy: "user-new",
+      name: freebuffIngestKeyName,
       organizationId: "org-new",
-    }));
+    });
     expect(deps.sendWelcome).toHaveBeenCalledWith({ email: "dev@example.com", newAccount: true, workspaceName: "dev's workspace" });
     expect(deps.recordSignup).toHaveBeenCalledWith(expect.objectContaining({
       freebuffClickId: "bfc_test",
@@ -150,7 +153,39 @@ describe("Freebuff instant setup", () => {
     expect(response.status).toBe(200);
     expect(deps.createOrganization).not.toHaveBeenCalled();
     expect(deps.sendWelcome).not.toHaveBeenCalled();
-    expect(deps.createApiKey).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org-earlier" }));
+    expect(deps.billingStatus).toHaveBeenCalledWith("org-earlier", now);
+    expect(deps.createIngestKey).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org-earlier" }));
+  });
+
+  it("refuses an existing Freebuff workspace whose trial ended without a card", async () => {
+    const deps = dependencies({
+      billingStatus: vi.fn(async () => ({
+        active: false,
+        cardlessEndsAt: "2026-12-01T12:00:00.000Z",
+        required: true,
+        trialEndsAt: null,
+      })),
+      findAccount: vi.fn(async () => existingUser),
+      findSetup: vi.fn(async () => ({ organizationId: "org-earlier", userId: "user-1" })),
+    });
+    const response = await post(deps, { assertion: assertion() });
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "telemetry_trial_required" });
+    expect(deps.createIngestKey).not.toHaveBeenCalled();
+  });
+
+  it("answers 503 when billing cannot be checked for an existing Freebuff workspace", async () => {
+    const deps = dependencies({
+      billingStatus: vi.fn(async () => { throw new Error("Autumn down"); }),
+      findAccount: vi.fn(async () => existingUser),
+      findSetup: vi.fn(async () => ({ organizationId: "org-earlier", userId: "user-1" })),
+    });
+    const response = await post(deps, { assertion: assertion() });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "billing_unavailable" });
+    expect(deps.createIngestKey).not.toHaveBeenCalled();
   });
 
   it("refuses an account whose email Superlog has not verified", async () => {
@@ -159,13 +194,13 @@ describe("Freebuff instant setup", () => {
 
     expect(response.status).toBe(409);
     expect(deps.createOrganization).not.toHaveBeenCalled();
-    expect(deps.createApiKey).not.toHaveBeenCalled();
+    expect(deps.createIngestKey).not.toHaveBeenCalled();
   });
 
   it("refuses a banned account", async () => {
     const deps = dependencies({ findAccount: vi.fn(async () => ({ ...existingUser, banned: true })) });
     expect((await post(deps, { assertion: assertion() })).status).toBe(403);
-    expect(deps.createApiKey).not.toHaveBeenCalled();
+    expect(deps.createIngestKey).not.toHaveBeenCalled();
   });
 
   it("refuses an assertion for another endpoint before touching accounts", async () => {
@@ -196,7 +231,7 @@ describe("Freebuff instant setup", () => {
     expect(response.status).toBe(500);
     expect(deps.deleteOrganization).toHaveBeenCalledWith("org-new");
     expect(deps.claimSetup).not.toHaveBeenCalled();
-    expect(deps.createApiKey).not.toHaveBeenCalled();
+    expect(deps.createIngestKey).not.toHaveBeenCalled();
   });
 
   it("uses the workspace another task made for the same developer, and deletes its own", async () => {
@@ -208,7 +243,7 @@ describe("Freebuff instant setup", () => {
 
     expect(response.status).toBe(200);
     expect(deps.deleteOrganization).toHaveBeenCalledWith("org-new");
-    expect(deps.createApiKey).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org-winner" }));
+    expect(deps.createIngestKey).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org-winner" }));
     expect(deps.sendWelcome).not.toHaveBeenCalled();
   });
 
@@ -219,11 +254,11 @@ describe("Freebuff instant setup", () => {
     });
     expect((await post(deps, { assertion: assertion() })).status).toBe(409);
     expect(deps.createOrganization).not.toHaveBeenCalled();
-    expect(deps.createApiKey).not.toHaveBeenCalled();
+    expect(deps.createIngestKey).not.toHaveBeenCalled();
   });
 
   it("sends the welcome email when the workspace is made, even if the key then fails", async () => {
-    const deps = dependencies({ createApiKey: vi.fn(async () => { throw new Error("database down"); }) });
+    const deps = dependencies({ createIngestKey: vi.fn(async () => { throw new Error("database down"); }) });
     expect((await post(deps, { assertion: assertion() })).status).toBe(500);
     expect(deps.sendWelcome).toHaveBeenCalledWith(expect.objectContaining({ newAccount: true }));
 
@@ -237,7 +272,7 @@ describe("Freebuff instant setup", () => {
     expect(response.status).toBe(200);
     expect(retry.createOrganization).not.toHaveBeenCalled();
     expect(retry.sendWelcome).not.toHaveBeenCalled();
-    expect(retry.createApiKey).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org-new" }));
+    expect(retry.createIngestKey).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org-new" }));
   });
 
   it("uses the account another setup for the same address just made", async () => {

@@ -10,12 +10,11 @@
 //
 //   FREEBUFF_TEST_PRIVATE_KEY='<jwk>' node scripts/freebuff-test-setup.mjs send \
 //     --email you+fb1@superlog.sh [--subject run-1] [--url <endpoint>] \
-//     [--replay] [--ingest-key]
+//     [--replay]
 //     Signs an assertion and posts it. The subject defaults to the email, so
 //     the same email reuses its workspace; pass another to test a second
 //     Freebuff developer. --replay sends the same assertion again, which must
-//     be refused. --ingest-key uses the returned API key to create an ingest
-//     key, as setup.md tells the run to.
+//     be refused.
 
 import { createPrivateKey, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { parseArgs } from "node:util";
@@ -84,23 +83,17 @@ async function send(values) {
   console.log(`POST ${url}\n  email ${email}\n  subject ${subject}`);
   const first = await post(url, { assertion: token });
   console.log(`-> ${first.status} in ${first.ms} ms`, first.body);
-  if (first.status !== 200) process.exitCode = 1;
+  if (first.status !== 200) {
+    process.exitCode = 1;
+  } else if (typeof first.body?.api_key !== "string" || !first.body.api_key.startsWith("sl_ingest_")) {
+    console.error("Expected api_key to be a telemetry ingest key (sl_ingest_...).");
+    process.exitCode = 1;
+  }
 
   if (values.replay) {
     const again = await post(url, { assertion: token });
     console.log(`replay -> ${again.status}`, again.body, again.status === 409 ? "(refused, as expected)" : "(expected 409)");
     if (again.status !== 409) process.exitCode = 1;
-  }
-
-  if (values["ingest-key"]) {
-    if (first.status !== 200) {
-      console.log("Skipped the ingest key: setup did not return an API key.");
-      return;
-    }
-    const ingestUrl = new URL("/api/v1/ingest-keys", url).toString();
-    const created = await post(ingestUrl, { name: "freebuff test" }, { authorization: `Bearer ${first.body.api_key}` });
-    console.log(`POST ${ingestUrl}\n-> ${created.status}`, JSON.stringify(created.body, null, 2));
-    if (created.status < 200 || created.status >= 300) process.exitCode = 1;
   }
 }
 
@@ -108,7 +101,6 @@ const { positionals, values } = parseArgs({
   allowPositionals: true,
   options: {
     email: { type: "string" },
-    "ingest-key": { type: "boolean" },
     replay: { type: "boolean" },
     subject: { type: "string" },
     url: { type: "string" },
@@ -118,7 +110,7 @@ const { positionals, values } = parseArgs({
 try {
   if (positionals[0] === "keygen") keygen();
   else if (positionals[0] === "send") await send(values);
-  else throw new Error("Usage: freebuff-test-setup.mjs keygen | send --email <email> [--subject <id>] [--url <url>] [--replay] [--ingest-key]");
+  else throw new Error("Usage: freebuff-test-setup.mjs keygen | send --email <email> [--subject <id>] [--url <url>] [--replay]");
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;

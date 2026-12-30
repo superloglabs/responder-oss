@@ -276,14 +276,17 @@ types. `drizzle/` contains the ordered schema history.
   null` and an `apiKeyError`. Delivery clears the stored session ID. Polls answer 202 `pending` or `waiting_for_trial` until then, 404 for
   a wrong token, and 410 once the session is cancelled or past its thirty
   minutes. Only digests of poll tokens are stored, never the key.
-- `/setup.md` is the public page coding agents read to set up Superlog
-  without the MCP. It starts with the setup session above, then the same
-  steps as the MCP guide (plan what to watch, instrument every service, build
-  dashboards and alerts from the planned names before data arrives, connect
-  platforms, verify, deploy, and tell the person what they have now) with
-  REST calls in place of tools, then every stack. It never tells the agent to
-  ask the person what to set up. It is generated from the guide the MCP tools
-  return (`pnpm setup-md:generate` writes `apps/control-plane/public/setup.md`),
+- `/setup.md` is the public page coding agents read to set up Superlog. It
+  wires up OpenTelemetry with an ingest key (such as `SUPERLOG_INGEST_KEY`
+  from Freebuff instant setup, or one created after connecting the MCP) and
+  insists on connecting the Superlog MCP (`/api/mcp`) for the rest of the
+  steps (plan what to watch, instrument every service, build dashboards and
+  alerts from the planned names before data arrives, connect platforms,
+  verify, deploy, and tell the person what they have now), then every stack.
+  It uses the MCP instead of the workspace-management REST API flow and never
+  tells the agent to ask the person what to set up. It is generated from the
+  guide the MCP tools return
+  (`pnpm setup-md:generate` writes `apps/control-plane/public/setup.md`),
   and a test fails when the committed file differs.
   Responses are parsed with their documented schemas, so undocumented fields
   are dropped. Operations that take a secret value, such as storing a

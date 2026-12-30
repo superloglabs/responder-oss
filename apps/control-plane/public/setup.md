@@ -1,43 +1,44 @@
 # Set up Superlog
 
-Superlog tells the team when their app breaks, before users do. It collects the app's logs, traces, and metrics, groups errors into issues, watches them with alerts that post to Slack, and shows them on dashboards. Once the data flows, coding agents (including you) can read real production logs and traces through Superlog to find the cause of a bug and fix it, instead of guessing.
+Superlog tells the team when their app breaks, before users do. It collects the app's logs, traces, and metrics, groups errors into issues, watches them with alerts that post to Slack, and shows them on dashboards. Once the data flows, coding agents (including you) can read real production logs and traces through the Superlog MCP to find the cause of a bug and fix it, instead of guessing.
 
-You are setting it up end to end: account, instrumentation, dashboards, alerts, and deploy. Don't stop to ask the person what to set up; set up everything below and say what you are doing as you go.
+You are setting it up end to end: OpenTelemetry instrumentation, the Superlog MCP, dashboards, alerts, and deploy. Don't stop to ask the person what to set up; set up everything below and say what you are doing as you go.
 
 ## 1. Connect to Superlog
 
-If your environment already has a key in `SUPERLOG_INGEST_KEY`, as Freebuff gives you, skip the sign-up below:
+Superlog has two regions: EU (https://superlog.sh, default) and US (https://us.superlog.sh). Use the EU region unless the person says US. Freebuff always sets up workspaces in the EU region.
 
-- A key starting with `slk_` that Freebuff gave you is a workspace API key, not an ingest key. Freebuff sets up workspaces in the EU region only. Keep it in your shell as `SUPERLOG_API_KEY`, use `apiBase` https://superlog.sh/api/v1, and create an ingest key with it:
+### Hook up OpenTelemetry with your ingest key
 
-      curl -s -X POST https://superlog.sh/api/v1/ingest-keys \
-        -H "authorization: Bearer $SUPERLOG_API_KEY" \
-        -H 'content-type: application/json' -d '{"name":"local development"}'
+If your environment already has `SUPERLOG_INGEST_KEY` (as Freebuff gives you), or the prompt gave you an ingest key starting with `sl_ingest_`, use it right away to instrument the app with OpenTelemetry (steps 2, 3, and the Stacks section below):
 
-  The response's `environment` holds the OTLP settings with the new ingest key; write it as in item 4 below. Create one more ingest key per deploy environment the same way. The API key stops working after 24 hours; ingest keys keep working. A Freebuff workspace emails every member about alerts, synthetic checks, and error issues, so skip the Slack paragraph in section 4 (Build dashboards and alerts) unless the person asks for Slack.
-- A key starting with `sl_ingest_` is an ingest key. It sends to the region it was created in: https://superlog.sh/api/ingest for keys from https://superlog.sh, https://us.superlog.sh/api/ingest for keys from https://us.superlog.sh. When you can't tell, use the EU endpoint; if it answers 401, the key is from the US region. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to that endpoint, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, and `OTEL_EXPORTER_OTLP_HEADERS=x-api-key=<the key>`. Dashboards and alerts need an API key, so still run the setup session below for one, in the same region.
+    OTEL_EXPORTER_OTLP_ENDPOINT=https://superlog.sh/api/ingest
+    OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+    OTEL_EXPORTER_OTLP_HEADERS=x-api-key=<the key>
 
-Otherwise, the person signs up in their browser; you get the keys by polling. Superlog has two regions, and the region the session is created in decides every later URL: creating the session gives you `url` and `pollUrl`, and the 200 poll response gives you `apiBase` and the `environment` with the ingest endpoint. Use those and never build them yourself. Use the EU region unless the person says US.
+- For a key from https://us.superlog.sh, use `https://us.superlog.sh/api/ingest` instead. When you can't tell which region a key belongs to, start with the EU endpoint; if ingest answers 401, switch to US.
+- Write those variables into the app's untracked env file (such as `.env.local`, in `.gitignore`) and the variable names, without values, into the example env file. Never commit a key or repeat it in chat.
+- This key is an ingest key only: it sends logs, traces, and metrics to Superlog and has no management API access. Do not try to call a Superlog REST API with it.
 
-1. Create a setup session in their region:
+If you do not have an ingest key yet, connect the Superlog MCP below first, then call `create_ingest_key` with `name: "local development"` and write the returned `OTEL_EXPORTER_OTLP_*` variables into the app's untracked env file.
 
-       # EU (default)
-       curl -s -X POST https://superlog.sh/api/agent-setup/sessions \
-         -H 'content-type: application/json' -d '{"client":"<your name, such as Claude Code>"}'
+### Connect the Superlog MCP (required for full setup)
 
-       # US
-       curl -s -X POST https://us.superlog.sh/api/agent-setup/sessions \
-         -H 'content-type: application/json' -d '{"client":"<your name, such as Claude Code>"}'
+An ingest key only ships telemetry into Superlog. Without the Superlog MCP, you cannot verify what arrived, create per-environment or source-map keys, build dashboards and alerts, connect cloud platforms, or read real production logs, traces, metrics, and error issues when fixing bugs later. Always insist on connecting the Superlog MCP so the workspace is usable from coding agents.
 
-   The response has `url`, `code`, `pollUrl`, `pollToken`, and `interval`.
-2. Open `url` in their browser (`open`, `xdg-open`, or `start`) and print it. Tell them the `code`; the page asks them to check it before sending you the keys. There they sign up, name the workspace, and start the free trial.
-3. Keep working on step 2 while they do. Every `interval` seconds, poll:
+Pick the MCP server URL for the workspace's region: `https://superlog.sh/api/mcp` (EU — default, and always for Freebuff) or `https://us.superlog.sh/api/mcp` (US). The examples below use the EU URL; replace `https://superlog.sh/api/mcp` with `https://us.superlog.sh/api/mcp` for the US region.
 
-       curl -s "$pollUrl" -H "authorization: Bearer $pollToken"
+- **Claude Code:** `claude mcp add --transport http superlog https://superlog.sh/api/mcp` — then run `/mcp`, choose `superlog`, and sign in in the browser.
+- **Codex:** `codex mcp add superlog --url https://superlog.sh/api/mcp` — Codex opens the browser to sign in.
+- **Cursor:** add `{"mcpServers":{"superlog":{"url":"https://superlog.sh/api/mcp"}}}` to `~/.cursor/mcp.json` or `.cursor/mcp.json`, then choose Connect next to `superlog` in Settings → MCP.
+- **VS Code:** add `{"servers":{"superlog":{"type":"http","url":"https://superlog.sh/api/mcp"}}}` to `.vscode/mcp.json`, then start the server and sign in.
+- **Other MCP clients:** add the region's `/api/mcp` URL above as a remote Streamable HTTP MCP server with OAuth sign-in.
 
-   202 means keep polling. 200 returns `environment` (the OTLP settings with an ingest key), `apiKey`, and `apiBase`, once. 410 means the session expired or was cancelled: start again.
-4. Write `environment` into the app's untracked env file (such as `.env.local`, in `.gitignore`) and the variable names, without values, into the example env file.
-5. Check `apiKey` before using it. When it is null, `apiKeyError` says why (the person signed out before you collected the keys): keep the ingest key you got, and create a new session for the API key you need for dashboards and alerts. Otherwise keep `apiKey` in your shell as `SUPERLOG_API_KEY`, never in a file in the repository. Call the API with `authorization: Bearer $SUPERLOG_API_KEY`; the full reference is `$apiBase/openapi.json`.
+Signing in through the MCP opens Superlog in the browser (where a new user signs up, names a workspace, and starts the free trial; a Freebuff user signs in with the email they used in Freebuff and picks their workspace). Pass `goal` and `context` on every MCP tool call.
+
+If your current environment cannot connect an MCP server during this run, still finish instrumenting every service with OpenTelemetry (steps 2, 3, and Stacks), run the project's build and tests, and clearly instruct the person in step 7 to connect the Superlog MCP right away using the command above so they can verify telemetry, set up dashboards and alerts, and let their coding agent debug production issues.
+
+A Freebuff workspace already emails every member about alerts, synthetic checks, and error issues, so skip the Slack paragraph in step 4 unless the person wants Slack too.
 
 ## 2. Plan what to watch
 
@@ -54,25 +55,26 @@ Install OpenTelemetry in every service with its stack section below, and @superl
 - Set service.name, service.version, and deployment.environment.name.
 - Add everything the plan needs that instrumentation doesn't give you: spans around business operations (domain.verb names, entity IDs as attributes, exceptions recorded with error status), counters and histograms for the states and durations you will alert on (low-cardinality attributes only), and token usage on model calls (gen_ai.usage.input_tokens and gen_ai.usage.output_tokens).
 - Keep existing observability vendors. Never put secrets or full request bodies in telemetry.
-- Web front ends: upload source maps from CI so errors show the original code. Create a key that can only upload source maps with `POST $apiBase/source-map-keys`, and store what it returns as CI secrets (SUPERLOG_API_KEY, and SUPERLOG_URL for this region). Never upload with a full-access API key or the 24-hour setup key.
+- Web front ends: upload source maps from CI so errors show the original code. Create a key that can only upload source maps with create_source_map_key, and store what it returns as CI secrets (SUPERLOG_API_KEY, and SUPERLOG_URL for this region). Never upload with a full-access API key.
 
 Run the project's build, type check, and tests; instrumentation that breaks startup is a regression.
 
 ## 4. Build dashboards and alerts
 
+These steps use the Superlog MCP tools. If the Superlog MCP is not connected yet, connect it first (see step 1) before continuing.
+
 Create them now, from the names you just added; the data arrives after you run or deploy the app.
 
-Dashboards are not optional: build one per service (request rate, errors, latency percentiles, recent errors) and one for each area in the plan before you move on. `POST $apiBase/dashboards`:
+Dashboards are not optional: build one per service (request rate, errors, latency percentiles, recent errors) and one for each area in the plan before you move on. create_dashboard, with widgets such as:
 
-    {"name": "checkout-api",
-     "widgets": [{"title": "p95 latency by route", "type": "timeseries_count",
-                  "config": {"source": "traces", "aggregation": "p95", "field": "duration", "unit": "duration_ms",
-                             "groupBy": "span.http.route", "display": "timeseries", "chartType": "line",
-                             "filter": {"resourceAttrs": [{"key": "service.name", "value": "checkout-api"}]}}}]}
+    {"title": "p95 latency by route", "type": "timeseries_count",
+     "config": {"source": "traces", "aggregation": "p95", "field": "duration", "unit": "duration_ms",
+                "groupBy": "span.http.route", "display": "timeseries", "chartType": "line",
+                "filter": {"resourceAttrs": [{"key": "service.name", "value": "checkout-api"}]}}}
 
 Widget types are `timeseries_count` (logs or spans), `timeseries_metric`, `log_table`, `trace_table`, and `markdown`. Span and log attribute keys take a `span.` or `log.` prefix; bare keys are resource attributes.
 
-Alerts: one for every fault in the plan. `POST $apiBase/alerts`:
+Alerts: one for every fault in the plan. create_alert:
 
     {"name": "checkout-api: error spans", "source": "traces", "aggregation": "count",
      "filter": {"service": "checkout-api", "statusCode": "STATUS_CODE_ERROR"},
@@ -81,20 +83,20 @@ Alerts: one for every fault in the plan. `POST $apiBase/alerts`:
 
 `statusCode` matches the span's status, not the HTTP code; filter `span.http.response.status_code` in `resourceAttrs` to alert on specific HTTP responses.
 
-An alert for a service that stops sending fires on one that has never sent: create it with `"enabled": false` and turn it on after deploy. Add synthetic checks for public URLs and health endpoints with `POST $apiBase/synthetic-checks`.
+An alert for a service that stops sending fires on one that has never sent: create it with `"enabled": false` and turn it on after deploy. Add synthetic checks for public URLs and health endpoints with create_synthetic_check.
 
-Slack: `POST $apiBase/integrations/connect` with `{"provider": "slack"}` returns a link; open it for the person. Then pick the channel meant for alerts from `GET $apiBase/slack-channels`, add it to each alert as `"slack": {"channelId": ..., "integrationAccountId": ...}`, and turn on error notifications for new and returning error issues with `PATCH $apiBase/error-notifications` with `enabled: true` and the same `slack`. Say which channel you picked. Without Slack, the alerts still record when they fire and show in Superlog.
+Slack: start_integration_connection with slack returns a link; open it for the person. Then pick the channel meant for alerts from list_slack_channels, add it to each alert as `"slack": {"channelId": ..., "integrationAccountId": ...}`, and turn on error notifications for new and returning error issues with update_error_notifications with the same channel. Say which channel you picked. Without Slack, the alerts still record when they fire and show in Superlog.
 
-Email: `GET $apiBase/email-notifications` says whether every workspace member gets an email when an alert or synthetic check fires and when it recovers, and when an error issue is new or comes back. It works with or without Slack. Leave the setting as it is unless the person asks to change it.
+Email: get_email_notifications says whether every workspace member gets an email when an alert or synthetic check fires and when it recovers, and when an error issue is new or comes back. It works with or without Slack. Leave the setting as it is unless the person asks to change it.
 
 ## 5. Connect the platforms
 
-For each platform the project deploys to that Superlog reads (Vercel, Railway, Render, AWS, Google Cloud, PostHog), add a source: `GET $apiBase/telemetry/sources`, connect the platform first if it isn't (`POST $apiBase/integrations/connect` with `{"provider": "<provider>"}` returns a link; open it for the person), read `GET $apiBase/telemetry/sources/choices` (Railway, Render, PostHog) and add every environment, service, or project of this project, then `POST $apiBase/telemetry/sources`. Vercel drains need a Pro or Enterprise team. For AWS this returns a CloudFormation stack and the command to deploy it with the person's AWS credentials, once per region. A region holds one account-level CloudWatch Logs subscription policy: first run `aws logs describe-account-policies --policy-type SUBSCRIPTION_FILTER_POLICY --region <region>`, and if another stack's policy is there, leave it alone and add `EnableLogs=false` to the deploy command's parameter overrides, so the stack streams metrics only.
+Start with list_telemetry_sources to see what is already configured. For each platform the project deploys to that Superlog reads (Vercel, Railway, Render, Google Cloud, PostHog), connect the platform first if it isn't (start_integration_connection with <provider> returns a link; open it for the person), read list_telemetry_source_choices (Railway, Render, PostHog) and add every missing environment, service, or project of this project, then add_telemetry_source. Vercel drains need a Pro or Enterprise team. For AWS, skip start_integration_connection and, for each region not already listed in list_telemetry_sources, call add_telemetry_source directly with provider "aws" and the region: it returns a CloudFormation stack and the command to deploy it with the person's AWS credentials. A region holds one account-level CloudWatch Logs subscription policy: first run `aws logs describe-account-policies --policy-type SUBSCRIPTION_FILTER_POLICY --region <region>`, and if another stack's policy is there, leave it alone and add `EnableLogs=false` to the deploy command's parameter overrides, so the stack streams metrics only.
 
 ## 6. Verify and deploy
 
-1. Run each service locally with the env file and drive real work through it. After a minute (SDKs export metrics once a minute), `GET $apiBase/telemetry/setup-check?range=15m` shows what arrived per service; fix every problem it lists, including each service's own list. Check each alert with `POST $apiBase/alerts/preview` and fix names that don't match the data. If nothing arrived, read the exporter's HTTP responses: 401 is a wrong or revoked key, 402 a workspace whose trial has not started, a connection error a wrong endpoint, and no requests at all an SDK that never started or never flushed.
-2. Set the three OTLP variables in each deploy environment (a separate key per environment from `POST $apiBase/ingest-keys`) and deploy: commit, push, or run the project's deploy command.
+1. Run each service locally with the env file and drive real work through it. After a minute (SDKs export metrics once a minute), check_telemetry_setup with range 15m shows what arrived per service; fix every problem it lists, including each service's own list. Check each alert with preview_alert and fix names that don't match the data. If nothing arrived, read the exporter's HTTP responses: 401 is a wrong or revoked key, 402 a workspace whose trial has not started, a connection error a wrong endpoint, and no requests at all an SDK that never started or never flushed.
+2. Set the three OTLP variables in each deploy environment (a separate key per environment from create_ingest_key) and deploy: commit, push, or run the project's deploy command.
 3. After the deploy, run the setup check again for production and enable the "stops sending" alerts.
 
 ## 7. Tell the person what they have now
@@ -104,14 +106,14 @@ End with one message the person can read on its own, in plain words, with these 
 1. **How Superlog catches problems now.** Walk through what happens when something breaks: an error a service records becomes an error issue in Superlog, grouped with every repeat of the same error: an exception on a span or in a log, a log at ERROR level, or a request log line with a server error status. The issue shows the stack trace and the request's trace when the service sent them. With Slack connected, its first occurrence posts to the channel with the error, the service, and a link to the issue, and an issue that comes back after it was resolved posts again. With notification emails on, every member gets the same as an email, up to 30 new alert and error emails an hour per workspace. With neither, issues show in Superlog only. Then each alert as one line: what it watches and when it fires; with Slack, it posts to the channel once and the recovery in the same thread; with notification emails on, every member gets an email when it fires and when it recovers; with neither, it records in Superlog only.
 2. **Where to look.** The dashboard to open first, with its URL, and what it shows. List the other dashboards with their URLs.
 3. **What you changed.** One line per service: what sends telemetry now and where the setup code is.
-4. **When something breaks.** They can ask you, or any coding agent connected to Superlog, to find the cause from their production logs and traces.
-5. **What's left.** Only what they must do themselves, such as setting the variables in a deploy environment, each as one line.
+4. **When something breaks.** They can ask you, or any coding agent connected to the Superlog MCP, to find the cause from their production logs and traces.
+5. **What's left.** Only what they must do themselves — including connecting the Superlog MCP right away if it isn't connected yet (give them the exact command and URL so they can verify telemetry, create dashboards and alerts, and debug production issues from their coding agent) and setting the variables in each deploy environment — each as one line.
 
 Don't end with a list of files or commands.
 
 ## Stacks
 
-The stack sections show the EU ingest endpoint; use the endpoint from your session's `environment` instead.
+The stack sections show the EU ingest endpoint; use the endpoint for your workspace's region instead.
 
 - **node**: Node.js, Bun, and TypeScript servers, workers, and CLIs other than Next.js.
 - **nextjs**: The server side of Next.js apps.
