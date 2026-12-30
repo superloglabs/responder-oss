@@ -57,7 +57,7 @@ export function parseVercelLogs(body: string, contentType: string): VercelLogRec
   });
 }
 
-function resourceAttributes(log: VercelLogRecord): OtlpKeyValue[] {
+function resourceAttributes(log: VercelLogRecord, ingestKeyId: string): OtlpKeyValue[] {
   return attributes(
     attribute("service.name", stringOrEmpty(log.projectName) || stringOrEmpty(log.host) || "vercel"),
     attribute("telemetry.source", "vercel"),
@@ -66,6 +66,7 @@ function resourceAttributes(log: VercelLogRecord): OtlpKeyValue[] {
     attribute("vercel.project_name", log.projectName),
     attribute("vercel.host", log.host),
     attribute("deployment.environment.name", log.environment),
+    attribute("vercel.drain_key_id", ingestKeyId),
   );
 }
 
@@ -107,11 +108,14 @@ function logRecord(log: VercelLogRecord): OtlpLogRecord {
   };
 }
 
-// Records from the same project and host share one resource.
-export function vercelLogsToOtlp(logs: VercelLogRecord[]): OtlpLogsRequest {
+// Records from the same project and host share one resource. It names the
+// ingest key they came with, since a workspace's key can be public: only
+// records with the key of a drain are known to come from Vercel. Signal's
+// Firewall, which blocks addresses, reads no others.
+export function vercelLogsToOtlp(logs: VercelLogRecord[], ingestKeyId: string): OtlpLogsRequest {
   const groups = new Map<string, { records: OtlpLogRecord[]; resource: OtlpKeyValue[] }>();
   for (const log of logs) {
-    const resource = resourceAttributes(log);
+    const resource = resourceAttributes(log, ingestKeyId);
     const key = jsonText(resource);
     const group = groups.get(key) ?? { records: [], resource };
     group.records.push(logRecord(log));

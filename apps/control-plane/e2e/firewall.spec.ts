@@ -2,6 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 
 type Status = "undecided" | "blocked" | "ended" | "unblocked" | "not_blocked" | "never_block" | "lifted";
 
+type Provider = "aws" | "vercel";
+
 interface FakeAddress {
   id: string; address: string; reason: "exploits" | "errors" | "requests"; detail: string; status: Status;
   decidedBy: string | null; blockedUntil: string | null; problem: string | null; caughtAt: string;
@@ -11,6 +13,7 @@ interface FakeAddress {
 const now = new Date("2026-12-28T17:06:00Z");
 const slackAccount = "slack-account";
 const awsAccount = "44444444-4444-4444-8444-444444444444";
+const vercelAccount = "55555555-5555-4555-8555-555555555555";
 const albArn = (name: string) => `arn:aws:elasticloadbalancing:eu-west-3:123456789012:loadbalancer/app/${name}/50dc6c495c0c9188`;
 
 test.use({ locale: "en-US", timezoneId: "UTC", viewport: { width: 1440, height: 900 } });
@@ -20,11 +23,12 @@ function address(id: string, ip: string, caughtAt: string, reason: FakeAddress["
 }
 
 // A Firewall API in memory, with every write recorded.
-function fakeFirewall(options: { setUp?: boolean } = {}) {
+function fakeFirewall(options: { setUp?: boolean; providers?: Provider[] } = {}) {
   const setUp = options.setUp ?? true;
   return {
     firewall: {
       available: true,
+      providers: options.providers ?? ["aws"],
       canManage: true,
       setupComplete: setUp,
       enabled: setUp,
@@ -40,11 +44,16 @@ function fakeFirewall(options: { setUp?: boolean } = {}) {
         { arn: albArn("app"), name: "app.acme.dev", accountName: "acme-production", problem: null as string | null },
       ] : [],
     },
-    accounts: [] as Array<{ integrationAccountId: string; awsAccountId: string; name: string; status: "ready" | "needs_update" | "error" }>,
+    accounts: [] as Array<{
+      integrationAccountId: string; provider: Provider; awsAccountId: string | null; name: string;
+      status: "ready" | "needs_update" | "needs_drains" | "needs_token" | "error";
+    }>,
+    // Vercel refuses any other access token.
+    vercelToken: "vcp_works",
     targets: [
-      { integrationAccountId: awsAccount, accountName: "acme-production", arn: albArn("api"), kind: "load_balancer", name: "api.acme.dev", location: "eu-west-3", state: "ready", selected: setUp },
-      { integrationAccountId: awsAccount, accountName: "acme-production", arn: albArn("app"), kind: "load_balancer", name: "app.acme.dev", location: "eu-west-3", state: "ready", selected: setUp },
-      { integrationAccountId: awsAccount, accountName: "acme-production", arn: "arn:aws:cloudfront::123456789012:distribution/E1", kind: "cloudfront", name: "www.acme.dev", location: "CloudFront", state: "needs_logs", selected: false },
+      { integrationAccountId: awsAccount, provider: "aws" as Provider, accountName: "acme-production", arn: albArn("api"), kind: "load_balancer", name: "api.acme.dev", location: "eu-west-3", state: "ready", selected: setUp },
+      { integrationAccountId: awsAccount, provider: "aws" as Provider, accountName: "acme-production", arn: albArn("app"), kind: "load_balancer", name: "app.acme.dev", location: "eu-west-3", state: "ready", selected: setUp },
+      { integrationAccountId: awsAccount, provider: "aws" as Provider, accountName: "acme-production", arn: "arn:aws:cloudfront::123456789012:distribution/E1", kind: "cloudfront", name: "www.acme.dev", location: "CloudFront", state: "needs_logs", selected: false },
     ],
     addresses: [
       address("a1", "198.51.100.61", "2026-12-28T16:54:00Z", "exploits", "412 attempts", "undecided"),
@@ -73,6 +82,7 @@ function detail(entry: FakeAddress) {
     ...entry,
     summary: "Getting far more errors than anyone else on api.acme.dev.",
     explanation: "Refused 230 times in 10 minutes, more than 99% of all addresses today. 180 of those were sign-in attempts.",
+    provider: "aws",
     accountName: "acme-production",
     site: "api.acme.dev",
     chart: {
@@ -111,6 +121,7 @@ async function workspace(page: Page, fake: FakeFirewall, options: { capabilities
   await page.route("**/api/context", (route) => route.fulfill({ json: { capabilities: options.capabilities ?? ["signal", "firewall"] } }));
   await page.route("**/api/legacy-account-redirect", (route) => route.fulfill({ json: { redirect: false } }));
   await page.route("**/api/integrations", (route) => route.fulfill({ json: { integrations: [
+    { id: "vercel", name: "Vercel", description: "", state: "available", accountCount: 0, resourceCount: 0, connectUrl: "/api/integrations/vercel/start", configurationUrl: null },
     { id: "aws", name: "AWS", description: "", state: "available", accountCount: 0, resourceCount: 0, connectUrl: "/api/integrations/aws/connect", configurationUrl: null },
   ] } }));
   await page.route("**/api/agents/options", (route) => route.fulfill({ json: {
@@ -132,13 +143,21 @@ async function workspace(page: Page, fake: FakeFirewall, options: { capabilities
     }
     if (path === "/firewall") return route.fulfill({ json: fake.firewall });
     if (path === "/firewall/accounts") return route.fulfill({ json: { accounts: fake.accounts } });
+    const tokenFor = /^\/firewall\/accounts\/([^/]+)\/token$/u.exec(path)?.[1];
+    if (tokenFor) {
+      if (body!.token !== fake.vercelToken) {
+        return route.fulfill({ status: 409, json: { error: "Vercel refused this token. Check that its scope includes Acme and that it has not expired." } });
+      }
+      fake.accounts.find((account) => account.integrationAccountId === tokenFor)!.status = "ready";
+      return route.fulfill({ json: { ok: true } });
+    }
     if (path === "/firewall/targets") {
       if (request.method() === "GET") return route.fulfill({ json: { targets: fake.targets } });
       const chosen = (body!.targets as Array<{ arn: string }>).map(({ arn }) => arn);
       for (const target of fake.targets) target.selected = chosen.includes(target.arn);
       fake.firewall.targets = fake.targets.filter((target) => target.selected)
-        .map(({ arn, name, accountName }) => ({ arn, name, accountName, problem: null }));
-      fake.firewall.accountNames = ["acme-production"];
+        .map(({ arn, name, provider, accountName }) => ({ arn, name, provider, accountName, problem: null }));
+      fake.firewall.accountNames = [...new Set(fake.firewall.targets.map((target) => target.accountName))];
       return route.fulfill({ json: fake.firewall });
     }
     if (path === "/firewall/turn-on") {
@@ -221,7 +240,7 @@ test("sets up Firewall in a workspace without an AWS stack", async ({ page, cont
   await screenshot(page, "setup-waiting");
 
   // The connected account appears on its own once the stack finishes.
-  fake.accounts = [{ integrationAccountId: awsAccount, awsAccountId: "123456789012", name: "acme-production", status: "ready" }];
+  fake.accounts = [{ integrationAccountId: awsAccount, provider: "aws", awsAccountId: "123456789012", name: "acme-production", status: "ready" }];
   setup = { status: "connected", awsAccountId: "123456789012", integrationAccountId: awsAccount };
   await expect(page.getByRole("heading", { name: "Give Superlog permission" })).toBeVisible({ timeout: 10_000 });
   await screenshot(page, "setup-ready");
@@ -252,7 +271,7 @@ test("sets up Firewall in a workspace without an AWS stack", async ({ page, cont
 
 test("asks to update the stack of a connected account", async ({ page, context }) => {
   const fake = fakeFirewall({ setUp: false });
-  fake.accounts = [{ integrationAccountId: awsAccount, awsAccountId: "123456789012", name: "acme-production", status: "needs_update" }];
+  fake.accounts = [{ integrationAccountId: awsAccount, provider: "aws", awsAccountId: "123456789012", name: "acme-production", status: "needs_update" }];
   await workspace(page, fake, { channels: ["incidents"] });
   let consoleUrl: string | null = null;
   await page.route(`**/api/integrations/aws/firewall/${awsAccount}/stack-update`, (route) => route.fulfill({ json: { command: "aws cloudformation update-stack --stack-name ResponderInvestigationAccess", consoleUrl } }));
@@ -277,6 +296,122 @@ test("asks to update the stack of a connected account", async ({ page, context }
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   // Without #security, addresses go where findings go.
   await expect(page.getByText("posts the address to #incidents with a Block button")).toBeVisible();
+});
+
+const project = (id: string, name: string, state: "ready" | "no_requests" = "ready") =>
+  ({ integrationAccountId: vercelAccount, provider: "vercel" as const, accountName: "Acme", arn: `vercel:prj_${id}`, kind: "vercel_project", name, location: "Vercel", state, selected: false });
+
+test("sets up Firewall for a Vercel team", async ({ page }) => {
+  const fake = fakeFirewall({ setUp: false, providers: ["aws", "vercel"] });
+  fake.targets = [project("web", "acme-web"), project("docs", "acme-docs"), project("old", "acme-landing", "no_requests")];
+  await workspace(page, fake);
+  let started = "";
+  await page.route("**/api/integrations/vercel/start**", (route) => {
+    const url = new URL(route.request().url());
+    started = `${url.pathname}${url.search}`;
+    // Connected, but Vercel refused to create the drains.
+    fake.accounts = [{ integrationAccountId: vercelAccount, provider: "vercel", awsAccountId: null, name: "Acme", status: "needs_drains" }];
+    return route.fulfill({ status: 302, headers: { location: `${url.searchParams.get("returnTo")}?integration=vercel&status=connected` } });
+  });
+  let drainsFail = true;
+  await page.route("**/api/telemetry/sources/vercel", (route) => {
+    expect(route.request().postDataJSON()).toEqual({ integrationAccountId: vercelAccount });
+    if (drainsFail) return route.fulfill({ status: 502, json: { error: "Vercel refused the drains. They need a Pro or Enterprise team." } });
+    fake.accounts[0]!.status = "needs_token";
+    return route.fulfill({ status: 201, json: {} });
+  });
+
+  await page.goto("/signal/firewall/setup/permission");
+  await expect(page.getByText("blocks them with AWS WAF or Vercel Firewall")).toBeVisible();
+  await expect(page.getByText("Connect where your app runs to continue.")).toBeVisible();
+  await screenshot(page, "setup-choose");
+  // AWS keeps its own page, and it can be left again.
+  await page.getByRole("button", { name: "Connect AWS" }).click();
+  await expect(page.getByRole("button", { name: "Launch stack in AWS" })).toBeVisible();
+  await page.getByRole("button", { name: "Back" }).click();
+  await page.getByRole("button", { name: "Connect Vercel" }).click();
+
+  const team = page.getByRole("group", { name: "Acme", exact: true });
+  await expect(team.getByRole("button", { name: "Create drains" })).toBeVisible();
+  expect(started).toBe("/api/integrations/vercel/start?mode=drains&returnTo=%2Fsignal%2Ffirewall%2Fsetup%2Fpermission");
+  await screenshot(page, "setup-vercel-drains");
+  const next = page.getByRole("button", { name: "Continue", exact: true });
+  await expect(next).toBeDisabled();
+  await team.getByRole("button", { name: "Create drains" }).click();
+  await expect(page.getByRole("alert")).toHaveText("Vercel refused the drains. They need a Pro or Enterprise team.");
+  drainsFail = false;
+  await team.getByRole("button", { name: "Create drains" }).click();
+
+  const token = team.getByLabel("Access token");
+  await expect(token).toHaveAttribute("type", "password");
+  await expect(team.getByText("can change anything in the team that its owner can")).toBeVisible();
+  await token.fill("vcp_wrong");
+  await team.getByRole("button", { name: "Save token" }).click();
+  await expect(page.getByRole("alert")).toHaveText("Vercel refused this token. Check that its scope includes Acme and that it has not expired.");
+  await screenshot(page, "setup-vercel-token");
+  await token.fill(" vcp_works ");
+  await team.getByRole("button", { name: "Save token" }).click();
+  await expect(team.getByText("Ready")).toBeVisible();
+  await expect(token).toHaveCount(0);
+  await screenshot(page, "setup-vercel-ready");
+  await next.click();
+
+  await expect(page.getByText("Superlog adds one rule to the Vercel Firewall of each project.")).toBeVisible();
+  await expect(page.getByText("AWS charges")).toHaveCount(0);
+  await expect(page.getByText("2 selected")).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: /acme-landing/u })).toBeEnabled();
+  await expect(page.getByText("turn on IP Address Visibility")).toBeVisible();
+  await screenshot(page, "setup-vercel-protect");
+  await page.getByRole("checkbox", { name: /acme-docs/u }).uncheck();
+  await next.click();
+  await page.getByRole("button", { name: "Turn on Firewall" }).click();
+  await expect(page).toHaveURL(/\/signal\/firewall$/u);
+  expect(fake.writes).toEqual([
+    { method: "PUT", path: `/firewall/accounts/${vercelAccount}/token`, body: { token: "vcp_wrong" } },
+    { method: "PUT", path: `/firewall/accounts/${vercelAccount}/token`, body: { token: "vcp_works" } },
+    { method: "PUT", path: "/firewall/targets", body: { targets: [{ integrationAccountId: vercelAccount, arn: "vercel:prj_web" }] } },
+    { method: "POST", path: "/firewall/turn-on", body: { mode: "monitor", slack: { integrationAccountId: slackAccount, channelId: "C02" } } },
+  ]);
+});
+
+test("adds a Vercel team next to AWS, and replaces its token", async ({ page }) => {
+  const fake = fakeFirewall({ providers: ["aws", "vercel"] });
+  fake.accounts = [{ integrationAccountId: awsAccount, provider: "aws", awsAccountId: "123456789012", name: "acme-production", status: "ready" }];
+  await workspace(page, fake);
+  await page.goto("/signal/firewall/setup/permission?integration=vercel&status=error&reason=cancelled");
+  await expect(page.getByRole("alert")).toHaveText("Could not connect Vercel. Try again (cancelled).");
+  await expect(page.getByRole("button", { name: "Connect Vercel" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeEnabled();
+
+  fake.accounts.push({ integrationAccountId: vercelAccount, provider: "vercel", awsAccountId: null, name: "Acme", status: "ready" });
+  fake.targets.push(project("web", "acme-web"));
+  await page.goto("/signal/firewall/setup/permission");
+  const team = page.getByRole("group", { name: "Acme", exact: true });
+  await expect(page.getByRole("button", { name: /^Connect /u })).toHaveCount(0);
+  await team.getByRole("button", { name: "Replace token" }).click();
+  await team.getByRole("button", { name: "Cancel" }).click();
+  await team.getByRole("button", { name: "Replace token" }).click();
+  await team.getByLabel("Access token").fill("vcp_works");
+  await team.getByRole("button", { name: "Save token" }).click();
+  await expect(team.getByLabel("Access token")).toHaveCount(0);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page.getByText("Each load balancer and site needs access logs and AWS WAF turned on.")).toBeVisible();
+  // What was chosen before stays, and nothing is added to it.
+  await expect(page.getByText("2 selected")).toBeVisible();
+  await page.getByRole("checkbox", { name: /acme-web/u }).check();
+  await screenshot(page, "change-targets-both");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page).toHaveURL(/\/signal\/firewall\/settings$/u);
+  await expect(page.getByText("Superlog reads the access logs of acme-production and Acme.")).toBeVisible();
+  await screenshot(page, "settings-both");
+
+  // An expired token hides the team's projects from the list.
+  fake.accounts[1]!.status = "needs_token";
+  fake.targets.pop();
+  await page.getByRole("button", { name: "Change what to protect" }).click();
+  await expect(page.getByRole("alert")).toContainText("Superlog can't see acme-web right now, and saving would stop protecting it.");
+  await page.getByRole("alert").getByRole("link", { name: "Check the permission of your accounts" }).click();
+  await expect(team.getByLabel("Access token")).toBeVisible();
 });
 
 test("leaves setup to owners and admins", async ({ page }) => {

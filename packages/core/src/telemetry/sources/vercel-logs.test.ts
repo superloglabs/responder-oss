@@ -40,7 +40,7 @@ describe("parseVercelLogs", () => {
 
 describe("vercelLogsToOtlp", () => {
   it("maps a record to an OTLP log with its project as the service", () => {
-    const payload = vercelLogsToOtlp([record]);
+    const payload = vercelLogsToOtlp([record], "key-1");
     const resource = payload.resourceLogs[0]!;
     const log = resource.scopeLogs[0]!.logRecords[0]!;
 
@@ -48,6 +48,7 @@ describe("vercelLogsToOtlp", () => {
       { key: "service.name", value: { stringValue: "shop" } },
       { key: "telemetry.source", value: { stringValue: "vercel" } },
       { key: "deployment.environment.name", value: { stringValue: "production" } },
+      { key: "vercel.drain_key_id", value: { stringValue: "key-1" } },
     ]));
     expect(log).toMatchObject({
       body: { stringValue: "Payment failed" },
@@ -66,7 +67,7 @@ describe("vercelLogsToOtlp", () => {
 
   it("groups records from the same project and host", () => {
     const other = { ...record, host: "admin.vercel.app", projectName: "admin" };
-    const payload = vercelLogsToOtlp([record, other, record]);
+    const payload = vercelLogsToOtlp([record, other, record], "key-1");
 
     expect(payload.resourceLogs).toHaveLength(2);
     expect(payload.resourceLogs[0]!.scopeLogs[0]!.logRecords).toHaveLength(2);
@@ -74,7 +75,7 @@ describe("vercelLogsToOtlp", () => {
 
   describe("severity", () => {
     function severityOf(fields: Record<string, unknown>) {
-      const log = vercelLogsToOtlp([{ ...record, ...fields }]).resourceLogs[0]!.scopeLogs[0]!.logRecords[0]!;
+      const log = vercelLogsToOtlp([{ ...record, ...fields }], "key-1").resourceLogs[0]!.scopeLogs[0]!.logRecords[0]!;
       return [log.severityNumber, log.severityText];
     }
 

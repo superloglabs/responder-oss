@@ -499,7 +499,7 @@ export function createIngestRoutes(dependencies: IngestRouteDependencies = defau
         let payload: ReturnType<typeof vercelLogsToOtlp>;
         try {
           const body = await requestBody(context.req.raw);
-          payload = vercelLogsToOtlp(parseVercelLogs(body.toString("utf8"), context.req.header("content-type") ?? ""));
+          payload = vercelLogsToOtlp(parseVercelLogs(body.toString("utf8"), context.req.header("content-type") ?? ""), key.keyId);
         } catch {
           return context.json({ error: "Send Vercel log drain records as JSON or NDJSON" }, 400);
         }

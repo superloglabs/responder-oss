@@ -286,8 +286,8 @@ export async function extensionSeats(
 
 export type ExtensionFirewallRelease = { ok: true } | { error: string; ok: false };
 
-// Asks the extension to remove what its Firewall added to an AWS account,
-// before the connection is deleted. Throws when the extension cannot be
+// Asks the extension to remove what its Firewall added to an AWS account or
+// Vercel team, before the connection is deleted. Throws when the extension cannot be
 // reached. Without an extension, or in one without Firewall, there is nothing
 // to remove.
 export async function releaseExtensionFirewall(

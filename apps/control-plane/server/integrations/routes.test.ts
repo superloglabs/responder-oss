@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { releaseExtensionFirewall } from "../extensions.js";
+import { removeVercelSourcesBeforeDisconnect } from "../telemetry/vercel-sources.js";
 import { removeAwsLogSubscriptionsBeforeDisconnect, restoreAwsLogSubscriptions } from "./aws-log-subscriptions.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -249,6 +250,10 @@ vi.mock("./aws-log-subscriptions.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./aws-log-subscriptions.js")>()),
   removeAwsLogSubscriptionsBeforeDisconnect: vi.fn(async () => ({ left: [], ok: true, removed: [] as string[] })),
   restoreAwsLogSubscriptions: vi.fn(async () => undefined),
+}));
+vi.mock("../telemetry/vercel-sources.js", () => ({
+  createVercelSourceAfterConnect: vi.fn(async () => "created"),
+  removeVercelSourcesBeforeDisconnect: vi.fn(async () => ({ ok: true })),
 }));
 vi.mock("../extensions.js", () => ({ releaseExtensionFirewall: vi.fn(async () => ({ ok: true })) }));
 vi.mock("../investigations/queue.js", () => ({
@@ -2443,6 +2448,31 @@ describe("integration callback routing", () => {
     // Only the checks ran, and the subscriptions were put back both times.
     expect(vi.mocked(deleteIntegrationAccount).mock.calls.every(([call]) => call.dryRun)).toBe(true);
     expect(restoreAwsLogSubscriptions).toHaveBeenCalledTimes(2);
+  });
+
+  it("removes Firewall's rules before a Vercel connection's drains, and keeps the connection when it cannot", async () => {
+    const id = "30000000-0000-4000-8000-000000000000";
+    const key = { integrationAccountId: id, organizationId: tenant.organizationId };
+    const remove = () => app.request(`/api/integrations/vercel/accounts/${id}`, { method: "DELETE" });
+    vi.mocked(deleteIntegrationAccount).mockReset().mockResolvedValue({ status: "removable" });
+    vi.mocked(removeVercelSourcesBeforeDisconnect).mockClear();
+    vi.mocked(releaseExtensionFirewall).mockResolvedValueOnce({ error: "Vercel did not answer", ok: false });
+    const refused = await remove();
+    expect(refused.status).toBe(409);
+    await expect(refused.json()).resolves.toEqual({ error: "Vercel did not answer" });
+    vi.mocked(releaseExtensionFirewall).mockRejectedValueOnce(new Error("unreachable"));
+    const unreachable = await remove();
+    expect(unreachable.status).toBe(409);
+    await expect(unreachable.json()).resolves.toEqual({ error: "Superlog could not remove Firewall's rule from this team's projects. Try again." });
+    expect(removeVercelSourcesBeforeDisconnect).not.toHaveBeenCalled();
+    expect(vi.mocked(deleteIntegrationAccount).mock.calls.every(([call]) => call.dryRun)).toBe(true);
+
+    vi.mocked(deleteIntegrationAccount).mockResolvedValueOnce({ status: "removable" }).mockResolvedValueOnce({ status: "removed" });
+    expect((await remove()).status).toBe(200);
+    expect(releaseExtensionFirewall).toHaveBeenLastCalledWith(key);
+    expect(removeVercelSourcesBeforeDisconnect).toHaveBeenCalledWith(key);
+    expect(vi.mocked(releaseExtensionFirewall).mock.invocationCallOrder.at(-1)!)
+      .toBeLessThan(vi.mocked(removeVercelSourcesBeforeDisconnect).mock.invocationCallOrder.at(-1)!);
   });
 
   it("removes a Signal source's connection for its own provider only", async () => {

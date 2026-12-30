@@ -1,8 +1,11 @@
 import { apiErrorMessage } from "../agents-api";
 
-// Firewall reads the access logs of a workspace's AWS load balancers and
-// CloudFront sites, catches addresses that misbehave, and blocks them in AWS
-// WAF. Its API is part of the Signal service.
+// Firewall reads the access logs of a workspace's AWS load balancers,
+// CloudFront sites, and Vercel projects, catches addresses that misbehave,
+// and blocks them in AWS WAF or Vercel's firewall. Its API is part of the
+// Signal service.
+
+export type FirewallProvider = "aws" | "vercel";
 
 // monitor: a person decides about every caught address. block: Superlog
 // blocks it first and a person can undo that.
@@ -21,27 +24,39 @@ export interface FirewallSlackChannel {
   channelId: string;
 }
 
-// ready: Superlog can read logs and edit its block list. needs_update: the
-// account's stack has no Firewall role yet. error: AWS could not be asked.
+// ready: Superlog can read logs and block addresses. needs_update: the AWS
+// account's stack has no Firewall role yet. needs_drains: no drain sends the
+// Vercel team's logs to Superlog. needs_token: Firewall has no access token
+// for the Vercel team, or Vercel refuses it. error: the provider could not be
+// asked.
 export interface FirewallAccount {
   integrationAccountId: string;
-  awsAccountId: string;
+  provider: FirewallProvider;
+  // Null for a Vercel team.
+  awsAccountId: string | null;
   name: string;
-  status: "ready" | "needs_update" | "error";
+  status: "ready" | "needs_update" | "needs_drains" | "needs_token" | "error";
 }
 
 // needs_logs: it writes no access logs to S3. needs_waf: it has no AWS WAF
-// web ACL, so nothing could be blocked.
-export type FirewallTargetState = "ready" | "needs_logs" | "needs_waf";
+// web ACL, so nothing could be blocked. no_requests: a Vercel project whose
+// logs showed no visitor in the last day. It can still be chosen.
+export type FirewallTargetState = "ready" | "needs_logs" | "needs_waf" | "no_requests";
 
-// A load balancer or CloudFront distribution found in a connected account.
+// The most projects of one Vercel team Firewall can protect.
+export const maxFirewallProjects = 40;
+
+// A load balancer, CloudFront distribution, or Vercel project found in a
+// connected account.
 export interface FirewallTarget {
   integrationAccountId: string;
+  provider: FirewallProvider;
   accountName: string;
+  // A Vercel project has "vercel:" and its ID here.
   arn: string;
-  kind: "load_balancer" | "cloudfront";
+  kind: "load_balancer" | "cloudfront" | "vercel_project";
   name: string;
-  // "CloudFront", or the load balancer's region.
+  // "CloudFront", "Vercel", or the load balancer's region.
   location: string;
   state: FirewallTargetState;
   selected: boolean;
@@ -52,6 +67,7 @@ export interface FirewallTarget {
 export interface FirewallWatchedTarget {
   arn: string;
   name: string;
+  provider: FirewallProvider;
   accountName: string;
   problem: string | null;
 }
@@ -59,6 +75,8 @@ export interface FirewallWatchedTarget {
 export interface Firewall {
   // Whether this deployment can offer Firewall at all.
   available: boolean;
+  // Where it can block addresses, connected or not.
+  providers: FirewallProvider[];
   // Only owners and admins change the setup and settings. Every member can
   // decide about an address.
   canManage: boolean;
@@ -74,7 +92,7 @@ export interface Firewall {
   // Set while automatic blocking is paused because too many addresses
   // qualified in an hour.
   pausedUntil: string | null;
-  // Names of the AWS accounts with watched targets.
+  // Names of the AWS accounts and Vercel teams with watched targets.
   accountNames: string[];
   targets: FirewallWatchedTarget[];
 }
@@ -140,6 +158,7 @@ export interface FirewallAddressDetail extends FirewallAddressSummary {
   summary: string;
   // One or two sentences under "Why it was caught".
   explanation: string;
+  provider: FirewallProvider;
   accountName: string;
   site: string;
   chart: FirewallChart;
@@ -166,10 +185,16 @@ export function fetchFirewall(): Promise<Firewall> {
   return request("");
 }
 
-// Assumes each connected account's Firewall role once, so it takes a second
+// Asks AWS and Vercel about each connected account once, so it takes a second
 // or two.
 export async function fetchFirewallAccounts(): Promise<FirewallAccount[]> {
   return (await request<{ accounts: FirewallAccount[] }>("/accounts")).accounts;
+}
+
+// Saves the access token Firewall changes a Vercel team's firewall with.
+// Vercel is asked first, so a token that does not work fails with a reason.
+export async function saveFirewallToken(integrationAccountId: string, token: string): Promise<void> {
+  await request(`/accounts/${encodeURIComponent(integrationAccountId)}/token`, { method: "PUT", body: { token } });
 }
 
 // Searches the connected accounts, so it can take several seconds.
@@ -181,8 +206,8 @@ export function saveFirewallTargets(targets: Array<Pick<FirewallTarget, "integra
   return request("/targets", { method: "PUT", body: { targets } });
 }
 
-// Finishes setup. It adds Superlog's rule to the web ACLs of the chosen
-// targets, so it can fail with a reason from AWS.
+// Finishes setup. It adds Superlog's rule in front of the chosen targets, so
+// it can fail with a reason from AWS or Vercel.
 export function turnOnFirewall(input: { mode: FirewallMode; slack: FirewallSlackChannel | null }): Promise<Firewall> {
   return request("/turn-on", { method: "POST", body: input });
 }
