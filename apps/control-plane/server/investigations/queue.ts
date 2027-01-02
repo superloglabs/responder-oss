@@ -29,6 +29,7 @@ import {
   type GcpProjectSetupJob,
   investigationQueue,
   prepareWorkerQueues,
+  slackThreadInvestigationJobOptions,
   slackThreadInvestigationQueue,
 } from "../../../../packages/core/src/jobs.js";
 
@@ -242,7 +243,7 @@ export async function queueSlackThreadInvestigation(
         runtimeProfileId: result.runtimeProfileId,
         slackInvestigationSessionId: result.slackInvestigationSessionId,
       },
-      { singletonKey: result.slackInvestigationSessionId },
+      slackThreadInvestigationJobOptions(result.slackInvestigationSessionId),
     );
     if (!jobId) throw new Error("The Slack investigation turn was not created");
     const slackUserId = typeof request.attributes?.slackUserId === "string"

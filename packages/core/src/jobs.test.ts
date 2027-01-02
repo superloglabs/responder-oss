@@ -9,12 +9,17 @@ import {
   investigationLocalConcurrency,
   investigationQueue,
   legacyAutomationRunQueue,
+  legacySlackThreadInvestigationQueue,
   linearTicketQueue,
   migrateLegacyAutomationRunJobs,
   migrateLegacyInvestigationHeartbeats,
+  migrateLegacySlackThreadInvestigationJobs,
   prepareWorkerQueues,
   remediationQueue,
   remediationJobSchema,
+  slackThreadInvestigationJobOptions,
+  slackThreadInvestigationQueue,
+  slackThreadInvestigationWorkOptions,
   workerHealthJobSchema,
   workerHealthQueue,
 } from "./jobs.js";
@@ -209,6 +214,82 @@ describe("background jobs", () => {
     const insert = vi.fn();
 
     await expect(migrateLegacyAutomationRunJobs({
+      getDb: () => ({ executeSql }),
+      insert,
+    } as never)).resolves.toBe(0);
+
+    expect(insert).not.toHaveBeenCalled();
+    expect(executeSql).toHaveBeenCalledTimes(1);
+  });
+
+  it("orders Slack thread turns per thread without a strict FIFO queue", async () => {
+    const createQueue = vi.fn().mockResolvedValue(undefined);
+    const executeSql = vi.fn().mockResolvedValue({ rows: [] });
+    const updateQueue = vi.fn().mockResolvedValue(undefined);
+
+    await prepareWorkerQueues({
+      createQueue,
+      getDb: () => ({ executeSql }),
+      updateQueue,
+    } as never);
+
+    expect(slackThreadInvestigationQueue).toBe("responder-slack-thread-investigations-v2");
+    const options = createQueue.mock.calls.find(
+      ([name]) => name === slackThreadInvestigationQueue,
+    )?.[1];
+    expect(options).toMatchObject({ heartbeatSeconds: 60, retryLimit: 2 });
+    expect(options).not.toHaveProperty("policy");
+    expect(slackThreadInvestigationJobOptions("session-1")).toEqual({
+      group: { id: "session-1" },
+    });
+    expect(slackThreadInvestigationWorkOptions).toEqual({
+      groupConcurrency: 1,
+      localConcurrency: 1,
+    });
+  });
+
+  it("moves waiting legacy Slack thread turns into their thread's group, leaving failed ones", async () => {
+    const executeSql = vi
+      .fn()
+      .mockResolvedValueOnce({
+        rows: [
+          { data: { investigationId: "investigation-1" }, id: "job-1", singleton_key: "session-1" },
+          { data: { investigationId: "investigation-2" }, id: "job-2", singleton_key: "session-2" },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [] });
+    const insert = vi.fn().mockResolvedValue(null);
+
+    await expect(migrateLegacySlackThreadInvestigationJobs({
+      getDb: () => ({ executeSql }),
+      insert,
+    } as never)).resolves.toBe(2);
+
+    expect(executeSql).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining("state IN ('created', 'retry')\n"),
+      [legacySlackThreadInvestigationQueue],
+    );
+    expect(executeSql.mock.calls[0]![0]).not.toContain("failed");
+    expect(insert).toHaveBeenCalledWith(slackThreadInvestigationQueue, [
+      { data: { investigationId: "investigation-1" }, group: { id: "session-1" } },
+      { data: { investigationId: "investigation-2" }, group: { id: "session-2" } },
+    ]);
+    expect(executeSql).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining("DELETE FROM pgboss.job"),
+      [legacySlackThreadInvestigationQueue, ["job-1", "job-2"]],
+    );
+    expect(insert.mock.invocationCallOrder[0]).toBeLessThan(
+      executeSql.mock.invocationCallOrder[1]!,
+    );
+  });
+
+  it("leaves the legacy Slack thread queue alone when nothing is waiting", async () => {
+    const executeSql = vi.fn().mockResolvedValue({ rows: [] });
+    const insert = vi.fn();
+
+    await expect(migrateLegacySlackThreadInvestigationJobs({
       getDb: () => ({ executeSql }),
       insert,
     } as never)).resolves.toBe(0);

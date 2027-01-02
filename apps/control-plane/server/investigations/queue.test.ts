@@ -345,6 +345,13 @@ describe("investigation queue", () => {
       jobId: "21212121-2121-4121-8121-212121212121",
       kind: "queued",
     });
+    // Turns are ordered within their thread's group, not by a strict FIFO
+    // key that holds back every other thread.
+    expect(mocks.bossSend).toHaveBeenCalledWith(
+      "responder-slack-thread-investigations-v2",
+      expect.objectContaining({ investigationId: created.investigationId }),
+      { group: { id: "22222222-2222-4222-8222-222222222222" } },
+    );
 
     expect(mocks.captureAnalyticsEvent).toHaveBeenCalledWith({
       distinctId: "slack:T123:U123",
