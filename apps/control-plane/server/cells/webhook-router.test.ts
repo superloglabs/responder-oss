@@ -116,6 +116,37 @@ describe("cell webhook router", () => {
     expect(headers.get("x-responder-origin-verify")).toBeNull();
   });
 
+  // Each owning cell verifies the delivery with the header its handler reads.
+  it.each([
+    ["dash0", { authorization: "Bearer token" }],
+    ["axiom", { authorization: "Bearer token" }],
+    ["signoz", { authorization: "Bearer token" }],
+    ["betterstack", { authorization: "Bearer token" }],
+    ["devrev", { "x-devrev-signature": "signature" }],
+    [
+      "honeycomb",
+      { "x-honeycomb-webhook-delivery-id": "delivery-1", "x-honeycomb-webhook-token": "token" },
+    ],
+  ])("forwards the headers that authenticate a %s webhook", async (provider, providerHeaders) => {
+    const { app, dependencies } = harness();
+
+    const response = await app.request(
+      `/api/webhooks/${provider}/60000000-0000-4000-8000-000000000000`,
+      {
+        body: JSON.stringify({ status: "TRIGGERED" }),
+        headers: { "content-type": "application/json", ...providerHeaders },
+        method: "POST",
+      },
+    );
+
+    expect(response.status).toBe(202);
+    const [, init] = vi.mocked(dependencies.forward).mock.calls[0]!;
+    const headers = new Headers(init.headers);
+    for (const [name, value] of Object.entries(providerHeaders)) {
+      expect(headers.get(name)).toBe(value);
+    }
+  });
+
   it("remembers which cell holds a tenant", async () => {
     const { app, dependencies } = harness();
 
