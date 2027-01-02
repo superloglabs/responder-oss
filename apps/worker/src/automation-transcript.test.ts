@@ -210,6 +210,34 @@ describe("parseAutomationTranscript", () => {
     expect(transcript.items.slice(0, shorter.items.length)).toEqual(shorter.items);
   });
 
+  it("keeps the main agent's final reply after a long run fills the transcript", () => {
+    const steps = Array.from({ length: 300 }, (_, index) => ({
+      type: "assistant",
+      message: { content: [
+        { type: "thinking", thinking: `Checking step ${index}.` },
+        { type: "tool_use", id: `bash-${index}`, name: "Bash", input: { command: `grep -rn error logs/${index}.log` } },
+      ] },
+      parent_tool_use_id: null,
+    }));
+    const eventStream = stream(
+      { type: "assistant", message: { content: [{ type: "text", text: "I'll start with the logs." }] }, parent_tool_use_id: null },
+      ...steps,
+      { type: "assistant", message: { content: [{ type: "text", text: "Root cause: the cache key omits the tenant." }] }, parent_tool_use_id: null },
+    );
+    const transcript = parseAutomationTranscript("claude_agent_sdk", eventStream);
+
+    expect(transcript.truncated).toBe(true);
+    // Notifications, DevRev comments and the run list report the last message.
+    expect(transcript.items.findLast((item) => item.kind === "message")).toEqual({
+      kind: "message",
+      text: "Root cause: the cache key omits the tenant.",
+    });
+    expect(transcript.items.filter((item) => item.kind !== "message")).toHaveLength(499);
+    // A longer stream only adds items.
+    const shorter = parseAutomationTranscript("claude_agent_sdk", eventStream.split("\n").slice(0, -1).join("\n"));
+    expect(transcript.items.slice(0, shorter.items.length)).toEqual(shorter.items);
+  });
+
   it("drops a sub-agent completion notice the model repeats after compacting its context", () => {
     const transcript = parseAutomationTranscript("claude_agent_sdk", stream(
       { type: "assistant", message: { content: [{ type: "text", text: "<task-notification>\n<task-id>ab12</task-id>\n<status>completed</status>\n</task-notification>" }] } },
